@@ -77,7 +77,9 @@ function FieldRow({ field, entry, disclosure }: { field: string; entry: Passport
   return (
     <div className="flex flex-col gap-1 border-b border-slate-800 py-2 sm:flex-row sm:items-baseline sm:justify-between">
       <div>
-        <p className="text-xs uppercase tracking-wide text-slate-500">{humanize(field)}</p>
+        <p className="text-xs uppercase tracking-wide text-slate-500" data-print="label">
+          {humanize(field)}
+        </p>
         <p className="text-sm text-slate-100">
           {formatValue(entry.value)}
           {entry.unit ? <span className="ml-1 text-slate-400">{entry.unit}</span> : null}
@@ -158,7 +160,7 @@ export default function BuyerPassportPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 px-6 py-10 text-slate-100 print:bg-white print:text-black">
+    <main className="passport-print min-h-screen bg-slate-950 px-6 py-10 text-slate-100">
       <div className="mx-auto max-w-3xl space-y-6">
         <header>
           <p className="text-xs uppercase tracking-widest text-slate-500">
@@ -183,16 +185,19 @@ export default function BuyerPassportPage() {
             <h2 className="text-sm font-semibold">Passport completeness</h2>
             <span className="text-sm text-slate-300">{passport.completeness_pct}%</span>
           </div>
-          <div className="mt-2 h-1.5 rounded bg-slate-800">
+          <div className="mt-2 h-1.5 rounded bg-slate-800" data-print="bar-track">
             <div
               className="h-1.5 rounded bg-emerald-500"
+              data-print="bar-fill"
               style={{ width: `${Math.min(100, passport.completeness_pct)}%` }}
             />
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
             {Object.entries(passport.blocks).map(([block, counts]) => (
               <div key={block} className="rounded border border-slate-800 p-2">
-                <p className="text-xs text-slate-500">{BLOCK_TITLES[block] ?? block}</p>
+                <p className="text-xs text-slate-500" data-print="label">
+                  {BLOCK_TITLES[block] ?? block}
+                </p>
                 <p className="text-sm text-slate-200">
                   {counts.verified}/{counts.total}
                 </p>
@@ -245,9 +250,18 @@ export default function BuyerPassportPage() {
           </section>
         ))}
 
-        <section className="rounded-lg border border-slate-800 p-5">
+        {/*
+         * Closed, this section is only its toggle, so it does not print at all:
+         * an empty box on paper. Open, the explanation and the under-review list
+         * print, which is the part a reader can use.
+         */}
+        <section
+          className="rounded-lg border border-slate-800 p-5"
+          data-print={xray ? undefined : "interactive"}
+        >
           <button
             className="rounded border border-slate-700 px-3 py-1 text-sm text-slate-200"
+            data-print="interactive"
             onClick={() => setXray((value) => !value)}
             type="button"
           >
@@ -287,6 +301,7 @@ export default function BuyerPassportPage() {
             <img
               alt={`QR code for this passport (${passport.public_id})`}
               className="h-32 w-32 rounded bg-white p-1"
+              data-print="qr-plate"
               height={128}
               src={passportQrUrl(passport.public_id)}
               width={128}
@@ -301,6 +316,7 @@ export default function BuyerPassportPage() {
               ) : null}
               <button
                 className="mt-1 rounded border border-slate-700 px-3 py-1 text-slate-200 print:hidden"
+                data-print="interactive"
                 onClick={() => void downloadPassportQr(passport.public_id)}
                 type="button"
               >

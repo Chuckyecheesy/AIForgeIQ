@@ -459,3 +459,22 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 5. **`PUBLIC_BASE_URL` is a page URL, not an API URL.** The runbook had told the operator to point it at `http://<LAN-IP>:8000/api` because `/passport/{id}` "does not exist yet" — it has existed since P6. §0, §6 and the §10 troubleshooting row now say `http://<LAN-IP>:3000`, note that a phone cannot resolve `localhost`, and record that the PNG is rendered on demand so a changed base URL re-issues the code.
 
 **Rationale:** the QR is a public artifact of a public id; showing it on the page a buyer already holds adds no exposure and makes the hand-on use case work. The operator card closes a spec line that had no implementation.
+
+## D-037 — The printed buyer passport was unreadable; print gets its own palette
+
+**Date:** 2026-11-28. **Extends:** D-036 (the buyer-page QR).
+
+**Found (real Avonbrook corpus, throwaway stack on `127.0.0.1:3022`/`:8022`, published v1 at 24 %, `public_id` `ECEa8K3dPszR6x9UXKQjkw`):** printing `/passport/{public_id}` to PDF dropped virtually every published value. Chrome prints without background graphics by default, so the dark theme's `text-slate-100` values sat near-white on white paper — page 1 read as blank except headings, page 2's `2.1 kg CO2e/kg` and `2.982 kg CO2e` were barely visible. The page's `print:bg-white print:text-black` only recoloured `<main>`; every explicit colour utility inside it survived.
+
+**Decision:**
+1. **Print styles live in `frontend/app/globals.css`, scoped to `.passport-print`** (the buyer page's `<main>`), so the operator screens are untouched: white background, `#0f172a` ink, `#cbd5e1` rules, `print-color-adjust: exact`.
+2. **Semantics survive the palette:** `data-print="label"` keeps field and block labels a shade lighter than their values; `data-print="bar-track"` / `bar-fill` keep the completeness bar readable; `data-print="qr-plate"` keeps the QR quiet zone white.
+3. **Paper drops what cannot be clicked:** the X-Ray toggle and the download button carry `data-print="interactive"`. The X-Ray section as a whole is hidden while closed (it was printing as an empty outlined box) and prints its explanation plus the under-review list when open. `break-inside: avoid` on sections keeps a block on one page.
+
+**Phone check (390 × 1200 viewport, real corpus):** no horizontal overflow (`documentElement.scrollWidth === clientWidth === 390`), the QR renders 128 px inside the card (`left 45 → right 173` inside `24 → 366`), the encoded URL wraps inside its paragraph, and the served `qr.png` is pixel-identical to `qrcode.make("http://127.0.0.1:3022/passport/<public_id>")` (`pixels_match True`, 410 × 410).
+
+**Evidence:** `docs/screenshots/p7-passport-qr-phone.png` (390 px, QR section), `docs/screenshots/p7-passport-print-page2.png` (page 2 of the printed PDF after the fix).
+
+**Note for the next browser pass:** the right-panel screenshot tool returned blank white frames for this tab once the page was scrolled, while the same live page reported `elementFromPoint` and a complete QR image — the phone capture above was taken with headless Chrome rendering the page inside a 390 px iframe, and the PDF with `--print-to-pdf`. Headless `--window-size=390` alone is not a phone: Chrome lays out wider than the window and clips.
+
+**Result (2026-11-28):** `cd frontend && npm run lint` → clean; `npm run build` → clean; `cd backend && uv run pytest ../tests/test_p6_frontend_integration.py ../tests/test_p4_qr.py ../tests/test_p4_passport.py -q` → 10 passed.
