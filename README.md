@@ -63,6 +63,8 @@ For phone-scannable QR codes, set `PUBLIC_BASE_URL=http://<your-LAN-IP>:3000`.
 
 From `backend/`: `uv run pytest` and `uv run ruff check .`. From `frontend/`: `npm run lint`, `npm run build`. Acceptance tests AT-001–016 run on clearly-labeled synthetic fixtures (the real-corpus demo is separate).
 
+Real-corpus gate (Phase 3, offline, throwaway DB): `uv run --project backend python scripts/verify_real_corpus.py` uploads the six real Avonbrook AMB-230 documents and asserts verbatim provenance, the 1.24 vs 1.42 kg conflict, the `[TBD]` gaps, French provenance and AMB-230 product scoping. Exit code 0 = gate passes.
+
 ## Scope note
 
 V0 is a local-first hackathon prototype: no auth (URL-space separation only), no multi-tenant, no AWS. V1 production architecture is documented in `specs/v1/` only — not implemented in this window.

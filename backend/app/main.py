@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from backend.app.api.routes.claims import router as claims_router
 from backend.app.api.routes.documents import router as documents_router
+from backend.app.api.routes.passport import router as passport_router
 from backend.app.api.routes.process import router as process_router
+from backend.app.api.routes.review import router as review_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
@@ -81,6 +83,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(process_router)
     app.include_router(search_router)
     app.include_router(claims_router)
+    app.include_router(review_router)
+    app.include_router(passport_router)
 
     @app.get("/api/health")
     def health():
