@@ -22,6 +22,34 @@ from backend.app.models import (
 
 _ACTIVE_STATUSES = ("extracted", "needs_review")
 
+# Fields whose competing claims are legitimate content, not a value conflict:
+# material/composition lists, identity aliases and free-text prose
+# (``specs/requirements.md`` field set; ``specs/claim-lifecycle.md``).
+MULTI_VALUE_FIELDS = frozenset(
+    {
+        "main_materials",
+        "other_materials",
+        "alloy",
+        "composition",
+        "product_identifier",
+        "product_description",
+        "quality_certifications",
+        "substances_of_concern",
+        "repairability_disassembly",
+        "manufacturing_process",
+    }
+)
+
+
+def is_conflict_comparable(claim: Claim) -> bool:
+    """Only single-valued, non-gap claims can compete for one field."""
+    if claim.value is None:
+        return False
+    meta = claim.extraction_meta if isinstance(claim.extraction_meta, dict) else {}
+    if meta.get("is_gap") is True:
+        return False
+    return claim.field_key not in MULTI_VALUE_FIELDS
+
 
 def _canonical(value) -> str:
     """Normalized comparison key so 35, "35" and "35 %" collide."""
@@ -89,10 +117,17 @@ def create_claims(
         )
 
         evidence_unit = candidate["evidence_unit"]
+        # Grade the *verbatim* candidate (French "2,1", draft "0.3") against the
+        # passage so normalization can never make a supported value look contradicted.
+        graded_value = (
+            None
+            if is_gap
+            else candidate.get("raw_value") or candidate.get("value")
+        )
         assessment = judge.assess_support(
             candidate["field_key"],
             str(evidence_unit.get("text") or ""),
-            candidate.get("value"),
+            graded_value,
         )
         session.add(
             ClaimEvidence(
@@ -122,8 +157,9 @@ def create_claims(
 
 
 def detect_conflicts(session: Session, *, product_id: int) -> list[ClaimConflict]:
-    """Flag competing values for one field; both claims move to needs_review."""
-    claims = session.scalars(
+    """Flag competing values for one single-valued field; gaps and multi-valued
+    fields (materials, composition, identity aliases, prose) are never conflicts."""
+    rows = session.scalars(
         select(Claim).where(
             Claim.product_id == product_id,
             Claim.status.in_(_ACTIVE_STATUSES),
@@ -132,7 +168,9 @@ def detect_conflicts(session: Session, *, product_id: int) -> list[ClaimConflict
     ).all()
 
     by_field: dict[str, list[Claim]] = defaultdict(list)
-    for claim in claims:
+    for claim in rows:
+        if not is_conflict_comparable(claim):
+            continue
         by_field[claim.field_key].append(claim)
 
     conflicts: list[ClaimConflict] = []
@@ -143,6 +181,7 @@ def detect_conflicts(session: Session, *, product_id: int) -> list[ClaimConflict
         if len(buckets) < 2:
             continue
 
+        claim_ids = sorted(int(claim.id) for claim in field_claims)
         unresolved = session.scalars(
             select(ClaimConflict).where(
                 ClaimConflict.product_id == product_id,
@@ -150,16 +189,21 @@ def detect_conflicts(session: Session, *, product_id: int) -> list[ClaimConflict
                 ClaimConflict.resolved_at.is_(None),
             )
         ).first()
-        if unresolved is not None:
-            continue
-
-        conflict = ClaimConflict(
-            product_id=product_id,
-            field_key=field_key,
-            claim_ids=sorted(int(claim.id) for claim in field_claims),
-        )
-        session.add(conflict)
-        conflicts.append(conflict)
+        if unresolved is None:
+            conflict = ClaimConflict(
+                product_id=product_id,
+                field_key=field_key,
+                claim_ids=claim_ids,
+            )
+            session.add(conflict)
+            conflicts.append(conflict)
+        else:
+            conflict = unresolved
+            # A later document can add another competing value; keep the open
+            # conflict complete instead of ignoring the new claim.
+            if set(conflict.claim_ids or []) != set(claim_ids):
+                conflict.claim_ids = claim_ids
+                conflicts.append(conflict)
 
         for claim in field_claims:
             if claim.status == "needs_review":

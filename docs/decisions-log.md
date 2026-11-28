@@ -110,3 +110,15 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Rationale:** Zero-network determinism for CI (R7/R12/R15), provenance integrity (AT-002/003), no fabricated provider contracts, and privacy traps provably absent from the index.
 **Date:** 2026-11-28. **Supersedes:** none (implements plan Phase 3 within D-004/D-010 constraints).
+
+## D-014 — Conflict rules: gaps and multi-valued fields never conflict; real-corpus extraction calibration
+
+**Decision:**
+1. `detect_conflicts` compares **single-valued, non-gap** claims only. Gap signals (`value = null` / `extraction_meta.is_gap`) and the multi-valued set (`main_materials`, `other_materials`, `alloy`, `composition`, `product_identifier`, `product_description`, `quality_certifications`, `substances_of_concern`, `repairability_disassembly`, `manufacturing_process`) never create `claim_conflicts`; their competing claims stay as separate rows for human review.
+2. An open conflict **absorbs later competing claims**: a subsequent document adding another value extends the unresolved conflict's `claim_ids` and moves the new claim to `needs_review`, instead of leaving an `extracted` claim beside an open conflict.
+3. Real-corpus extraction calibration: label-window scanner for flattened PDF tables and `Label: value` text; spreadsheet label cells must be *primarily* the label with the next cell as value (so a `Source` cell like "Drawing AMB-230-D01 Rev A" cannot donate the neighbouring `done` status); `nominal mass`, `bill of materials` and `part no.` are non-field table labels; numbers must sit in the leading value line (a table that merely follows a label is not a value); part numbers are never read as negative numbers; French decimal commas are normalized; claim values keep the author's casing/accents while evidence keeps the verbatim text; RuleGrader grades the **verbatim raw value**, so unit normalization (draft `0.3` → 30 %, fiche `2,1` → 2.1) cannot produce a false `contradicts`.
+
+**Rationale:** False conflicts destroy trust in the Review Center and would block the demo. Running the real AMB-230 corpus (product spec sheet, drawing, engineering BOM, Paul's draft DPP, Alumarel fiche rev2025, product overview) now yields 37 claims that all trace to verbatim evidence, exactly one genuine conflict (net mass 1.24 vs 1.42 kg, three competing claims), both `[TBD]` gap signals, and verbatim French provenance (`Contenu recyclé / typique / 30 %`) with `supplier_typical` scope.
+
+**Known limitation:** the multi-variant marketing overview still yields material-description claims drawn from other variants' sections. They are multi-valued (conflict-free) and traceable, but extraction is not yet section-scoped to AMB-230 for prose documents; XLSX sheets remain product-scoped by sheet name.
+**Date:** 2026-11-28. **Supersedes:** none (refines D-013).
