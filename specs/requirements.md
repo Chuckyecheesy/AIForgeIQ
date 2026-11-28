@@ -79,7 +79,7 @@ R14 Multi-tab workbooks: index per-sheet with sheet provenance; extraction produ
 | AT-016 | Agent cannot approve/publish | `test_at016_agent_privileges_absent` |
 | AT-017–019 | V1 (tenant isolation, S3, retry/idempotency) | `specs/v1/` documentation only — out of window |
 
-Additional non-AT automated suites: parsers, versioning immutability, RRF fusion, RuleGrader semantics, completeness formula, lifecycle guards, publish-section isolation, degraded-mode end-to-end (R12), privacy allow-list assertion.
+Additional non-AT automated suites: parsers, versioning immutability, RRF fusion, RuleGrader semantics, completeness formula, lifecycle guards, publish-section isolation, degraded-mode end-to-end (R12), privacy allow-list assertion. Build timeline, per-phase checkpoint gates, and the concrete pass criteria (commands of record, determinism policy, rehearsal) are defined in `specs/testing-and-acceptance.md`.
 
 ## Out of scope (V0)
 
