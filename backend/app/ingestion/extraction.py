@@ -42,6 +42,9 @@ _MAX_TEXT_VALUE = 300
 
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _HS_CODE_RE = re.compile(r"\d{4}(?:\.\d+)?")
+# Variant markers used as section boundaries in multi-product prose
+# ("AMB-210 — Welded Steel Motor-Mount Bracket").
+_VARIANT_RE = re.compile(r"\bamb[- ]?(\d{3})\b")
 
 # Short qualifiers that may sit between a label and its delimiter.
 _QUALIFIERS = {
@@ -304,6 +307,45 @@ def _leading_value_text(raw: str) -> str:
     return lines[0] if lines else ""
 
 
+def _target_variant(product_part_number: str | None) -> str | None:
+    """Part-number digits of the product a claim must belong to ("230")."""
+    if not product_part_number:
+        return None
+    match = _VARIANT_RE.search(_normalize(product_part_number))
+    return match.group(1) if match is not None else None
+
+
+# Characters that may precede a variant heading at the start of a line
+# ("• AMB-230 — TIG-Welded …", "- AMB-210 - Welded …").
+_HEADING_PREFIX_CHARS = " \t\u2022\u00b7-*\u2013\u2014"
+
+
+def _variant_sections(text: str) -> list[tuple[int, str]]:
+    """Line-leading AMB-### markers, i.e. variant section headings.
+
+    Part numbers inside sentences ("Drawing revision: AMB-230-D01 Rev A") are
+    not section boundaries, so the value they belong to is never truncated.
+    """
+    sections: list[tuple[int, str]] = []
+    for match in _VARIANT_RE.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        prefix = text[line_start:match.start()]
+        if prefix.strip(_HEADING_PREFIX_CHARS):
+            continue
+        sections.append((match.start(), match.group(1)))
+    return sections
+
+
+def _section_variant(sections: list[tuple[int, str]], position: int) -> str | None:
+    """Nearest AMB-### marker preceding ``position`` — the current section."""
+    found: str | None = None
+    for start, variant in sections:
+        if start > position:
+            break
+        found = variant
+    return found
+
+
 def _evidence_scope(raw: str) -> str:
     normalized = _normalize(raw)
     if "typical" in normalized or "typique" in normalized:
@@ -389,7 +431,7 @@ def _build_candidate(rule, raw: str, evidence_unit: dict):
     }
 
 
-def _text_candidates(units: list[dict]):
+def _text_candidates(units: list[dict], target_variant: str | None = None):
     for unit in units:
         if unit.get("locator_type") == "cell":
             continue
@@ -397,6 +439,20 @@ def _text_candidates(units: list[dict]):
         text = _normalize(original)
         if not text.strip():
             continue
+
+        # Multi-variant prose (the AMB Series overview) is scoped by its
+        # variant headings: a candidate belongs only to the section it sits in.
+        sections = _variant_sections(text)
+        # Content that precedes the product's own section in a multi-variant
+        # document is series-level copy about other variants, not a claim.
+        first_target = next(
+            (
+                section_start
+                for section_start, variant in sections
+                if variant == target_variant
+            ),
+            None,
+        )
 
         stop_spans = [match.span() for pattern in _STOP_PATTERNS for match in pattern.finditer(text)]
 
@@ -418,6 +474,12 @@ def _text_candidates(units: list[dict]):
         ordered = sorted(deduped.values(), key=lambda item: item[0])
 
         for index, (start, end, rule) in enumerate(ordered):
+            if target_variant is not None:
+                section = _section_variant(sections, start)
+                if section is not None and section != target_variant:
+                    continue
+                if section is None and first_target is not None and first_target > start:
+                    continue
             value_start = _delimiter_offset(text, end)
             if value_start is None:
                 continue
@@ -427,6 +489,16 @@ def _text_candidates(units: list[dict]):
             for stop_start, _stop_end in stop_spans:
                 if stop_start >= value_start:
                     window_end = min(window_end, stop_start)
+            # A following variant heading ends the value: the next product's
+            # description is not part of this product's claim. A heading that
+            # *is* the value ("P/N" / "AMB-230") is not a boundary.
+            for section_start, _variant in sections:
+                if section_start < value_start:
+                    continue
+                if not text[value_start:section_start].strip():
+                    continue
+                window_end = min(window_end, section_start)
+                break
             window_end = min(window_end, value_start + _MAX_WINDOW)
             # Normalization preserves character offsets, so slice the original
             # text to keep the author's casing and accents in the claim value.
@@ -486,9 +558,10 @@ def extract_candidates(
     """Return deduplicated candidate claims with their source evidence unit."""
     candidates: list[dict] = []
     seen: set[tuple] = set()
+    target_variant = _target_variant(product_part_number)
     for candidate in [
         *_cell_candidates(units, product_part_number),
-        *_text_candidates(units),
+        *_text_candidates(units, target_variant),
     ]:
         evidence_id = (candidate.get("evidence_unit") or {}).get("id")
         key = (candidate["field_key"], repr(candidate["value"]), evidence_id)

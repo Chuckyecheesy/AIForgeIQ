@@ -120,5 +120,16 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Rationale:** False conflicts destroy trust in the Review Center and would block the demo. Running the real AMB-230 corpus (product spec sheet, drawing, engineering BOM, Paul's draft DPP, Alumarel fiche rev2025, product overview) now yields 37 claims that all trace to verbatim evidence, exactly one genuine conflict (net mass 1.24 vs 1.42 kg, three competing claims), both `[TBD]` gap signals, and verbatim French provenance (`Contenu recyclé / typique / 30 %`) with `supplier_typical` scope.
 
-**Known limitation:** the multi-variant marketing overview still yields material-description claims drawn from other variants' sections. They are multi-valued (conflict-free) and traceable, but extraction is not yet section-scoped to AMB-230 for prose documents; XLSX sheets remain product-scoped by sheet name.
+**Known limitation:** the multi-variant marketing overview still yields material-description claims drawn from other variants' sections. They are multi-valued (conflict-free) and traceable, but extraction is not yet section-scoped to AMB-230 for prose documents; XLSX sheets remain product-scoped by sheet name. **Resolved by D-015.**
 **Date:** 2026-11-28. **Supersedes:** none (refines D-013).
+
+## D-015 — Product-scoped prose extraction and the repeatable real-corpus gate
+
+**Decision:**
+1. **Variant-section scoping for prose:** line-leading `AMB-###` markers are section headings. A candidate belongs to the nearest preceding heading; candidates under another variant's heading are skipped; content *before* the product's own heading in a multi-variant document is treated as series-level copy (no claim); and a following heading ends the value window — unless the heading *is* the value (a `P/N` cell `AMB-230` is not a boundary). Part numbers mid-sentence (`Drawing revision: AMB-230-D01 Rev A`) never truncate a value. XLSX scoping by sheet name is unchanged.
+2. **Repeatable gate:** `scripts/verify_real_corpus.py` runs the six real Avonbrook AMB-230 documents through upload → process → claims on a throwaway DB with `LLM_PROFILE=mock` and the `JEV_*` family unset, printing PASS/FAIL per gate item and exiting non-zero on failure. It asserts: all versions `complete`; every non-gap claim traces to its verbatim evidence (raw value, numeric match, or value tokens — covers French `2,1` and draft `0.3`→30 %); exactly one `net_mass_kg` conflict (1.24 vs 1.42) with all competing claims `needs_review`; no auto-verified claims; both `[TBD]` gaps; accented French provenance with `supplier_typical` scope; and AMB-230 product scoping of the overview.
+
+**Rationale:** D-014's limitation was wrong-product content, not multi-value material content — the marketing overview describes AMB-210/220/240/250 and series-level blurbs that must never enter the AMB-230 Review Center. Scoping at extraction keeps the conflict set honest while preserving the AMB-230 material claim. Committing the gate to `scripts/` makes the P3 checkpoint reproducible by anyone rather than a one-off shell heredoc.
+
+**Result (2026-11-28):** 31 claims, all traceable; exactly one conflict (`net_mass_kg` ids covering 1.24 + two 1.42 claims); both gaps; French fiche verbatim (`recyclé`, 30 %, `supplier_typical`); the overview contributes exactly one AMB-230 `main_materials` claim and no cross-variant references. `uv run pytest` 91 passed; `uv run ruff check .` clean; gate exit 0.
+**Date:** 2026-11-28. **Supersedes:** D-014's "Known limitation" (resolved).
