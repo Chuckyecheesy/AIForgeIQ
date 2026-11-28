@@ -35,10 +35,18 @@ def utcnow() -> datetime:
 
 
 def _reason(field_key: str, old_claim: dict, new_claim: dict) -> str:
+    """State the superseded claim's actual status — never call it approved.
+
+    A rival can be ``verified``, ``needs_review`` or still ``extracted``; the
+    deterministic flip only moves verified claims, so a reason that said
+    "verified" about an extracted claim would both misstate the evidence and
+    explain nothing when the flip (correctly) does nothing.
+    """
+    status = old_claim.get("status") or "unknown"
     return (
-        f"{field_key}: the verified value {old_claim['value']!r} was approved against "
-        f"document version {old_claim['source_document_version_id']}, which the revision "
-        f"supersedes; the revised version states {new_claim['value']!r}"
+        f"{field_key}: the superseded version {old_claim['source_document_version_id']} "
+        f"stated {old_claim['value']!r} in claim {old_claim['id']} (status {status}); "
+        f"the revised version states {new_claim['value']!r}"
     )
 
 

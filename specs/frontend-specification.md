@@ -7,7 +7,7 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 ### `/` — Knowledge Workspace (operator)
 - Product overview card (AMB-230/LH-SB-0230, manufacturer address, 10. upload target product selector).
 - Document library: table of documents with classifier tags (`doc_type`, `language`, `relevance`), version badge (v1/v2+), sha256 short, upload date; noise/privacy_blocked rows visible with parked reason (never silent).
-- **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline); `provider_status` (active `llm`/`jev` profiles, incl. rule-fallback warnings) surfaced at the edge of this strip.
+- **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline); `provider_status` (active `llm`/`jev` profiles, incl. rule-fallback warnings) surfaced at the edge of this strip from `GET /api/dashboard` — it reports the profiles that are answering, not the ones requested.
 - **Ask box (optional grounded answer, R16):** free-text question → `POST /api/ask` → answer text + evidence citation chips linking to the cited evidence units (drill into `/evidence`). With `LLM_PROFILE=off` the box renders the retrieval-only **search parity** view (evidence results, no answer). Cut-first under deadline pressure.
 - Upload panel (drag + file input + keyboard path); relevant version-confirmation modal when a potential new version of an existing document is detected ("already ingested" and "needs confirmation" flows inline).
 - Document detail drawer: version list, page/sheet counts, LLM/raw parse preview toggle, link to claims derived from that version.
@@ -40,7 +40,7 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 ### `/passport/{public_id}` — Buyer Passport (**public**; no auth; served for phones; media-print friendly)
 - Verified fields grouped by block with values + units + disclosure chips ("supplier-typical value", "supplier-lot value", "estimated (calculated)", "ISO 9001 — in progress", "under review") and a per-field disclosure class (`verified | supplier-declared | estimated | unknown`).
 - Completeness % + block bars + "last published" timestamp + version number; "supply gap" callouts for fields known-but-unverified.
-- **Source & Gap X-Ray toggle:** reveals per-field source summaries (document name, type, page/sheet refs) only. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports.
+- **Source & Gap X-Ray toggle:** reveals the published payload's `sources` per field — document name, type and page/sheet/row refs, deduplicated — only. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports. The page must not fetch an internal endpoint to enrich this view: what the projection omits stays omitted.
 - QR visible in operator UI (downloadable PNG) — buyer page is the QR target.
 
 ## UI flow (story)

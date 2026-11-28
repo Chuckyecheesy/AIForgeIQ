@@ -63,6 +63,9 @@ def test_at007_v2_version_detection(isolated_env):
         event = events[0]
         assert int(event["old_version_id"]) == v1["version_id"]
         assert int(event["new_version_id"]) == confirmed["version_id"]
+        # The operator reads version numbers, not document_versions row ids.
+        listed = client.get("/api/change-events", params={"product_id": product_id}).json()
+        assert (listed["change_events"][0]["old_version_no"], listed["change_events"][0]["new_version_no"]) == (1, 2)
         assert event["status"] == "pending_confirmation", (
             "a confirmed pairing waits in pending_confirmation for investigation"
         )

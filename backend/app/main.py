@@ -10,9 +10,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.api.routes.ask import router as ask_router
 from backend.app.api.routes.calculations import router as calculations_router
 from backend.app.api.routes.change_events import router as change_events_router
 from backend.app.api.routes.claims import router as claims_router
+from backend.app.api.routes.dashboard import router as dashboard_router
 from backend.app.api.routes.documents import router as documents_router
 from backend.app.api.routes.passport import router as passport_router
 from backend.app.api.routes.process import router as process_router
@@ -129,6 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents_router)
     app.include_router(process_router)
     app.include_router(search_router)
+    app.include_router(ask_router)
+    app.include_router(dashboard_router)
     app.include_router(research_router)
     app.include_router(claims_router)
     app.include_router(review_router)

@@ -182,6 +182,177 @@ export type ResearchListing = {
   scopes: string[];
 };
 
+/** One ranked evidence unit as ``POST /api/ask`` returns it (search shape). */
+export type AskEvidence = {
+  evidence_id: number;
+  locator: Record<string, unknown>;
+  preview: string;
+  document_id: number;
+  version_no: number;
+  locator_type?: string | null;
+  text?: string;
+  score?: number | null;
+};
+
+export type AskResponse = {
+  answer: string | null;
+  result: "ok" | "provider_off" | "no_results";
+  evidence: AskEvidence[];
+  citations: number[];
+  stripped_citations: number[];
+  provider: string;
+  provider_status: { llm: string; jev: string };
+};
+
+export type DocumentVersionRow = {
+  id: number;
+  version_no: number;
+  sha256: string;
+  storage_key: string;
+  mime_type: string | null;
+  page_count: number | null;
+  uploaded_at: string | null;
+  ingest_status: string;
+  ingest_error: string | null;
+};
+
+export type DocumentRow = {
+  id: number;
+  product_id: number | null;
+  title: string;
+  doc_type: string | null;
+  counterparty: string | null;
+  relevance: string | null;
+  parked_reason: string | null;
+  language: string | null;
+  created_at: string | null;
+  versions: DocumentVersionRow[];
+};
+
+export type ChangeEventIteration = {
+  iteration: number | null;
+  tool: string | null;
+  output: unknown;
+};
+
+export type ImpactReport = {
+  change_event_id: number;
+  changed_values: {
+    field_key: string;
+    old: unknown;
+    new: unknown;
+    evidence_ids: number[];
+  }[];
+  affected_claims: {
+    claim_id: number;
+    field_key: string | null;
+    severity: string;
+    reason: string;
+    evidence_ids: number[];
+  }[];
+  applicability_findings: {
+    question: string;
+    status: string;
+    evidence_ids: number[];
+  }[];
+  uncertainties: string[];
+  recommended_actions: {
+    action: string;
+    targets: number[];
+    evidence_ids: number[];
+  }[];
+  unresolved_questions: string[];
+  iterations_used: number;
+  outcome: string;
+};
+
+export type ChangeEvent = {
+  id: number;
+  document_id: number;
+  document_title: string | null;
+  product_id: number | null;
+  old_version_id: number | null;
+  new_version_id: number | null;
+  old_version_no: number | null;
+  new_version_no: number | null;
+  detected_at: string | null;
+  status: string;
+  resolved_at: string | null;
+  affected_claim_ids: number[];
+  impact_report: ImpactReport | null;
+  agent_run: {
+    id: number;
+    iterations_used: number | null;
+    outcome: string | null;
+    llm_profile: string | null;
+    jev_profile: string | null;
+    finished_at: string | null;
+    error: string | null;
+    iterations: ChangeEventIteration[];
+  } | null;
+};
+
+/** The provider profiles that are actually answering (not merely requested). */
+export type ProviderStatus = {
+  llm: string;
+  jev: string;
+  warnings?: string[];
+};
+
+export type ProcessingActivity = {
+  documents: number;
+  versions: number;
+  pending_versions: number;
+  by_status: Record<string, number>;
+};
+
+export type DashboardSummary = {
+  products: ProductSummary[];
+  processing: ProcessingActivity;
+  open_conflicts: number;
+  unpublishable_blocks: string[];
+  provider_status: ProviderStatus;
+};
+
+/** One public source summary: document name, type and locator refs — no text. */
+export type PassportSource = {
+  title: string;
+  doc_type: string | null;
+  refs: string[];
+  host?: string;
+};
+
+/** One published field in the allow-listed public projection. */
+export type PassportField = {
+  value: unknown;
+  unit: string | null;
+  evidence_scope: string | null;
+  calculated?: boolean;
+};
+
+export type PublicPassport = {
+  public_id: string;
+  version: number;
+  published_at: string | null;
+  qr_target?: string;
+  manufacturer: { name: string; legal_address: string | null } | null;
+  product: {
+    part_number: string;
+    customer_part_number: string | null;
+    name: string;
+  };
+  blocks: Record<
+    string,
+    { fields: Record<string, PassportField>; verified: number; total: number }
+  >;
+  completeness_pct: number;
+  status_disclosures: string[];
+  disclosure_classes: Record<string, string>;
+  gap_disclosures: string[];
+  /** Source & Gap X-Ray: per-field document names/types/refs (never passages). */
+  sources?: Record<string, PassportSource[]>;
+};
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -223,6 +394,19 @@ export const api = {
       `/api/products/${PRODUCT_ID}/recalculate`,
     ),
   product: () => call<ProductSummary>(`/api/products/${PRODUCT_ID}`),
+  dashboard: () => call<DashboardSummary>("/api/dashboard"),
+  documents: () => call<{ documents: DocumentRow[] }>("/api/documents"),
+  ask: (question: string, docType?: string | null) =>
+    post<AskResponse>("/api/ask", {
+      product_id: PRODUCT_ID,
+      question,
+      doc_type: docType ?? null,
+      top_k: 20,
+    }),
+  changeEvents: () =>
+    call<{ change_events: ChangeEvent[] }>(
+      `/api/change-events?product_id=${PRODUCT_ID}`,
+    ),
   claimAction: (claimId: number, action: string, body: unknown) =>
     post<Claim>(`/api/claims/${claimId}/${action}`, body),
   approveCalculation: (calculationId: number) =>
