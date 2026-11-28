@@ -43,9 +43,16 @@ def _reason(field_key: str, old_claim: dict, new_claim: dict) -> str:
 
 
 def _diff(old_claims: list[dict], new_claims: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Changed values and the dependent claims they affect (deterministic order)."""
+    """Changed values and the dependent claims they affect (deterministic order).
+
+    A revision may state several lot-scoped values for one field (a per-lot
+    table). One verified claim is affected once, not once per lot, so the
+    changed-value and affected lists are keyed by the superseded claim.
+    """
     changed: list[dict] = []
     affected: list[dict] = []
+    changed_keys: set[tuple[str, int]] = set()
+    affected_ids: set[int] = set()
     for new_claim in new_claims:
         rivals = [claim for claim in old_claims if claim["field_key"] == new_claim["field_key"]]
         differing = [
@@ -56,6 +63,10 @@ def _diff(old_claims: list[dict], new_claims: list[dict]) -> tuple[list[dict], l
         if not differing:
             continue
         old_claim = differing[0]
+        change_key = (new_claim["field_key"], int(old_claim["id"]))
+        if change_key in changed_keys:
+            continue
+        changed_keys.add(change_key)
         evidence_ids = list(
             dict.fromkeys(
                 [int(eid) for eid in old_claim["evidence_ids"]]
@@ -87,6 +98,9 @@ def _diff(old_claims: list[dict], new_claims: list[dict]) -> tuple[list[dict], l
         for rival in differing:
             if rival.get("status") == "rejected":
                 continue
+            if int(rival["id"]) in affected_ids:
+                continue
+            affected_ids.add(int(rival["id"]))
             affected.append(
                 {
                     "claim_id": rival["id"],

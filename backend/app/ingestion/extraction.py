@@ -46,6 +46,17 @@ _HS_CODE_RE = re.compile(r"\d{4}(?:\.\d+)?")
 # ("AMB-210 — Welded Steel Motor-Mount Bracket").
 _VARIANT_RE = re.compile(r"\bamb[- ]?(\d{3})\b")
 
+# Flattened per-lot environmental tables (fiche rev2026-05): a ``Numéro de lot``
+# header followed by lot id / recycled % / carbon triples. Each row is lot-scoped
+# evidence, so the header labels must never be read as one scalar value — that
+# turned the lot number ``26-0611`` into ``carbon_footprint_per_kg = 26``
+# (``docs/decisions-log.md`` D-025).
+_LOT_TABLE_HEADER_RE = re.compile(r"numeros? de lot|lot numbers?|lot no\.?")
+_LOT_ID_RE = re.compile(r"^\d{2}-\d{4}$")
+_LOT_PERCENT_RE = re.compile(r"^\d+(?:[.,]\d+)?\s*%$")
+_LOT_CARBON_RE = re.compile(r"^\d+(?:[.,]\d+)?\s*kg\s*co2e\s*/\s*kg$")
+_LOT_HEADER_LOOKBACK = 6
+
 # Short qualifiers that may sit between a label and its delimiter.
 _QUALIFIERS = {
     "typical",
@@ -446,6 +457,105 @@ def _build_candidate(rule, raw: str, evidence_unit: dict):
     }
 
 
+def _non_empty_lines(text: str) -> list[tuple[int, str]]:
+    """Lines with their offsets; normalization keeps offsets aligned."""
+    entries: list[tuple[int, str]] = []
+    position = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped:
+            entries.append((position, stripped))
+        position += len(line)
+    return entries
+
+
+def _lot_header_offset(entries: list[tuple[int, str]], index: int) -> int | None:
+    """Offset of the ``Numéro de lot`` header above a lot id, if any."""
+    for back in range(index - 1, max(-1, index - 1 - _LOT_HEADER_LOOKBACK), -1):
+        if _LOT_TABLE_HEADER_RE.search(_normalize(entries[back][1])):
+            return entries[back][0]
+    return None
+
+
+def _lot_table_blocks(text: str) -> list[dict]:
+    """Flattened per-lot tables: their rows and the span they occupy.
+
+    A block is a ``Numéro de lot`` header plus consecutive ``lot id`` /
+    ``recycled %`` / ``carbon`` triplets; a table's later rows are recognised by
+    position, so the second and third lot never need their own header. Returns
+    ``[{start, end, rows}]`` with offsets into ``text`` itself, and each row
+    carries the document's own numbers.
+    """
+    entries = _non_empty_lines(text)
+    blocks: list[dict] = []
+    inside: int | None = None
+    next_row = -1
+    index = 0
+    while index < len(entries):
+        start, line = entries[index]
+        if index + 2 >= len(entries) or not _LOT_ID_RE.match(_normalize(line).strip()):
+            index += 1
+            continue
+        percent_line = _collapse(_normalize(entries[index + 1][1]))
+        carbon_line = _collapse(_normalize(entries[index + 2][1]))
+        if not (_LOT_PERCENT_RE.match(percent_line) and _LOT_CARBON_RE.match(carbon_line)):
+            index += 1
+            continue
+        header = inside if index == next_row else _lot_header_offset(entries, index)
+        if header is None:
+            index += 1
+            continue
+        end = entries[index + 2][0] + len(entries[index + 2][1])
+        row = {
+            "lot": line.strip(),
+            "recycled": _number(entries[index + 1][1]),
+            "carbon": _number(entries[index + 2][1]),
+            "start": start,
+            "end": end,
+        }
+        if blocks and blocks[-1]["header"] == header:
+            blocks[-1]["rows"].append(row)
+            blocks[-1]["end"] = end
+        else:
+            blocks.append({"header": header, "start": header, "end": end, "rows": [row]})
+        inside, next_row = header, index + 3
+        index += 3
+    return blocks
+
+
+def _lot_candidates(units: list[dict]):
+    """Lot-scoped recycled-content and carbon claims from per-lot tables."""
+    for unit in units:
+        if unit.get("locator_type") == "cell":
+            continue
+        original = str(unit.get("text") or "")
+        if not original.strip():
+            continue
+        # Offsets are taken from the original text, so the raw provenance slice
+        # keeps the author's accents instead of a normalized copy.
+        for block in _lot_table_blocks(original):
+            for row in block["rows"]:
+                # Verbatim rows, so the provenance carries the lot id itself.
+                raw = _collapse(original[row["start"]:row["end"]])[:200]
+                for field_key, value, unit_name in (
+                    ("recycled_content", row["recycled"], "%"),
+                    ("carbon_footprint_per_kg", row["carbon"], "kg CO2e/kg"),
+                ):
+                    if value is None:
+                        continue
+                    yield {
+                        "field_key": field_key,
+                        "value": value,
+                        "unit": unit_name,
+                        "evidence_scope": "supplier_lot",
+                        "evidence_unit": unit,
+                        "raw_value": raw,
+                        "is_gap": False,
+                        "gap_reason": None,
+                        "lot": row["lot"],
+                    }
+
+
 def _text_candidates(units: list[dict], target_variant: str | None = None):
     for unit in units:
         if unit.get("locator_type") == "cell":
@@ -470,6 +580,10 @@ def _text_candidates(units: list[dict], target_variant: str | None = None):
         )
 
         stop_spans = [match.span() for pattern in _STOP_PATTERNS for match in pattern.finditer(text)]
+        # Per-lot tables are read as lot-scoped rows below, never as scalars.
+        stop_spans.extend(
+            (block["start"], block["end"]) for block in _lot_table_blocks(text)
+        )
 
         matches = []
         for rule in _COMPILED_RULES:
@@ -577,9 +691,19 @@ def extract_candidates(
     for candidate in [
         *_cell_candidates(units, product_part_number),
         *_text_candidates(units, target_variant),
+        *_lot_candidates(units),
     ]:
         evidence_id = (candidate.get("evidence_unit") or {}).get("id")
-        key = (candidate["field_key"], repr(candidate["value"]), evidence_id)
+        # A lot row is its own fact: the same percentage for a named lot must not
+        # collapse into the supplier-typical value. Generic duplicates of one
+        # field/value/passage still collapse (first match wins, most qualified
+        # scope first), which keeps a passage from yielding two scopes at once.
+        key = (
+            candidate["field_key"],
+            repr(candidate["value"]),
+            candidate.get("lot"),
+            evidence_id,
+        )
         if key in seen:
             continue
         seen.add(key)

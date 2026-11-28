@@ -213,38 +213,54 @@ finally:
 PY
 ```
 
-**7.3 What the report actually says today.** Read it before narrating:
+**7.3 What the report says.** Read it before narrating:
 
 ```bash
 curl -s localhost:8000/api/change-events/1 | python3 -m json.tool
 ```
 
 - `agent_run.iterations`: `get_document_versions` → `search_claims` → `retrieve_evidence` → `generate_impact_report` (4 of 6).
-- `changed_values`: `carbon_footprint_per_kg` "2.1 → **26**". The `26` is a mis-read: the revised fiche's flat lot table (`26-0204 | 30 %`, `26-0611 | 0 % | 8,6`, `26-0877 | 35 % | 1,9`) is collapsed by the deterministic extractor and the lot number `26-0611` becomes a value. **Do not tell the audience the agent discovered 26 kg CO2e/kg.** Say instead: the value diff is unreliable here, and show what *is* trustworthy.
-- `applicability_findings`: the real beat — an unresolved question about whether a supplier-typical declaration supports a product-level claim at all.
+- `changed_values`: `recycled_content` "30 (supplier_typical) → **0** (supplier_lot)" and `carbon_footprint_per_kg` "2.1 → **8.6** (supplier_lot)" — one change per superseded claim, not one per lot row.
+- `affected_claims`: the verified `recycled_content` 30 % claim (severity `high`, both versions' evidence ids) and the verified carbon claim. These are what the deterministic flip will move.
+- `applicability_findings`: the point of the beat — an unresolved question about whether a supplier-declared value supports a product-level assertion for the finished product or only a supplier lot.
 - `unresolved_questions`: which lot supplies the released order and what recycled content it carries.
-- `recommended_actions`: `flip_to_needs_review` targeting the verified carbon claim (severity `high`).
+- `recommended_actions`: `flip_to_needs_review` targeting the affected claims.
 
-The lot-level evidence itself is genuinely present and verbatim inside the fiche's evidence unit — `0 %` and `8,6 kg CO2e/kg` for lot `26-0611` — it is extraction, not the source, that fails. Show the passage from the claim detail if you want the 0 % on screen; present it as a document fact awaiting a human claim, never as an extracted claim.
+All three lot rows extract as their own claims (`26-0204` 30 % / 2,1 · `26-0611` **0 % / 8,6** · `26-0877` 35 % / 1,9, scope `supplier_lot`, lot id in `extraction_meta`), so the 0 % on screen is a platform-produced claim with verbatim provenance — not a document fact you have to narrate by hand.
 
-**7.4 The flip.** If the target claim was verified in Act 3, `apply_impact_report` prints `[<claim_id>]`; if it prints `[]`, the target was not verified and nothing flips (this is by design — the service moves `verified` claims only).
+Say it plainly: the typical values did not change; what changed is **who they apply to**. That is why the agent's recommendation is review, not a new approved value.
+
+**7.4 The flip.** If the affected claims were verified in Act 3, `apply_impact_report` prints their ids (both sustainability claims, in the rehearsal `[22, 24]`); if it prints `[]`, a target was not verified and nothing flips (by design — the service moves `verified` claims only).
 
 ```bash
-curl -s localhost:8000/api/products/1 | python3 -m json.tool      # blocks.sustainability drops to 1/7
+curl -s localhost:8000/api/products/1 | python3 -m json.tool      # blocks.sustainability drops to 0/7
 curl -s localhost:8000/api/products/1/passport | python3 -m json.tool
-# pending.would_leave: ["carbon_footprint_per_kg"]  → next publish omits it and discloses it under review
+# pending.would_leave: ["carbon_footprint_per_kg", "recycled_content"]
 ```
+
+With the block empty, the next publish is refused until the operator re-decides (§8) — that refusal is the ownership rule working, not a failure.
 
 ## 8. Act 6 — Human decision (7:15–8:00)
 
+The flip moved both verified sustainability claims, so the block is now empty and the gate refuses to publish — say that out loud, it is the point:
+
 ```bash
-curl -s localhost:8000/api/change-events/1 | python3 -c "import json,sys; print(json.load(sys.stdin)['affected_claim_ids'])"
-curl -sS -X POST localhost:8000/api/claims/<affected id>/approve -H 'content-type: application/json' -d '{"actor":"operator"}'
+curl -sS -X POST localhost:8000/api/products/1/passport/publish -H 'content-type: application/json' -d '{"actor":"operator"}'
+# 400 {"detail":"publish gate: block Sustainability has no verified claim"}
+```
+
+The operator approves the **corrected lot-level statement** — the lot 26-0611 0 % claim — which is also what resolves the change event once every affected claim is decided:
+
+```bash
+curl -s localhost:8000/api/products/1/claims?field_key=recycled_content
+curl -sS -X POST localhost:8000/api/claims/<lot 26-0611 id>/approve -H 'content-type: application/json' -d '{"actor":"operator"}'
 curl -s localhost:8000/api/change-events/1 | python3 -c "import json,sys; print(json.load(sys.stdin)['status'])"   # resolved
 curl -sS -X POST localhost:8000/api/products/1/passport/publish -H 'content-type: application/json' -d '{"actor":"operator"}'
 ```
 
-Re-approving the affected claim is what resolves the event; no agent call can (D-019). Publication increments `version_no`, keeps the same `public_id`, and the public URL now serves the new snapshot — the buyer's old print is never stranded.
+Publication increments `version_no`, keeps the same `public_id`, and the public URL now serves the new snapshot: `recycled_content` reads **0 %** with the disclosure **"supplier-lot value"** — the buyer sees the lot-level truth, not a bare percentage. The buyer's old print is never stranded.
+
+If you would rather show the gate's refusal *after* a re-approval instead, approve the lot claim first and publish — the model is the same, the order is presentation.
 
 ## 9. Degraded-mode beat (optional, 60 s)
 
@@ -272,6 +288,6 @@ Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives wit
 
 1. **Operator UI is not built.** `/evidence`, `/change` and `/passport/{id}` do not exist; `frontend/app/page.tsx` is a skeleton with no API client. This runbook is executable through the API only.
 2. **No HTTP trigger for the agent or the flip.** `run_investigation` / `apply_impact_report` are Python-only (§7.2). A `POST /api/change-events/{id}/investigate` belongs in the API before the demo is driven from the UI.
-3. **The revised fiche's lot table is not extracted.** Lot numbers leak into numbers (`26`), and no `supplier_lot` recycled-content claim exists, so the storyline's "lot 26-0611 is 0 %" is a **document fact**, not a claim the platform produced.
-4. **`gap_disclosures` is too broad.** The public projection lists every active field as `under review` (17 entries after the change beat), which reads as noise on the buyer page.
-5. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).
+3. **`gap_disclosures` is too broad.** The public projection lists every active field as `under review` (17 entries after the change beat), which reads as noise on the buyer page.
+4. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).
+5. **Lot-table shape is matched, not general.** The reader recognises a `Numéro de lot` header followed by `lot id` / `%` / `kg CO2e/kg` triplets with two-digit-four-digit lot ids; a differently shaped per-lot table would need its own pattern (D-025).

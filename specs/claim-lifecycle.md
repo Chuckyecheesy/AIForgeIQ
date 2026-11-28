@@ -21,7 +21,7 @@ Deterministic services own approvals, transitions, versioning, completeness, pub
 - **Reject** — reason required (stored, displayed in audit/trace).
 - **Edit** — writes a NEW amended value on the claim with `edited_by_operator=true`; the original extracted value, evidence links, and prior decisions remain; claim returns to `needs_review` and requires one explicit Approve to become `verified` — LLM output is never mistaken for an operator edit.
 - **Manual entry** (degraded-mode path, origin=`manual`) — form picks `field_key`, value, scope tag; optional link to an uploaded `document_version` evidence unit via locator picker. Enters as `needs_review`.
-- **Conflict resolution** — with competing claims for one `field_key`, the operator approves one and rejects the others (reason required); resolution recorded on `claim_conflicts`.
+- **Conflict resolution** — with competing claims for one `field_key`, the operator approves one and rejects the others (reason required); resolution recorded on `claim_conflicts`. `supplier_lot` claims are never conflict-comparable: a per-lot table describes different batches of one field, so its rows stay separate claims and the applicability question belongs to the change-impact report.
 
 ## Applicability (`evidence_scope`) enforcement
 
@@ -30,6 +30,7 @@ Validation rules (deterministic, test-enforced):
 1. A `supplier_typical` value may not be **approved** into a product-level assertion without an explicit lot-level/product-level corroborating unit link — else it publishes with a mandatory "supplier-typical value" disclosure (the brief's rule: a supplier's recycled % ≠ the product's %).
 2. A `supplier_lot` claim referencing a lot not linked to the product's order/release records triggers a needs_review question (which lot ships?).
 3. `country_of_cast`, `recycled_content`, `carbon_footprint_*` are the known applicability hotspots (typical vs lot: 30%/2.1 typical vs 26-0611 lot 0%/8.6).
+4. A `supplier_lot` value reaches the public projection only with a mandatory "supplier-lot value" disclosure — a batch value is never presented as the product's composition.
 
 ## Completeness
 

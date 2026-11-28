@@ -433,6 +433,10 @@ def build_projection(session: Session, product: Product) -> dict:
     disclosures: list[str] = []
     if any(claim.evidence_scope == "supplier_typical" for claim in latest.values()):
         disclosures.append("supplier-typical value")
+    if any(claim.evidence_scope == "supplier_lot" for claim in latest.values()):
+        # A lot value describes one batch, never the product's composition
+        # (``docs/decisions-log.md`` D-025): publish the disclosure with it.
+        disclosures.append("supplier-lot value")
     certifications = latest.get("quality_certifications")
     if certifications is not None and "in progress" in str(certifications.value).lower():
         disclosures.append("ISO 9001 — in progress")

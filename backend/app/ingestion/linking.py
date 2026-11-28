@@ -42,8 +42,16 @@ MULTI_VALUE_FIELDS = frozenset(
 
 
 def is_conflict_comparable(claim: Claim) -> bool:
-    """Only single-valued, non-gap claims can compete for one field."""
+    """Only single-valued, non-gap, non-lot claims can compete for one field.
+
+    Lot-scoped values describe different batches of the same field, so a per-lot
+    table never conflicts with itself or with the supplier-typical value
+    (``docs/decisions-log.md`` D-025). The applicability question those rows
+    raise belongs to the change-impact report, not to ``claim_conflicts``.
+    """
     if claim.value is None:
+        return False
+    if claim.evidence_scope == "supplier_lot":
         return False
     meta = claim.extraction_meta if isinstance(claim.extraction_meta, dict) else {}
     if meta.get("is_gap") is True:
@@ -99,6 +107,8 @@ def create_claims(
             extraction_meta={
                 "doc_type": doc_type,
                 "raw_value": candidate.get("raw_value"),
+                # Present only for per-lot rows: which batch the value describes.
+                "lot": candidate.get("lot"),
                 "is_gap": is_gap,
                 "gap_reason": candidate.get("gap_reason"),
                 "evidence_unit_id": (candidate.get("evidence_unit") or {}).get("id"),

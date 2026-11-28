@@ -24,6 +24,7 @@ Unparseable outputs (0 extractable chars) still create `document_versions` + evi
 - XLSX: per sheet; evidence unit granularity = cell or row range (`{"sheet": "AMB-230", "row": 14, "col": "C"}`). Multi-product workbook rule: **index per sheet** (all five AMB tabs classified + indexed) — but extraction is product-scoped; sheets for other products (AMB-210/220/240/250) never yield claims for the AMB-230 product record.
 - Webpage: visible text with `url` locator.
 - Verbatim rule: `evidence.text` is the exact original text (French kept verbatim); `evidence.text_en` may carry a normalized translation. Claims may cite normalized values, but provenance always points at the verbatim unit — never paraphrased away.
+- **Per-lot tables are lot-scoped rows, never one scalar:** a `Numéro de lot` / `Lot number` header followed by `lot id` / `recycled %` / `carbon kg CO2e/kg` triplets yields one `supplier_lot` claim per row per field, with the lot id kept in `extraction_meta.lot` and the verbatim row as provenance. The table's header labels are consumed by the lot reader and never produce a field value (a lot id must not become a quantity). A value that happens to equal the supplier-typical value is still its own claim: lot identity, not just scope, separates rows.
 
 ## Classification, noise & PII rules
 
