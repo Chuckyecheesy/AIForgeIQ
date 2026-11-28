@@ -357,34 +357,111 @@ def _section_variant(sections: list[tuple[int, str]], position: int) -> str | No
     return found
 
 
-def _evidence_scope(raw: str) -> str:
-    normalized = _normalize(raw)
+#: Words that end a line without ending its sentence: a PDF or web page wraps
+#: mid-phrase, so the next line is still part of the same value.
+_CONTINUATION_WORDS = {
+    "a",
+    "an",
+    "and",
+    "as",
+    "at",
+    "by",
+    "for",
+    "from",
+    "in",
+    "of",
+    "on",
+    "or",
+    "per",
+    "the",
+    "to",
+    "which",
+    "with",
+}
+
+#: Marks that start a new bullet, i.e. a new fact rather than a wrapped line.
+_BULLET_MARKS = "\u2022\u00b7-\u2013\u2014*"
+
+#: A supplier datasheet states grade-level typical figures, never a measured
+#: value for one finished part (``docs/decisions-log.md`` D-040).
+_SUPPLIER_DATASHEET_RE = re.compile(r"fiche technique|technical datasheet|data ?sheet")
+
+#: Fields whose value is a property of the supplier's material rather than of
+#: the finished part: the applicability hotspots of
+#: ``specs/claim-lifecycle.md``.
+_MATERIAL_LEVEL_FIELDS = frozenset({"recycled_content", "carbon_footprint_per_kg"})
+
+#: How much of a spreadsheet row's trailing cells is read as scope context.
+_MAX_CONTEXT_CHARS = 240
+
+
+def _evidence_scope(raw: str, *, context: str = "", field_key: str | None = None) -> str:
+    """Applicability tag from the value and the row that states it.
+
+    ``context`` is what the same row says beside the value — a spreadsheet's
+    source, status and comment columns. The draft DPP records
+    ``Recycled content | 0.3 | source: Alumarel fiche technique | comment:
+    typical value``: the value cell alone reads as a product-level fact, while
+    the row says it is the supplier's typical figure
+    (``docs/decisions-log.md`` D-040).
+    """
+    normalized = _normalize(f"{context} {raw}".strip())
     if "typical" in normalized or "typique" in normalized:
         return "supplier_typical"
-    if "lot" in normalized:
+    if "lot" in normalized or "batch" in normalized:
         return "supplier_lot"
+    if field_key in _MATERIAL_LEVEL_FIELDS and _SUPPLIER_DATASHEET_RE.search(normalized):
+        # A draft that copies a supplier datasheet's environmental figure is a
+        # grade-level value: the brief's rule is that a supplier's recycled %
+        # is not the product's recycled %.
+        return "supplier_typical"
     return "product_level"
 
 
+def _continues(value: str, next_line: str) -> bool:
+    """Whether a wrapped line continues this value, or starts a new fact."""
+    tail = value.rstrip()
+    if tail.endswith((".", "!", "?", ";", ":")):
+        return False
+    if next_line.lstrip()[:1] in _BULLET_MARKS:
+        return False
+    if tail.endswith((",", "-", "(", "/")):
+        return True
+    if tail.rsplit(" ", 1)[-1].lower() in _CONTINUATION_WORDS:
+        return True
+    head = next_line.lstrip()[:1]
+    # A wrapped line resumes mid-sentence, so it starts lower-case.
+    return bool(head) and head.islower()
+
+
 def _clean_text_value(raw: str) -> str | None:
-    lines = []
+    """One text value, rejoining the lines the document wrapped.
+
+    A wrapped sentence is still one value: taking only its first line cut
+    ``…aluminium (6061-T6) for`` off the AMB-230 material description
+    (``docs/decisions-log.md`` D-040). Joining stops at a bullet, a known
+    label, a stop label or a finished sentence, so one value never swallows
+    the next field.
+    """
+    entries: list[tuple[str, str]] = []
     for line in raw.splitlines():
         cleaned = line.strip().strip("\u00b7|:;,-\u2013 ").strip()
         if cleaned:
-            lines.append(cleaned)
-    if not lines:
+            entries.append((line, cleaned))
+    if not entries:
         return None
-    joined = lines[0]
-    if (
-        len(lines) > 1
-        and len(joined) < 60
-        and len(lines[1]) < 60
-        and not joined.endswith((".", ";"))
-        and ":" not in lines[1]
-        and _match_field(lines[1]) is None
-        and not _is_stop_label(lines[1])
-    ):
-        joined = f"{joined} {lines[1]}"
+    joined = entries[0][1]
+    for raw_line, cleaned in entries[1:]:
+        if len(joined) >= _MAX_TEXT_VALUE:
+            break
+        if not _continues(joined, raw_line):
+            break
+        if _match_field(cleaned) is not None or _is_stop_label(cleaned):
+            break
+        candidate = f"{joined} {cleaned}"
+        if len(candidate) > _MAX_TEXT_VALUE:
+            break
+        joined = candidate
     joined = _collapse(joined)[:_MAX_TEXT_VALUE]
     return joined or None
 
@@ -405,7 +482,7 @@ def normalize_recycled_content(value, raw: str):
     return value
 
 
-def _build_candidate(rule, raw: str, evidence_unit: dict):
+def _build_candidate(rule, raw: str, evidence_unit: dict, *, context: str = ""):
     field_key, kind, unit_hint = rule
     raw = (raw or "").strip()
     if not raw:
@@ -449,7 +526,7 @@ def _build_candidate(rule, raw: str, evidence_unit: dict):
         "field_key": field_key,
         "value": value,
         "unit": unit_name,
-        "evidence_scope": _evidence_scope(raw),
+        "evidence_scope": _evidence_scope(raw, context=context, field_key=field_key),
         "evidence_unit": evidence_unit,
         "raw_value": _collapse(raw)[:200],
         "is_gap": False,
@@ -673,7 +750,13 @@ def _cell_candidates(units: list[dict], product_part_number: str | None):
             # A neighbouring label/header cell is not a value.
             if _is_stop_label(value_text) or _match_field(value_text) is not None:
                 continue
-            candidate = _build_candidate(rule, value_text, value_unit)
+            # The rest of the row (source, status, comment) says how far the
+            # value applies: "Alumarel fiche technique" + "typical value" is
+            # a supplier figure, not a measured product fact.
+            context = _collapse(
+                " ".join(str(cell.get("text") or "") for cell in cells[index + 2 :])
+            )[:_MAX_CONTEXT_CHARS]
+            candidate = _build_candidate(rule, value_text, value_unit, context=context)
             if candidate is not None:
                 yield candidate
 
