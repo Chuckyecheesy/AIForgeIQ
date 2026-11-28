@@ -4,6 +4,8 @@ Agentic Manufacturing Knowledge & Evidence-backed Digital Product Passport (V0 h
 
 AIForgeIQ ingests manufacturer documents, extracts candidate product attributes, links every claim to traceable source evidence, flags conflicts and gaps, and publishes a buyer-facing Digital Product Passport (DPP) with QR access. An autonomous **Change Impact Agent** investigates how new document versions affect previously approved claims — it recommends, a human decides, deterministic code enforces.
 
+Because every material and origin claim is version-pinned to a verbatim passage and tagged product-level vs. lot vs. supplier-typical, the same chain is what a customs file needs to support USMCA/CUSMA treatment: evidence only — the platform makes no origin, classification or tariff determination. See `docs/origin-and-tariff-evidence.md`.
+
 Demo tenant: **Avonbrook Precision Works (Example) Inc.**, product **AMB-230** (TIG-welded aluminium sensor bracket).
 
 ## Quickstart (local-first)
@@ -56,6 +58,7 @@ For phone-scannable QR codes, set `PUBLIC_BASE_URL=http://<your-LAN-IP>:3000`.
 - Project brief (source): `docs/source/AIForgeIQ_Project_Brief_V0_V1.pdf`
 - Specifications (source of truth): `specs/`
 - Documentation audit & verified evidence baseline: `docs/documentation-audit.md`
+- Origin & tariff evidence (what is proven, what is explicitly not determined): `docs/origin-and-tariff-evidence.md`
 - Decisions log: `docs/decisions-log.md`
 - Agent engineering rules: `AGENTS.md`
 

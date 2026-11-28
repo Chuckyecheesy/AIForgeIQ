@@ -86,6 +86,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _reconcile_change_events(session: Session) -> None:
+    """Resolve applied change events once the operator has re-decided the claims."""
+    from backend.app.change_impact import reconcile_change_events
+
+    reconcile_change_events(session)
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -225,6 +232,7 @@ def approve_claim(session: Session, claim_id: int, *, actor: str | None = None) 
         claim.status = "verified"
     claim.updated_at = utcnow()
     session.commit()
+    _reconcile_change_events(session)
     return claim
 
 
@@ -248,6 +256,7 @@ def reject_claim(
     claim.status = "rejected"
     claim.updated_at = utcnow()
     session.commit()
+    _reconcile_change_events(session)
     return claim
 
 

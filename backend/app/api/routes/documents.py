@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import Document, DocumentVersion
+from backend.app.models import ChangeEvent, Document, DocumentVersion
 
 router = APIRouter()
 
@@ -39,11 +39,82 @@ def _version_payload(version):
     }
 
 
+def _normalized_title(title: str) -> str:
+    """Logical identity key: ``normalized(title)`` (``specs/document-ingestion.md``).
+
+    ``doc_type`` and ``counterparty`` are unknown before classification, so the
+    upload-time probe compares the title and, when the operator supplied one, the
+    product scope.
+    """
+    return " ".join((title or "").lower().split())
+
+
+def _matching_documents(db: Session, title: str, product_id: int | None) -> list[Document]:
+    statement = select(Document).order_by(Document.id)
+    if product_id is not None:
+        statement = statement.where(Document.product_id == int(product_id))
+    normalized = _normalized_title(title)
+    return [
+        document
+        for document in db.scalars(statement).all()
+        if _normalized_title(document.title) == normalized and document.versions
+    ]
+
+
+def _document_summary(document: Document) -> dict:
+    return {
+        "document_id": document.id,
+        "title": document.title,
+        "doc_type": document.doc_type,
+        "counterparty": document.counterparty,
+        "product_id": document.product_id,
+        "versions": [
+            {
+                "version_id": version.id,
+                "version_no": version.version_no,
+                "uploaded_at": _iso(version.uploaded_at),
+            }
+            for version in document.versions
+        ],
+    }
+
+
+def _store_version(
+    request: Request,
+    db: Session,
+    document: Document,
+    payload: bytes,
+    filename: str,
+    mime_type: str | None,
+    version_no: int,
+    sha256: str,
+) -> DocumentVersion:
+    version = DocumentVersion(
+        document_id=document.id,
+        version_no=version_no,
+        sha256=sha256,
+        storage_key="",
+        mime_type=mime_type,
+        ingest_status="queued",
+    )
+    db.add(version)
+    db.flush()
+
+    storage_key = f"{version.id}_{filename}"
+    version.storage_key = storage_key
+    storage_path = Path(request.app.state.upload_dir) / storage_key
+    storage_path.parent.mkdir(parents=True, exist_ok=True)
+    storage_path.write_bytes(payload)
+    return version
+
+
 @router.post("/api/documents/upload")
 async def upload_document(
     request: Request,
     file: UploadFile = File(...),
     product_id: int | None = Form(None),
+    same_logical_document_id: int | None = Form(None),
+    confirm_as_new_version: bool = Form(False),
     db: Session = Depends(get_db),
 ):
     payload = await file.read()
@@ -58,27 +129,61 @@ async def upload_document(
     filename = Path(file.filename or "upload.bin").name
     title = Path(filename).stem or filename
 
+    # A human confirms the version pairing; nothing is merged silently (R2).
+    if confirm_as_new_version and same_logical_document_id is not None:
+        document = db.get(Document, int(same_logical_document_id))
+        if document is None:
+            return JSONResponse({"detail": "document not found"}, status_code=404)
+        latest = db.scalars(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == document.id)
+            .order_by(DocumentVersion.version_no.desc(), DocumentVersion.id.desc())
+        ).first()
+        version = _store_version(
+            request,
+            db,
+            document,
+            payload,
+            filename,
+            file.content_type,
+            (latest.version_no if latest is not None else 0) + 1,
+            sha256,
+        )
+        event = ChangeEvent(
+            document_id=document.id,
+            old_version_id=latest.id if latest is not None else None,
+            new_version_id=version.id,
+            status="pending_confirmation",
+        )
+        db.add(event)
+        db.commit()
+        return JSONResponse(
+            {
+                "document_id": document.id,
+                "version_id": version.id,
+                "version_no": version.version_no,
+                "change_event_id": event.id,
+            },
+            status_code=201,
+        )
+
+    matches = _matching_documents(db, title, product_id)
+    if matches:
+        return JSONResponse(
+            {
+                "result": "needs_confirmation",
+                "matched_documents": [_document_summary(document) for document in matches],
+            },
+            status_code=200,
+        )
+
     document = Document(product_id=product_id, title=title)
     db.add(document)
     db.flush()
 
-    version = DocumentVersion(
-        document_id=document.id,
-        version_no=1,
-        sha256=sha256,
-        storage_key="",
-        mime_type=file.content_type,
-        ingest_status="queued",
+    version = _store_version(
+        request, db, document, payload, filename, file.content_type, 1, sha256
     )
-    db.add(version)
-    db.flush()
-
-    storage_key = f"{version.id}_{filename}"
-    version.storage_key = storage_key
-    storage_path = Path(request.app.state.upload_dir) / storage_key
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    storage_path.write_bytes(payload)
-
     db.commit()
     return JSONResponse(
         {"document_id": document.id, "version_id": version.id}, status_code=201

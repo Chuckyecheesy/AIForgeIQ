@@ -31,14 +31,46 @@ def test_seed_creates_demo_manufacturer_and_product(isolated_env):
     con.close()
 
 
-def test_seed_creates_fixture_documents_and_versions(isolated_env):
+def test_seed_fabricates_no_documents(isolated_env):
+    """A seeded stand-in shares the real corpus file's logical title, so the demo's
+    first upload would ask for version confirmation it can never justify (D-020)."""
     _run_seed()
     con = _connect()
     documents = con.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
     versions = con.execute("SELECT COUNT(*) FROM document_versions").fetchone()[0]
-    assert documents >= 1
-    assert versions >= 1
+    assert documents == 0, "the seed must not fabricate corpus documents"
+    assert versions == 0
     con.close()
+
+
+def test_first_corpus_upload_after_seed_is_a_new_document(isolated_env):
+    """The demo uploads the corpus into a freshly seeded DB: the first file must
+    become a new document, not a version-confirmation prompt (D-020)."""
+    from tests.extraction_helpers import make_client
+    from tests.fixtures.make_fixtures import make_all
+
+    fixtures = isolated_env / "fixtures"
+    make_all(fixtures)
+    _run_seed()
+
+    with make_client() as client:
+        response = client.post(
+            "/api/documents/upload",
+            files={
+                "file": (
+                    "supplier_declaration_v1.pdf",
+                    (fixtures / "supplier_declaration_v1.pdf").read_bytes(),
+                )
+            },
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body.get("result") is None, body
+        assert body["document_id"] and body["version_id"]
+
+        documents = client.get("/api/documents").json()["documents"]
+        assert len(documents) == 1
+        assert documents[0]["versions"][0]["version_no"] == 1
 
 
 def test_seed_is_idempotent(isolated_env):

@@ -46,10 +46,8 @@ def _process(client, product_id):
 def test_process_parses_documents_into_evidence_units(tmp_path):
     from tests.fixtures.make_fixtures import make_all
 
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -61,6 +59,7 @@ def test_process_parses_documents_into_evidence_units(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         for name in ("supplier_declaration_v1.pdf", "product_spec_sheet.pdf"):
             content = (tmp_path / "fixtures" / name).read_bytes()
             response = client.post(
@@ -101,10 +100,8 @@ def test_process_parses_documents_into_evidence_units(tmp_path):
 def test_at003_partial_provenance_units_exist(tmp_path):
     from tests.fixtures.make_fixtures import make_all
 
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -115,6 +112,7 @@ def test_at003_partial_provenance_units_exist(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         content = (tmp_path / "fixtures" / "product_spec_sheet.pdf").read_bytes()
         response = client.post(
             "/api/documents/upload",
@@ -143,10 +141,8 @@ def test_at003_partial_provenance_units_exist(tmp_path):
 def test_xlsx_evidence_carry_per_sheet_provenance(tmp_path):
     from tests.fixtures.make_fixtures import make_all
 
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -157,6 +153,7 @@ def test_xlsx_evidence_carry_per_sheet_provenance(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         content = (tmp_path / "fixtures" / "manufacturing_record.xlsx").read_bytes()
         response = client.post(
             "/api/documents/upload",
@@ -181,10 +178,8 @@ def test_xlsx_evidence_carry_per_sheet_provenance(tmp_path):
 def test_unparseable_scan_is_parked_not_indexed(tmp_path):
     from tests.fixtures.make_fixtures import make_all
 
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -195,6 +190,7 @@ def test_unparseable_scan_is_parked_not_indexed(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         content = (tmp_path / "fixtures" / "blank_scan.pdf").read_bytes()
         response = client.post(
             "/api/documents/upload",
@@ -223,10 +219,8 @@ def test_unparseable_scan_is_parked_not_indexed(tmp_path):
 def test_same_bytes_reupload_after_processing_is_rejected(tmp_path):
     from tests.fixtures.make_fixtures import make_all
 
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -237,6 +231,7 @@ def test_same_bytes_reupload_after_processing_is_rejected(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         content = (tmp_path / "fixtures" / "supplier_declaration_v1.pdf").read_bytes()
         first = client.post(
             "/api/documents/upload",

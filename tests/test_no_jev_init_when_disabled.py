@@ -20,9 +20,6 @@ def test_no_jev_init_when_disabled(tmp_path, monkeypatch, mode):
     else:
         monkeypatch.delenv("JEV_PROFILE", raising=False)
 
-    from backend.seed import run_seed
-
-    run_seed()
     from backend.app.config import Settings
 
     settings = Settings(_env_file=None)
@@ -33,11 +30,7 @@ def test_no_jev_init_when_disabled(tmp_path, monkeypatch, mode):
     import httpx
     import socket
 
-    import sqlite3
-
-    con = sqlite3.connect(os.environ["DATABASE_PATH"])
-    product_id = con.execute("SELECT id FROM products WHERE part_number = 'AMB-230'").fetchone()[0]
-    con.close()
+    from tests.extraction_helpers import create_product
 
     from tests.fixtures.make_fixtures import make_all
 
@@ -47,6 +40,7 @@ def test_no_jev_init_when_disabled(tmp_path, monkeypatch, mode):
     from backend.app.main import create_app
 
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         monkeypatch.setattr(httpx.Client, "__init__", _forbidden)
         monkeypatch.setattr(httpx.AsyncClient, "__init__", _forbidden)
         monkeypatch.setattr(socket, "create_connection", _forbidden)
