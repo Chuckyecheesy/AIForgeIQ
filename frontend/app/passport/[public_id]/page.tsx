@@ -33,6 +33,110 @@ const DISCLOSURE_STYLES: Record<string, string> = {
   unknown: "border-slate-600 text-slate-300",
 };
 
+/**
+ * One vocabulary, one form: `<class> · <what makes it that class>`.
+ *
+ * The same helper builds the chip beside a value, the summary at the top of the
+ * passport and the printed key, so the page cannot drift into two names for the
+ * same thing (specs/frontend-specification.md, docs/decisions-log.md D-039).
+ */
+type Disclosure = { className: string; label: string };
+
+function disclosureFor(
+  disclosure: string | null | undefined,
+  scope: string | null | undefined,
+): Disclosure {
+  if (disclosure === "estimated") {
+    return { className: DISCLOSURE_STYLES.estimated, label: "estimated · calculated" };
+  }
+  if (
+    disclosure === "supplier-declared" ||
+    scope === "supplier_typical" ||
+    scope === "supplier_lot"
+  ) {
+    const qualifier = scope === "supplier_lot" ? "supplier-lot" : "supplier-typical";
+    return {
+      className: DISCLOSURE_STYLES["supplier-declared"],
+      label: `supplier-declared · ${qualifier}`,
+    };
+  }
+  if (disclosure === "verified" || scope === "product_level") {
+    return { className: DISCLOSURE_STYLES.verified, label: "verified · product level" };
+  }
+  return { className: DISCLOSURE_STYLES.unknown, label: "not verified" };
+}
+
+const DISCLOSURE_KEY: (Disclosure & { meaning: string })[] = [
+  {
+    className: DISCLOSURE_STYLES.verified,
+    label: "verified · product level",
+    meaning:
+      "Checked against the manufacturer's own product-level documents, then approved by a person.",
+  },
+  {
+    className: DISCLOSURE_STYLES["supplier-declared"],
+    label: "supplier-declared · supplier-typical",
+    meaning:
+      "The supplier's own figure for a grade they produce. It describes their material, not a measured value for this finished product.",
+  },
+  {
+    className: DISCLOSURE_STYLES["supplier-declared"],
+    label: "supplier-declared · supplier-lot",
+    meaning:
+      "The supplier's own figure for one batch of material. It describes that batch, not the product made from it.",
+  },
+  {
+    className: DISCLOSURE_STYLES.estimated,
+    label: "estimated · calculated",
+    meaning:
+      "Worked out by fixed formulas from verified values (carbon per part = carbon per kg × mass), not measured.",
+  },
+];
+
+/**
+ * The payload's own status list, in the same words as the field chips. It is
+ * used only for a notice the fields cannot carry (a certification still in
+ * progress), so the summary and the chips can never disagree.
+ */
+const STATUS_DISCLOSURES: Record<string, Disclosure> = {
+  "supplier-typical value": {
+    className: DISCLOSURE_STYLES["supplier-declared"],
+    label: "supplier-declared · supplier-typical",
+  },
+  "supplier-lot value": {
+    className: DISCLOSURE_STYLES["supplier-declared"],
+    label: "supplier-declared · supplier-lot",
+  },
+  "estimated (calculated)": {
+    className: DISCLOSURE_STYLES.estimated,
+    label: "estimated · calculated",
+  },
+  "ISO 9001 — in progress": {
+    className: DISCLOSURE_STYLES.verified,
+    label: "verified · ISO 9001 in progress",
+  },
+};
+
+/** Everything this snapshot discloses beyond plain product-level facts. */
+function disclosureSummary(passport: PublicPassport): Disclosure[] {
+  const entries: Disclosure[] = [];
+  const seen = new Set<string>();
+  const add = (entry: Disclosure) => {
+    if (entry.label === "verified · product level" || seen.has(entry.label)) return;
+    seen.add(entry.label);
+    entries.push(entry);
+  };
+  for (const block of Object.values(passport.blocks)) {
+    for (const [field, value] of Object.entries(block.fields)) {
+      add(disclosureFor(passport.disclosure_classes[field], value.evidence_scope));
+    }
+  }
+  for (const status of passport.status_disclosures) {
+    add(STATUS_DISCLOSURES[status] ?? { className: DISCLOSURE_STYLES.unknown, label: status });
+  }
+  return entries;
+}
+
 function humanize(field: string): string {
   const words = field.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -57,11 +161,51 @@ function formatTime(value: string | null | undefined): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
+/**
+ * The published source line for one field: document name, type and position.
+ *
+ * It sits under the value it supports, always visible, so a "verified" chip is
+ * never a bare claim: the reader can see where the number came from without
+ * hunting for a toggle. It names the source; it never carries its text.
+ */
+/**
+ * The key to the three labels, printed with the passport so a reader who
+ * receives it on paper can tell a product-level fact from a supplier figure
+ * from a calculated estimate without asking anyone.
+ */
+function DisclosureKey() {
+  return (
+    <section className="rounded-lg border border-slate-800 p-5">
+      <h2 className="text-sm font-semibold">How to read the labels</h2>
+      <p className="mt-1 text-xs text-slate-500">
+        Each published value carries one label. They answer one question: how strong is the
+        evidence behind the number?
+      </p>
+      <dl className="mt-3 space-y-2">
+        {DISCLOSURE_KEY.map((entry) => (
+          <div
+            key={entry.label}
+            className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3"
+          >
+            <dt className="shrink-0">
+              <span className={`rounded border px-2 py-0.5 text-xs ${entry.className}`}>
+                {entry.label}
+              </span>
+            </dt>
+            <dd className="text-xs text-slate-400">{entry.meaning}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function SourceList({ sources }: { sources: PassportSource[] }) {
   return (
-    <ul className="mt-1 space-y-0.5 text-xs text-slate-500">
+    <ul className="mt-1 space-y-0.5 text-xs text-slate-500" data-print="label">
       {sources.map((source, index) => (
-        <li key={`${source.title}-${index}`}>
+        <li key={`${source.title}-${index}`} className="break-words">
+          <span className="text-slate-600">source · </span>
           {source.host ? `${source.title} · ${source.host}` : source.title}
           <span className="text-slate-600">
             {source.doc_type ? ` · ${source.doc_type}` : ""}
@@ -74,24 +218,23 @@ function SourceList({ sources }: { sources: PassportSource[] }) {
 }
 
 function FieldRow({ field, entry, disclosure }: { field: string; entry: PassportField; disclosure: string | null }) {
+  const chip = disclosureFor(disclosure, entry.evidence_scope);
   return (
-    <div className="flex flex-col gap-1 border-b border-slate-800 py-2 sm:flex-row sm:items-baseline sm:justify-between">
-      <div>
+    <div className="flex flex-col gap-1 border-b border-slate-800 py-2 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
+      <div className="min-w-0">
         <p className="text-xs uppercase tracking-wide text-slate-500" data-print="label">
           {humanize(field)}
         </p>
-        <p className="text-sm text-slate-100">
+        <p className="break-words text-sm text-slate-100">
           {formatValue(entry.value)}
           {entry.unit ? <span className="ml-1 text-slate-400">{entry.unit}</span> : null}
         </p>
       </div>
       {disclosure || entry.evidence_scope ? (
         <span
-          className={`self-start rounded border px-2 py-0.5 text-xs ${
-            DISCLOSURE_STYLES[disclosure ?? "unknown"] ?? "border-slate-600 text-slate-300"
-          }`}
+          className={`self-start shrink-0 whitespace-nowrap rounded border px-2 py-0.5 text-xs ${chip.className}`}
         >
-          {disclosure ?? entry.evidence_scope}
+          {chip.label}
         </span>
       ) : null}
     </div>
@@ -159,6 +302,8 @@ export default function BuyerPassportPage() {
     );
   }
 
+  const disclosures = disclosureSummary(passport);
+
   return (
     <main className="passport-print min-h-screen bg-slate-950 px-6 py-10 text-slate-100">
       <div className="mx-auto max-w-3xl space-y-6">
@@ -204,19 +349,32 @@ export default function BuyerPassportPage() {
               </div>
             ))}
           </div>
-          {passport.status_disclosures.length ? (
-            <p className="mt-3 flex flex-wrap gap-2">
-              {passport.status_disclosures.map((disclosure) => (
-                <span
-                  key={disclosure}
-                  className="rounded border border-amber-500/60 px-2 py-0.5 text-xs text-amber-300"
-                >
-                  {disclosure}
-                </span>
-              ))}
-            </p>
+          {disclosures.length ? (
+            <div className="mt-4 border-t border-slate-800 pt-3">
+              <p
+                className="text-xs uppercase tracking-wide text-slate-500"
+                data-print="label"
+              >
+                Disclosures
+              </p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {disclosures.map((entry) => (
+                  <li
+                    key={entry.label}
+                    className={`rounded border px-2 py-0.5 text-xs ${entry.className}`}
+                  >
+                    {entry.label}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-slate-500">
+                The same labels appear beside each value — the key below explains them.
+              </p>
+            </div>
           ) : null}
         </section>
+
+        <DisclosureKey />
 
         {Object.entries(passport.blocks).map(([block, counts]) => (
           <section key={block} className="rounded-lg border border-slate-800 p-5">
@@ -232,12 +390,7 @@ export default function BuyerPassportPage() {
                         entry={entry}
                         field={field}
                       />
-                      {xray && fieldSources.length ? <SourceList sources={fieldSources} /> : null}
-                      {xray && entry.calculated ? (
-                        <p className="pb-2 text-xs text-slate-600">
-                          estimated — calculated deterministically from verified values
-                        </p>
-                      ) : null}
+                      {fieldSources.length ? <SourceList sources={fieldSources} /> : null}
                     </div>
                   );
                 })
@@ -265,16 +418,16 @@ export default function BuyerPassportPage() {
             onClick={() => setXray((value) => !value)}
             type="button"
           >
-            {xray ? "Hide source & gap X-Ray" : "Show source & gap X-Ray"}
+            {xray ? "Hide under-review fields" : "Show under-review fields"}
           </button>
           {xray ? (
             <div className="mt-3 space-y-2 text-sm text-slate-400">
               <p>
-                Each value is published with its disclosure class (verified / supplier-declared /
-                estimated) and, above, the document name, type and page/sheet reference it came
-                from. Passages are never published: the X-Ray names the source, not the text. A
-                field that is known but not verified is listed as under review rather than
-                published.
+                Every published value names its source directly beneath it: the document, its type
+                and the page — or the sheet, row and column — the value came from. Passages are
+                never published: the passport names the source, not the text. This list is the
+                other side of the ledger: fields the corpus already knows but this snapshot does
+                not publish, so they read as under review rather than as a value.
               </p>
               {passport.gap_disclosures.length ? (
                 <ul className="list-inside list-disc text-xs">
@@ -327,7 +480,7 @@ export default function BuyerPassportPage() {
         </section>
 
         <footer className="pb-6 text-xs text-slate-500">
-          This passport is an immutable published snapshot. It carries verified values only — no
+          This passport is an immutable published snapshot. It carries approved values only — no
           evidence passages, internal notes or agent output. Regulated determinations (origin,
           tariff classification, duty) are not made here.
         </footer>
