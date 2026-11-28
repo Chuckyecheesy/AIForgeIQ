@@ -12,7 +12,8 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import type { PassportField, PassportSource, PublicPassport } from "@/lib/api";
+import { passportQrUrl, type PassportField, type PassportSource, type PublicPassport } from "@/lib/api";
+import { downloadPassportQr } from "@/lib/qr";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000"
@@ -272,6 +273,41 @@ export default function BuyerPassportPage() {
               )}
             </div>
           ) : null}
+        </section>
+
+        {/*
+         * The page is printed and handed on, so the QR travels with it. It is
+         * the same public endpoint the operator UI saves: no new data, and the
+         * encoded target is the stable public_id, not this version's URL.
+         */}
+        <section className="rounded-lg border border-slate-800 p-5 print:border-slate-400">
+          <h2 className="text-sm font-semibold">Scan or hand this on</h2>
+          <div className="mt-3 flex flex-wrap items-center gap-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              alt={`QR code for this passport (${passport.public_id})`}
+              className="h-32 w-32 rounded bg-white p-1"
+              height={128}
+              src={passportQrUrl(passport.public_id)}
+              width={128}
+            />
+            <div className="space-y-1 text-xs text-slate-400">
+              <p>
+                This code always opens the latest published version of this passport, so a printed
+                copy does not freeze it at the version it was printed from.
+              </p>
+              {passport.qr_target ? (
+                <p className="break-all font-mono text-slate-300">{passport.qr_target}</p>
+              ) : null}
+              <button
+                className="mt-1 rounded border border-slate-700 px-3 py-1 text-slate-200 print:hidden"
+                onClick={() => void downloadPassportQr(passport.public_id)}
+                type="button"
+              >
+                Download QR PNG
+              </button>
+            </div>
+          </div>
         </section>
 
         <footer className="pb-6 text-xs text-slate-500">

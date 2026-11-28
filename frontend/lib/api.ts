@@ -353,6 +353,16 @@ export type PublicPassport = {
   sources?: Record<string, PassportSource[]>;
 };
 
+/**
+ * QR PNG for the stable public passport id (`GET /api/passport/{public_id}/qr.png`).
+ *
+ * The image is a pure function of the stable id, so a printed code keeps
+ * resolving after a re-publish. Public endpoint — no auth.
+ */
+export function passportQrUrl(publicId: string): string {
+  return `${API_BASE}/api/passport/${encodeURIComponent(publicId)}/qr.png`;
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,

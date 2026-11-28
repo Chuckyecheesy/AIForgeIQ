@@ -41,7 +41,8 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - Verified fields grouped by block with values + units + disclosure chips ("supplier-typical value", "supplier-lot value", "estimated (calculated)", "ISO 9001 — in progress", "under review") and a per-field disclosure class (`verified | supplier-declared | estimated | unknown`).
 - Completeness % + block bars + "last published" timestamp + version number; "supply gap" callouts for fields known-but-unverified.
 - **Source & Gap X-Ray toggle:** reveals the published payload's `sources` per field — document name, type and page/sheet/row refs, deduplicated — only. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports. The page must not fetch an internal endpoint to enrich this view: what the projection omits stays omitted.
-- QR visible in operator UI (downloadable PNG) — buyer page is the QR target.
+- QR visible in the operator UI (downloadable PNG) — the buyer page is the QR target.
+- The buyer page also renders that same QR (its `public_id` endpoint) with a download action, because a buyer prints or saves the page and hands it on; the code still encodes the stable `public_id`, so the printed page never pins an old version.
 
 ## UI flow (story)
 
