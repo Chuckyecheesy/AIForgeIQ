@@ -99,6 +99,7 @@ def _app_with(provider, backends=(), **overrides):
         timeout=settings.web_research_timeout_seconds,
         chunk_chars=settings.web_research_chunk_chars,
         backends=backends,
+        default_provider=settings.web_research_provider,
     )
     return app
 
@@ -436,6 +437,29 @@ def test_pinned_provider_is_sent_on_both_legs_and_recorded():
         run = client.get("/api/research").json()["runs"][0]
         assert run["provider"] == "nimble"
         assert run["requested_provider"] == "nimble"
+
+
+def test_default_pinned_provider_is_recorded_when_none_is_passed():
+    provider = FakeProvider(
+        hits=[SearchHit("https://example.org/d", "D", "d", "c", provider="nimble")],
+        documents=[ResearchDocument("https://example.org/d", "D", "body", provider="nimble")],
+    )
+    app = _app_with(provider, backends=("auto", "nimble"), web_research_provider="nimble")
+    with TestClient(app) as client:
+        db = app.state.session_factory()
+        try:
+            # No per-run provider: the deployment default is the effective pin and
+            # must be recorded as such, not flattened to "auto".
+            result = app.state.web_research.run(db, query="rules of origin")
+        finally:
+            db.close()
+        assert result["requested_provider"] == "nimble"
+        assert result["provider"] == "nimble"
+        assert provider.calls[0]["provider"] == "nimble"
+        assert provider.extract_calls[0]["provider"] == "nimble"
+        run = client.get("/api/research").json()["runs"][0]
+        assert run["requested_provider"] == "nimble"
+        assert run["provider"] == "nimble"
 
 
 def test_unpinnable_provider_is_rejected_before_any_call():

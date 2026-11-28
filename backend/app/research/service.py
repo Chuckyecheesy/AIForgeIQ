@@ -98,12 +98,17 @@ class WebResearchService:
         timeout: float = 20.0,
         chunk_chars: int = 4000,
         backends: tuple[str, ...] = (),
+        default_provider: str = "auto",
     ) -> None:
         self.provider = provider
         self.upload_dir = upload_dir
         self.max_results = max_results
         self.timeout = timeout
         self.chunk_chars = chunk_chars
+        # The deployment's default backend (WEB_RESEARCH_PROVIDER). A caller that
+        # passes no provider still records this pin, so ``requested_provider``
+        # reflects what was actually asked for rather than a blanket "auto".
+        self.default_provider = default_provider or "auto"
         # Selectable backends come from the provider package (search ∩ extract);
         # empty under the off profile, where nothing may be pinned.
         self.backends = tuple(backends)
@@ -125,7 +130,9 @@ class WebResearchService:
             raise ValueError("query is required")
         if topic not in TOPICS:
             raise ValueError(f"topic must be one of {list(TOPICS)}")
-        pin = (provider or "").strip().lower() or None
+        # Effective pin: per-run override, else the configured default. "auto"
+        # is recorded only when that really is the default.
+        pin = (provider or self.default_provider or "auto").strip().lower() or "auto"
         limit = int(max_results or self.max_results)
         limit = max(1, min(limit, MAX_RESULTS_LIMIT))
 
@@ -135,7 +142,7 @@ class WebResearchService:
             topic=topic,
             profile=self.provider.name,
             provider=self.provider.name,
-            requested_provider=pin or "auto",
+            requested_provider=pin,
             status="running",
             result_count=0,
             created_documents=0,

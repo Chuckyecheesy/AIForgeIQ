@@ -116,6 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout=settings.web_research_timeout_seconds,
         chunk_chars=settings.web_research_chunk_chars,
         backends=selectable_backends(settings),
+        default_provider=settings.web_research_provider,
     )
 
     app.add_middleware(
