@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Manufacturer(Base):
+    __tablename__ = "manufacturers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    legal_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    manufacturer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("manufacturers.id"), nullable=False
+    )
+    name: Mapped[str | None] = mapped_column(String, nullable=True)
+    role: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class Product(Base):
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    manufacturer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("manufacturers.id"), nullable=False
+    )
+    part_number: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    customer_part_number: Mapped[str | None] = mapped_column(String, nullable=True)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    public_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class Document(Base):
+    __tablename__ = "documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    doc_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    counterparty: Mapped[str | None] = mapped_column(String, nullable=True)
+    relevance: Mapped[str | None] = mapped_column(String, nullable=True)
+    parked_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    language: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    versions: Mapped[list[DocumentVersion]] = relationship(
+        order_by="DocumentVersion.version_no", back_populates="document"
+    )
+
+
+class DocumentVersion(Base):
+    __tablename__ = "document_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(Integer, ForeignKey("documents.id"), nullable=False)
+    version_no: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    sha256: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    storage_key: Mapped[str] = mapped_column(String, nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uploaded_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    ingest_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    ingest_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    process_run_id: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    document: Mapped[Document] = relationship(back_populates="versions")
+
+
+class Evidence(Base):
+    __tablename__ = "evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_version_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("document_versions.id"), nullable=False
+    )
+    locator_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    locator: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    char_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    unit_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class Claim(Base):
+    __tablename__ = "claims"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    field_key: Mapped[str] = mapped_column(String, nullable=False)
+    value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String, nullable=True)
+    evidence_scope: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str | None] = mapped_column(String, nullable=True)
+    origin: Mapped[str | None] = mapped_column(String, nullable=True)
+    edited_by_operator: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    extraction_meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    source_document_version_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("document_versions.id"), nullable=True
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class ClaimEvidence(Base):
+    __tablename__ = "claim_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    claim_id: Mapped[int] = mapped_column(Integer, ForeignKey("claims.id"), nullable=False)
+    evidence_id: Mapped[int] = mapped_column(Integer, ForeignKey("evidence.id"), nullable=False)
+    assessment: Mapped[str | None] = mapped_column(String, nullable=True)
+    assessed_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    assessment_meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class ClaimConflict(Base):
+    __tablename__ = "claim_conflicts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    field_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    claim_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    detected_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolution: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class ChangeEvent(Base):
+    __tablename__ = "change_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(Integer, ForeignKey("documents.id"), nullable=False)
+    old_version_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("document_versions.id"), nullable=True
+    )
+    new_version_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("document_versions.id"), nullable=True
+    )
+    detected_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    status: Mapped[str | None] = mapped_column(String, nullable=True)
+    agent_run_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("agent_runs.id"), nullable=True
+    )
+    impact_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    affected_claim_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PassportVersion(Base):
+    __tablename__ = "passport_versions"
+    __table_args__ = (UniqueConstraint("product_id", "version_no", name="uq_passport_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(Integer, ForeignKey("products.id"), nullable=False)
+    public_id: Mapped[str] = mapped_column(String, nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    published_by: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    change_event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("change_events.id"), nullable=False
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    iterations_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trace: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    llm_profile: Mapped[str | None] = mapped_column(String, nullable=True)
+    jev_profile: Mapped[str | None] = mapped_column(String, nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ClaimStatusHistory(Base):
+    __tablename__ = "claim_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    claim_id: Mapped[int] = mapped_column(Integer, ForeignKey("claims.id"), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    reason: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
