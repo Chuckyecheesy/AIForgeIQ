@@ -7,6 +7,7 @@ import {
   PRODUCT_ID,
   type Calculation,
   type Claim,
+  type ProductSummary,
   type ReconciliationAssessment,
 } from "@/lib/api";
 
@@ -221,6 +222,7 @@ export default function EvidencePage() {
   const [claims, setClaims] = useState<Claim[]>([]);
   const [assessments, setAssessments] = useState<ReconciliationAssessment[]>([]);
   const [calculations, setCalculations] = useState<Calculation[]>([]);
+  const [product, setProduct] = useState<ProductSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [recalculating, setRecalculating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -228,11 +230,17 @@ export default function EvidencePage() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [claimResponse, assessmentResponse, calculationResponse] =
-        await Promise.all([api.claims(), api.assessments(), api.calculations()]);
+      const [claimResponse, assessmentResponse, calculationResponse, productResponse] =
+        await Promise.all([
+          api.claims(),
+          api.assessments(),
+          api.calculations(),
+          api.product(),
+        ]);
       setClaims(claimResponse.claims);
       setAssessments(assessmentResponse.reconciliation_assessments);
       setCalculations(calculationResponse.calculations);
+      setProduct(productResponse);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "failed to load the review surface");
     } finally {
@@ -294,6 +302,80 @@ export default function EvidencePage() {
       ) : null}
 
       <section className="mt-8 max-w-5xl">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xl font-semibold">Publish readiness</h2>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded border border-slate-700 px-3 py-1 text-sm text-slate-300"
+          >
+            Refresh
+          </button>
+        </div>
+        <p className="mt-1 text-sm text-slate-500">
+          The same deterministic check the publish action runs, shown before you press it. A block
+          needs a verified claim, and not every one of its verified claims may cite external
+          research only — link at least one verified claim to an internal document.
+        </p>
+
+        {product === null ? (
+          <p className="mt-4 text-sm text-slate-400">Loading publish readiness…</p>
+        ) : (
+          <>
+            <p
+              className={`mt-4 rounded-md border px-3 py-2 text-sm ${
+                product.publish_gate.ready
+                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-200"
+                  : "border-amber-500/50 bg-amber-500/10 text-amber-200"
+              }`}
+            >
+              {product.publish_gate.ready
+                ? "Every block has internal support — the publish gate would pass."
+                : `Publish would be refused for: ${product.publish_gate.blocking_blocks.join(
+                    ", ",
+                  )}.`}
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {Object.entries(product.publish_gate.blocks).map(([block, gate]) => {
+                const totals = product.blocks[block];
+                const externalOnly = gate.verified > 0 && gate.external_only === gate.verified;
+                const style = gate.passes
+                  ? "border-emerald-500/60 text-emerald-300"
+                  : externalOnly
+                    ? "border-rose-500/60 text-rose-200"
+                    : "border-amber-500/60 text-amber-300";
+                return (
+                  <article
+                    key={block}
+                    className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+                  >
+                    <header className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium capitalize">{block}</span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[11px] uppercase tracking-wide ${style}`}
+                      >
+                        {gate.passes ? "would publish" : "would block publish"}
+                      </span>
+                    </header>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {gate.verified}/{totals?.total ?? "—"} fields verified
+                      {gate.external_only
+                        ? ` · ${gate.external_only} external-only`
+                        : ""}
+                      {gate.internal ? ` · ${gate.internal} internal` : ""}
+                    </p>
+                    {gate.reason ? (
+                      <p className="mt-1 text-xs text-slate-300">{gate.reason}</p>
+                    ) : null}
+                  </article>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="mt-10 max-w-5xl">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-semibold">Reconciliation</h2>
           <button

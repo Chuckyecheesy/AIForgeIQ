@@ -42,6 +42,9 @@ TOPICS = ("origin", "tariff", "environmental", "dpp", "other")
 # their own doc_type so retrieval can filter them (``specs/web-research.md``).
 WEB_DOC_TYPE = "web_research"
 WEB_LOCATOR_TYPE = "web"
+# How much of each evidence unit the payload shows so the operator can pick the
+# passage they actually read (the claim must cite that unit, not the first one).
+SNIPPET_CHARS = 160
 
 MAX_RESULTS_LIMIT = 20
 
@@ -242,6 +245,7 @@ class WebResearchService:
                         document_id=existing.document_id,
                         version_id=existing.id,
                         evidence_ids=evidence_ids,
+                        evidence_units=self._evidence_units(db, evidence_ids),
                         retrieved_at=retrieved_at,
                         reused=True,
                     )
@@ -274,6 +278,7 @@ class WebResearchService:
                     document_id=document_row.id,
                     version_id=version_row.id,
                     evidence_ids=evidence_ids,
+                    evidence_units=self._evidence_units(db, evidence_ids),
                     retrieved_at=retrieved_at,
                     reused=False,
                 )
@@ -384,6 +389,39 @@ class WebResearchService:
         return document, version, evidence_ids
 
     @staticmethod
+    def _evidence_units(db: Session, evidence_ids: list[int]) -> list[dict]:
+        """Each unit's id and opening text, so a claim can cite the passage read.
+
+        The operator cites one specific passage; the panel needs to show which
+        one is which, so the payload carries a short snippet per unit rather than
+        only a list of ids (``specs/web-research.md``).
+        """
+        if not evidence_ids:
+            return []
+        rows = db.scalars(
+            select(Evidence)
+            .where(Evidence.id.in_(evidence_ids))
+            .order_by(Evidence.id)
+        ).all()
+        units: list[dict] = []
+        for row in rows:
+            locator = row.locator if isinstance(row.locator, dict) else {}
+            text = " ".join((row.text or "").split())
+            snippet = text[:SNIPPET_CHARS]
+            if len(text) > SNIPPET_CHARS:
+                snippet += "\u2026"
+            units.append(
+                {
+                    "id": int(row.id),
+                    "chunk": locator.get("chunk"),
+                    "snippet": snippet,
+                    "char_start": row.char_start,
+                    "char_end": row.char_end,
+                }
+            )
+        return units
+
+    @staticmethod
     def _source_payload(
         *,
         url: str,
@@ -396,6 +434,7 @@ class WebResearchService:
         document_id: int,
         version_id: int,
         evidence_ids: list[int],
+        evidence_units: list[dict],
         retrieved_at: str,
         reused: bool,
     ) -> dict:
@@ -411,6 +450,7 @@ class WebResearchService:
             "document_id": int(document_id),
             "version_id": int(version_id),
             "evidence_ids": evidence_ids,
+            "evidence_units": evidence_units,
             "unit_count": len(evidence_ids),
             "retrieved_at": retrieved_at,
             "reused": reused,

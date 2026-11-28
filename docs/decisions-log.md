@@ -363,3 +363,15 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Result (2026-11-28):** `cd backend && uv run pytest ../tests` → **186 passed** (4 new); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → clean (`/research` 4.67 kB). Verified through the live panel: a real research run's source card created a `needs_review` claim citing that unit, and the gate refused an all-external passport with the block-specific message.
 **Date:** 2026-11-28. **Supersedes:** none (extends D-027/D-028).
+
+## D-030 — A claim cites the passage the operator read, and the gate is visible before publish
+
+**Decision:** Two corrections to the D-029 slice, both about not letting a citation mean the wrong thing.
+
+1. **The cited unit is chosen, not implied.** `POST /api/research` now returns `evidence_units` per source (`{id, chunk, snippet, char_start, char_end}`; snippet = the stored passage's whitespace-normalised opening, 160 chars, `…` when longer — never paraphrased). The `/research` card has a "passage you read" picker over those units, starts with **no** selection, and refuses to submit without one. The client-side `evidence_ids[0]` shortcut is gone: citing the first chunk of a 109-unit PDF was a provenance error the endpoint never required.
+2. **The gate is previewed where the operator decides.** `review.publish_gate_report(session, product_id)` is now the single implementation: `publish_passport` raises its first blocking entry, and `GET /api/products/{id}` returns the same report as `publish_gate` (`ready`, `blocking_blocks`, per block `{verified, external_only, internal, passes, reason}`). `/evidence` renders it as "Publish readiness" — verified/total, external-only and internal counts, and a `would publish | would block publish` chip carrying the gate's own sentence. The report and the gate cannot drift because they are the same function.
+
+**Rationale:** A one-click citation that silently picks the first chunk attaches the right URL to the wrong sentence, which is worse than no citation: it looks verified. And a gate that only speaks after the operator presses Publish spends a human decision to learn something the completeness view already knew.
+
+**Result (2026-11-28):** `cd backend && uv run pytest ../tests` → **189 passed** (3 new); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → clean. Verified live on the panel: the passage picker listed each unit's snippet (`#149 · chunk 1`, `#150 · chunk 2`, …), a claim created from unit 150 linked exactly that unit while 149 was the document's first, and `/evidence` listed all four blocks as `would block publish` with the gate's own reason sentence.
+**Date:** 2026-11-28. **Supersedes:** none (extends D-029).

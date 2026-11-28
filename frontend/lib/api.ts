@@ -67,6 +67,43 @@ export type Calculation = {
   inputs: CalculationInput[];
 };
 
+export type ResearchEvidenceUnit = {
+  id: number;
+  chunk: number | null;
+  snippet: string;
+  char_start: number | null;
+  char_end: number | null;
+};
+
+export type PublishGateBlock = {
+  verified: number;
+  external_only: number;
+  internal: number;
+  passes: boolean;
+  reason: string | null;
+};
+
+export type PublishGate = {
+  ready: boolean;
+  blocks: Record<string, PublishGateBlock>;
+  blocking_blocks: string[];
+};
+
+export type ProductSummary = {
+  id: number;
+  part_number: string;
+  customer_part_number: string | null;
+  name: string;
+  public_id: string | null;
+  blocks: Record<string, { verified: number; total: number }>;
+  completeness_pct: number;
+  verified_fields: number;
+  total_fields: number;
+  open_conflicts: number;
+  gaps: string[];
+  publish_gate: PublishGate;
+};
+
 export type ResearchSource = {
   url: string;
   title: string;
@@ -79,6 +116,7 @@ export type ResearchSource = {
   document_id: number;
   version_id: number;
   evidence_ids: number[];
+  evidence_units: ResearchEvidenceUnit[];
   unit_count: number;
   retrieved_at: string;
   reused: boolean;
@@ -173,6 +211,7 @@ export const api = {
     post<{ calculations: Calculation[] }>(
       `/api/products/${PRODUCT_ID}/recalculate`,
     ),
+  product: () => call<ProductSummary>(`/api/products/${PRODUCT_ID}`),
   claimAction: (claimId: number, action: string, body: unknown) =>
     post<Claim>(`/api/claims/${claimId}/${action}`, body),
   approveCalculation: (calculationId: number) =>

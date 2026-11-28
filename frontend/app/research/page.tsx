@@ -64,6 +64,7 @@ function SourceCard({
   const [field, setField] = useState("");
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("unknown");
+  const [evidenceId, setEvidenceId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
@@ -71,6 +72,12 @@ function SourceCard({
   const createClaim = async () => {
     if (!field) {
       setClaimError("Choose the field this source supports.");
+      return;
+    }
+    if (evidenceId === null) {
+      setClaimError(
+        "Choose the passage you read — the claim cites that evidence unit, not the first chunk.",
+      );
       return;
     }
     if (!value.trim()) {
@@ -81,17 +88,21 @@ function SourceCard({
     setClaimError(null);
     setNote(null);
     try {
-      const claim = await api.createResearchClaim(source.evidence_ids[0], {
+      const claim = await api.createResearchClaim(evidenceId, {
         field_key: field,
         value: value.trim(),
         evidence_scope: scope,
         product_id: productId,
         actor: "operator",
       });
+      const unit = source.evidence_units.find((entry) => entry.id === evidenceId);
       setNote(
-        `Claim #${claim.id} created (${claim.status}) — approve it in Evidence Intelligence.`,
+        `Claim #${claim.id} created (${claim.status}) citing evidence #${evidenceId}${
+          unit?.chunk !== null && unit?.chunk !== undefined ? ` (chunk ${unit.chunk + 1})` : ""
+        } — approve it in Evidence Intelligence.`,
       );
       setValue("");
+      setEvidenceId(null);
     } catch (exc) {
       setClaimError(exc instanceof Error ? exc.message : "could not create the claim");
     } finally {
@@ -154,10 +165,6 @@ function SourceCard({
           </dd>
         </div>
       </dl>
-      <p className="mt-2 text-xs text-slate-600">
-        evidence ids: {source.evidence_ids.join(", ") || "—"}
-      </p>
-
       <form
         className="mt-3 grid grid-cols-1 items-end gap-2 border-t border-slate-800 pt-3 sm:grid-cols-4"
         onSubmit={(event) => {
@@ -165,6 +172,24 @@ function SourceCard({
           void createClaim();
         }}
       >
+        <label className="text-xs text-slate-400 sm:col-span-4">
+          Passage you read ({source.unit_count} evidence unit
+          {source.unit_count === 1 ? "" : "s"} in this page — the claim cites the one you pick)
+          <select
+            value={evidenceId === null ? "" : String(evidenceId)}
+            onChange={(event) =>
+              setEvidenceId(event.target.value ? Number(event.target.value) : null)
+            }
+            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+          >
+            <option value="">choose the passage you are relying on…</option>
+            {source.evidence_units.map((unit) => (
+              <option key={unit.id} value={unit.id}>
+                {`#${unit.id}${unit.chunk !== null ? ` · chunk ${unit.chunk + 1}` : ""} — ${unit.snippet}`}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="text-xs text-slate-400">
           Field
           <select
@@ -212,9 +237,9 @@ function SourceCard({
         </button>
       </form>
       <p className="mt-2 text-xs text-slate-500">
-        The claim is created as <span className="text-slate-300">needs_review</span> and cites this
-        evidence unit; approval stays a human decision, and a passport block cannot be published
-        on external research alone.
+        The claim is created as <span className="text-slate-300">needs_review</span> and cites the
+        evidence unit you selected — not the page as a whole; approval stays a human decision, and a
+        passport block cannot be published on external research alone.
       </p>
       {claimError ? (
         <p className="mt-1 text-xs text-rose-300">{claimError}</p>

@@ -673,6 +673,43 @@ def external_only_claim_ids(session: Session, claim_ids: list[int]) -> set[int]:
     return {claim_id for claim_id in cited if claim_id not in internal}
 
 
+def publish_gate_report(session: Session, product_id: int) -> dict:
+    """Per-block publish readiness, shared by the gate and the review surface.
+
+    One implementation for both, so what the operator sees before pressing
+    publish is exactly what ``publish_passport`` will enforce: a block needs a
+    verified claim, and not every one of its verified claims may be external
+    research (``specs/claim-lifecycle.md``, ``docs/decisions-log.md`` D-029).
+    """
+    latest = _verified_by_field(session, product_id)
+    blocks: dict[str, dict] = {}
+    blocking: list[str] = []
+    for block, fields in BLOCKS.items():
+        claims = [latest[field] for field in fields if field in latest]
+        external_only = (
+            external_only_claim_ids(session, [claim.id for claim in claims]) if claims else set()
+        )
+        if not claims:
+            message = f"publish gate: block {block.title()} has no verified claim"
+        elif len(external_only) == len(claims):
+            message = (
+                f"publish gate: block {block.title()} is supported only by external "
+                "research; link at least one verified claim to an internal document"
+            )
+        else:
+            message = None
+        if message is not None:
+            blocking.append(block)
+        blocks[block] = {
+            "verified": len(claims),
+            "external_only": len(external_only),
+            "internal": len(claims) - len(external_only),
+            "passes": message is None,
+            "reason": message,
+        }
+    return {"ready": not blocking, "blocks": blocks, "blocking_blocks": blocking}
+
+
 def completeness_summary(session: Session, product: Product) -> dict:
     latest = _verified_by_field(session, product.id)
     blocks = {
@@ -706,6 +743,8 @@ def completeness_summary(session: Session, product: Product) -> dict:
         "total_fields": TOTAL_FIELDS,
         "open_conflicts": len(open_conflicts),
         "gaps": gaps,
+        # What the publish button would refuse right now, block by block.
+        "publish_gate": publish_gate_report(session, product.id),
     }
 
 
@@ -808,26 +847,14 @@ def publish_passport(
     session: Session, product: Product, *, actor: str | None, base_url: str
 ) -> PassportVersion:
     operator = ensure_human_actor(actor)
-    latest = _verified_by_field(session, product.id)
 
-    for block, fields in BLOCKS.items():
-        block_claims = [latest[field] for field in fields if field in latest]
-        if not block_claims:
-            raise ReviewError(
-                400, f"publish gate: block {block.title()} has no verified claim"
-            )
-        # A regulation can be cited as context, but it cannot stand in for the
-        # manufacturer's own evidence: at least one claim in the block must be
-        # traceable to an internal (non-research) document.
-        external_only = external_only_claim_ids(
-            session, [claim.id for claim in block_claims]
-        )
-        if len(external_only) == len(block_claims):
-            raise ReviewError(
-                400,
-                f"publish gate: block {block.title()} is supported only by external "
-                "research; link at least one verified claim to an internal document",
-            )
+    # A regulation can be cited as context, but it cannot stand in for the
+    # manufacturer's own evidence: at least one claim in the block must be
+    # traceable to an internal (non-research) document.
+    gate = publish_gate_report(session, product.id)
+    if gate["blocking_blocks"]:
+        blocked = gate["blocking_blocks"][0]
+        raise ReviewError(400, gate["blocks"][blocked]["reason"])
 
     if not product.public_id:
         product.public_id = uuid.uuid4().hex

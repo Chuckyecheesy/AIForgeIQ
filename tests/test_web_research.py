@@ -745,8 +745,169 @@ def test_publish_gate_allows_a_block_backed_by_an_internal_document():
             assert created.status_code == 201, created.text
             _approve(client, created.json()["id"])
 
+        summary = client.get(f"/api/products/{product_id}").json()
+        assert summary["publish_gate"]["ready"] is True
+        assert summary["publish_gate"]["blocking_blocks"] == []
+
         published = client.post(
             f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
         )
         assert published.status_code == 201, published.text
         assert published.json()["version_no"] == 1
+
+
+# --------------------------------------------------------------------------
+# The cited unit is the passage the operator read, and the gate is visible
+# --------------------------------------------------------------------------
+
+
+def test_source_payload_exposes_one_snippet_per_evidence_unit():
+    provider = FakeProvider(
+        hits=[_hit("https://eur-lex.europa.eu/cbam", "CBAM", "snippet")],
+        documents=[_page("https://eur-lex.europa.eu/cbam", "CBAM", CBAM_PAGE)],
+    )
+    app = _app_with(provider, web_research_chunk_chars=120)
+    with TestClient(app) as client:
+        body = client.post(
+            "/api/research", json={"query": "CBAM reporting", "topic": "environmental"}
+        ).json()
+        source = body["sources"][0]
+        units = source["evidence_units"]
+        assert len(units) == source["unit_count"] == len(source["evidence_ids"])
+        assert [unit["id"] for unit in units] == source["evidence_ids"]
+        assert all(unit["snippet"].strip() for unit in units)
+        # Consecutive chunks address different passages, so the operator can tell
+        # them apart in the picker.
+        assert units[0]["snippet"] != units[1]["snippet"]
+
+        con = connect()
+        try:
+            stored = con.execute(
+                "SELECT text FROM evidence WHERE id = ?", (units[0]["id"],)
+            ).fetchone()["text"]
+        finally:
+            con.close()
+        normalised = " ".join(stored.split())
+        # The snippet is the stored passage's opening, never paraphrased.
+        assert normalised.startswith(units[0]["snippet"].rstrip("…"))
+
+
+def test_claim_cites_the_selected_evidence_unit_not_the_first_chunk():
+    provider = FakeProvider(
+        hits=[_hit("https://eur-lex.europa.eu/cbam", "CBAM", "snippet")],
+        documents=[_page("https://eur-lex.europa.eu/cbam", "CBAM", CBAM_PAGE)],
+    )
+    app = _app_with(provider, web_research_chunk_chars=120)
+    with TestClient(app) as client:
+        product_id = create_product()
+        source = _acquire_one_source(client)
+        first, chosen = source["evidence_ids"][0], source["evidence_ids"][1]
+        assert first != chosen
+
+        response = client.post(
+            f"/api/research/sources/{chosen}/claims",
+            json={
+                "field_key": "substances_of_concern",
+                "value": "Lead — reportable under CBAM Annex II",
+                "product_id": product_id,
+            },
+        )
+        assert response.status_code == 201, response.text
+        claim = response.json()
+        assert claim["evidence_ids"] == [chosen]
+        assert first not in claim["evidence_ids"]
+        assert claim["status"] == "needs_review"
+
+    con = connect()
+    try:
+        links = [
+            int(row["evidence_id"])
+            for row in con.execute(
+                "SELECT evidence_id FROM claim_evidence WHERE claim_id = ?",
+                (claim["id"],),
+            ).fetchall()
+        ]
+    finally:
+        con.close()
+    assert links == [chosen]
+
+
+def _verify_claim_per_block(client, product_id, evidence_id, *, label):
+    from backend.app.review import BLOCKS
+
+    for block, fields in BLOCKS.items():
+        response = client.post(
+            f"/api/research/sources/{evidence_id}/claims",
+            json={
+                "field_key": fields[0],
+                "value": f"{block} value from {label}",
+                "product_id": product_id,
+            },
+        )
+        assert response.status_code == 201, response.text
+        _approve(client, response.json()["id"])
+
+
+def test_completeness_shows_which_blocks_would_fail_the_publish_gate():
+    from backend.app.review import BLOCKS
+
+    provider = FakeProvider(
+        hits=[_hit("https://eur-lex.europa.eu/cbam", "CBAM", "snippet")],
+        documents=[_page("https://eur-lex.europa.eu/cbam", "CBAM", CBAM_PAGE)],
+    )
+    app = _app_with(provider)
+    with TestClient(app) as client:
+        product_id = create_product()
+
+        empty = client.get(f"/api/products/{product_id}").json()
+        assert empty["publish_gate"]["ready"] is False
+        assert empty["publish_gate"]["blocking_blocks"] == list(BLOCKS)
+        for block, status in empty["publish_gate"]["blocks"].items():
+            assert status["verified"] == 0
+            assert status["passes"] is False
+            assert status["reason"] == (
+                f"publish gate: block {block.title()} has no verified claim"
+            )
+
+        source = _acquire_one_source(client)
+        evidence_id = source["evidence_ids"][0]
+        _verify_claim_per_block(client, product_id, evidence_id, label="a regulation")
+
+        external = client.get(f"/api/products/{product_id}").json()["publish_gate"]
+        assert external["ready"] is False
+        assert external["blocking_blocks"] == list(BLOCKS)
+        for status in external["blocks"].values():
+            assert status["verified"] == 1
+            assert status["external_only"] == 1
+            assert status["internal"] == 0
+            assert status["passes"] is False
+            assert "supported only by external research" in status["reason"]
+
+        # One internal document is enough to clear Identity — and the report says
+        # so before the operator presses publish, block by block.
+        internal_evidence = _insert_internal_evidence(product_id, "Product spec sheet", "d")
+        created = client.post(
+            "/api/claims",
+            json={
+                "product_id": product_id,
+                "field_key": BLOCKS["identity"][0],
+                "value": "AMB-230 — TIG-welded aluminium sensor bracket",
+                "evidence_id": internal_evidence,
+            },
+        )
+        assert created.status_code == 201, created.text
+        _approve(client, created.json()["id"])
+
+        mixed = client.get(f"/api/products/{product_id}").json()["publish_gate"]
+        assert mixed["blocks"]["identity"]["passes"] is True
+        assert mixed["blocks"]["identity"]["internal"] == 1
+        assert mixed["blocks"]["identity"]["external_only"] == 0
+        assert mixed["blocking_blocks"] == [block for block in BLOCKS if block != "identity"]
+        assert mixed["ready"] is False
+
+        # And the report never disagrees with the gate it describes.
+        still_refused = client.post(
+            f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
+        )
+        assert still_refused.status_code == 400
+        assert mixed["blocking_blocks"][0].title() in still_refused.json()["detail"]
