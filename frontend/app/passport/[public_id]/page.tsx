@@ -143,9 +143,19 @@ function disclosureSummary(passport: PublicPassport): Disclosure[] {
   return entries;
 }
 
+/** Acronyms keep their capitals: `hs_code` prints "HS code", not "Hs code". */
+const ACRONYMS: Record<string, string> = { hs: "HS" };
+
 function humanize(field: string): string {
-  const words = field.replace(/_/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return field
+    .replace(/_/g, " ")
+    .split(" ")
+    .map((word, index) =>
+      index === 0
+        ? (ACRONYMS[word] ?? word.charAt(0).toUpperCase() + word.slice(1))
+        : word,
+    )
+    .join(" ");
 }
 
 function formatValue(value: unknown): string {
@@ -313,6 +323,11 @@ export default function BuyerPassportPage() {
   }
 
   const disclosures = disclosureSummary(passport);
+  // Under-review fields, grouped under the same four cards as the values:
+  // sustainability's open fields belong with sustainability, not in one run.
+  const underReviewGroups = Object.entries(passport.blocks)
+    .map(([block, counts]) => ({ block, fields: counts.under_review ?? [] }))
+    .filter((group) => group.fields.length > 0);
 
   return (
     <main className="passport-print min-h-screen bg-slate-950 px-6 py-10 text-slate-100">
@@ -439,7 +454,27 @@ export default function BuyerPassportPage() {
                 other side of the ledger: fields the corpus already knows but this snapshot does
                 not publish, so they read as under review rather than as a value.
               </p>
-              {passport.gap_disclosures.length ? (
+              {underReviewGroups.length ? (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {underReviewGroups.map(({ block, fields }) => (
+                    <div key={block} className="rounded border border-slate-800 p-2">
+                      <p
+                        className="text-xs uppercase tracking-wide text-slate-500"
+                        data-print="label"
+                      >
+                        {BLOCK_TITLES[block] ?? block}
+                      </p>
+                      <ul className="mt-1 list-inside list-disc text-xs">
+                        {fields.map((field) => (
+                          <li key={field}>{humanize(field)}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              ) : passport.gap_disclosures.length ? (
+                // Older snapshots carry only the flat strings; keep them
+                // readable rather than showing an empty panel.
                 <ul className="list-inside list-disc text-xs">
                   {passport.gap_disclosures.map((entry) => (
                     <li key={entry}>{entry}</li>

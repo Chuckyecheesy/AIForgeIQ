@@ -55,7 +55,9 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
 // passport public payload (verifiable against specs/claim-lifecycle.md allow-list)
 { "public_id":…, "version":…, "published_at":…,
   "manufacturer":{…}, "product":{…},
-  "blocks":{ "identity":{"fields":{…}, "verified":…, "total":…}, … },
+  // Each block files its own under-review fields, so the buyer page can group
+  // the open items under the same cards as the published values (D-041).
+  "blocks":{ "identity":{"fields":{…}, "verified":…, "total":…, "under_review":[…]}, … },
   "completeness_pct":…,
   "status_disclosures":["supplier-typical value","estimated (calculated)","ISO 9001 in progress"],
   "disclosure_classes":{ "net_mass_kg":"verified", "recycled_content":"supplier-declared",

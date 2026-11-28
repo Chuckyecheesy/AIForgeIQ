@@ -31,3 +31,17 @@ def test_buyer_passport_shows_each_source_under_its_value_without_the_toggle():
     assert "verbatim_text" not in page
     for internal in ("/api/claims", "/api/products", "/api/search", "/api/change-events"):
         assert internal not in page, f"public passport page must not call {internal}"
+
+
+def test_under_review_fields_are_grouped_by_block_card():
+    page = _read("app/passport/[public_id]/page.tsx")
+    # Grouped under the same four cards as the published values.
+    assert "under_review" in page
+    assert "underReviewGroups" in page
+    # The flat payload list survives as the fallback for older snapshots.
+    assert "gap_disclosures" in page
+
+
+def test_under_review_card_keeps_acronyms_capitalised():
+    page = _read("app/passport/[public_id]/page.tsx")
+    assert 'hs: "HS"' in page, "hs_code must print HS code, not Hs code"

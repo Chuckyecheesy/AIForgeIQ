@@ -537,3 +537,15 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 - `uv run ruff check .` → clean.
 
 **Known limitation:** the scope fix changes extraction, not stored rows. A database ingested before this commit keeps the old tags until its documents are re-ingested (new claims, history preserved); nothing is mutated in place.
+
+## D-041 — Under-review fields are filed under the passport's four cards
+
+**Date:** 2026-11-28. **Extends:** D-038 (the under-review toggle) and the projection contract in `specs/api-specification.md`.
+
+**Found:** the under-review list printed as one flat, alphabetical run of `field: under review` strings. After the values were grouped into Identity / Materials / Origin & manufacturing / Sustainability, the open items sat in a single list under all four cards, so an open sustainability field read next to identity fields and the reader had to know the field set to file it.
+
+**Decision:** the grouping is computed where the field set lives. `build_projection` adds `blocks[block].under_review` — that block's fields from `BLOCKS` that are known to the corpus but not published — beside the existing `fields`/`verified`/`total`. The flat `gap_disclosures` list stays in the payload (older snapshots and any other consumer keep working), and the buyer page renders the grouped cards when the payload carries them, falling back to the flat list otherwise. Nothing new is exposed: the same field names, no values, no passages.
+
+The card labels use the same humanised field names as the value rows, with acronyms kept: `hs_code` reads **HS code**, not "Hs code" (`ACRONYMS` in the page).
+
+**Checks (2026-11-28):** `cd backend && uv run pytest ../tests/test_p4_passport.py ../tests/test_p7_buyer_source_line.py -q` → green, including `test_under_review_fields_are_filed_under_their_block` (the grouped fields partition `gap_disclosures` exactly, identity holds `product_identifier`, sustainability holds `carbon_footprint_per_kg`, materials empty), the frontend contract that the page groups by block and keeps the flat fallback, and `test_under_review_card_keeps_acronyms_capitalised`; `uv run pytest ../tests -q` → 216 passed; `uv run ruff check .` → clean; `cd frontend && npm run lint && npm run build` → clean. Screenshots on the re-ingested demo passport (`docs/screenshots/`): `p7-passport-under-review-by-block.png` (the four cards, `HS code` capitalised), `p7-passport-disclosures-phone.png`, `p7-passport-whole-material-phone.png`, `p7-passport-supplier-typical-phone.png`.

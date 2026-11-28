@@ -372,7 +372,13 @@ export type PublicPassport = {
   };
   blocks: Record<
     string,
-    { fields: Record<string, PassportField>; verified: number; total: number }
+    {
+      fields: Record<string, PassportField>;
+      verified: number;
+      total: number;
+      /** Fields the corpus knows but this snapshot does not publish, by block. */
+      under_review?: string[];
+    }
   >;
   completeness_pct: number;
   status_disclosures: string[];
