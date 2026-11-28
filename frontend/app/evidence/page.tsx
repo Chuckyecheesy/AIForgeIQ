@@ -234,12 +234,59 @@ function AssessmentCard({
   );
 }
 
+/**
+ * Claim status in plain words.
+ *
+ * "verified" is a claim status (a person approved it) and "Verified" is a
+ * passport label (a product-level value); showing the status as "Verified"
+ * next to "Extracted" made the two axes look like a ranking
+ * (``docs/decisions-log.md`` D-039). The status is named after what happened
+ * to the claim, the passport label after what the buyer is being told.
+ */
+const CLAIM_STATUS_LABELS: Record<string, string> = {
+  extracted: "Machine-extracted",
+  needs_review: "Needs review",
+  verified: "Human-approved",
+  rejected: "Rejected",
+};
+
 const EVIDENCE_STATUS_STYLES: Record<string, string> = {
   verified: "border-emerald-500/60 text-emerald-300",
   needs_review: "border-amber-500/60 text-amber-300",
   extracted: "border-sky-500/60 text-sky-300",
   rejected: "border-rose-500/60 text-rose-200",
 };
+
+const SCOPE_LABELS: Record<string, string> = {
+  product_level: "product level",
+  supplier_lot: "supplier lot",
+  supplier_typical: "supplier typical",
+  unknown: "scope unknown",
+};
+
+const CLAIM_STATUS_MEANINGS: Record<string, string> = {
+  extracted:
+    "Machine-extracted — the pipeline read this value out of a passage. It is a candidate, not a fact: nothing is approved, nothing is published, and a candidate can be wrong (a truncated sentence, a misread row).",
+  needs_review:
+    "Needs review — flagged and waiting for a person: a competing value, weak evidence, a scope mismatch, an operator edit, or a change-impact flip.",
+  verified:
+    "Human-approved — an operator approved this value against its cited passage. Only approved claims can be published.",
+  rejected:
+    "Rejected — an operator refused this value with a reason. Kept in the audit history, never published.",
+};
+
+function claimStatusLabel(status: string): string {
+  return CLAIM_STATUS_LABELS[status] ?? status;
+}
+
+function claimStatusMeaning(status: string): string {
+  return CLAIM_STATUS_MEANINGS[status] ?? status;
+}
+
+function scopeLabel(scope: string | null | undefined): string {
+  if (!scope) return "scope unknown";
+  return SCOPE_LABELS[scope] ?? scope;
+}
 
 const ASSESSMENT_STYLES: Record<string, string> = {
   supports: "border-emerald-500/60 text-emerald-300",
@@ -466,11 +513,12 @@ function ClaimDetail({ claim }: { claim: Claim }) {
         <span className="text-xs text-slate-500">#{claim.id}</span>
         <span
           className={`rounded-full border px-2 py-0.5 text-xs uppercase tracking-wide ${statusStyle}`}
+          title={claimStatusMeaning(claim.status)}
         >
-          {claim.status}
+          {claimStatusLabel(claim.status)}
         </span>
-        <span className="text-xs text-slate-500">{claim.evidence_scope}</span>
-        <span className="text-xs text-slate-500">origin: {claim.origin}</span>
+        <span className="text-xs text-slate-500">{scopeLabel(claim.evidence_scope)}</span>
+        <span className="text-xs text-slate-500">source: {claim.origin}</span>
       </header>
       <p className="mt-2 text-lg text-slate-100">
         {formatValue(claim.value)}
@@ -548,8 +596,11 @@ function ClaimsExplorer({ claims, loading }: { claims: Claim[]; loading: boolean
                   <span className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{claim.field_key}</span>
                     <span className="text-xs text-slate-500">#{claim.id}</span>
-                    <span className={`rounded-full border px-1.5 text-[10px] uppercase ${style}`}>
-                      {claim.status}
+                    <span
+                      className={`rounded-full border px-1.5 text-[10px] uppercase ${style}`}
+                      title={claimStatusMeaning(claim.status)}
+                    >
+                      {claimStatusLabel(claim.status)}
                     </span>
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-slate-400">
@@ -750,9 +801,38 @@ export default function EvidencePage() {
         <p className="mt-1 max-w-3xl text-sm text-slate-500">
           Pick a claim to read the passage it was drawn from — verbatim from storage, with the
           matched part marked — plus the locator (page, or sheet and row and column), the evidence
-          id and the unit hash. This is what <span className="text-slate-300">verified</span> has to
-          mean: the number and the sentence that states it, together. Passages never reach the buyer
-          passport; only each field&apos;s source name and position does.
+          id and the unit hash. This is what approval has to mean: the number and the sentence that
+          states it, together. Passages never reach the buyer passport; only each field&apos;s source
+          name and position does.
+        </p>
+        <dl className="mt-3 grid max-w-4xl gap-2 text-xs text-slate-400 sm:grid-cols-2">
+          {(
+            [
+              ["extracted", "Machine-extracted"],
+              ["needs_review", "Needs review"],
+              ["verified", "Human-approved"],
+              ["rejected", "Rejected"],
+            ] as const
+          ).map(([status, label]) => (
+            <div key={status} className="rounded border border-slate-800 bg-slate-900/40 p-2">
+              <dt>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${
+                    EVIDENCE_STATUS_STYLES[status] ?? "border-slate-600 text-slate-300"
+                  }`}
+                >
+                  {label}
+                </span>
+              </dt>
+              <dd className="mt-1">{CLAIM_STATUS_MEANINGS[status]}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-2 max-w-3xl text-xs text-slate-500">
+          The status says what happened to the claim; it is not the passport&apos;s label. A
+          human-approved claim prints on the passport as <em>Verified</em> or{" "}
+          <em>Supplier-declared</em>, depending on whether it speaks for the product or only for the
+          supplier&apos;s material — a machine-extracted claim appears nowhere on it.
         </p>
         <ClaimsExplorer claims={claims} loading={loading} />
       </section>

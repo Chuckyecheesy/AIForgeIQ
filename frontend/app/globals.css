@@ -18,8 +18,21 @@
 
   .passport-print {
     background: #ffffff !important;
+    min-height: 0 !important;
+    padding: 12px 20px 0 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  /* Paper is tighter than the screen. Without this the last card filled the
+   * sheet and the two-line footer was pushed onto a page of its own. */
+  .passport-print > div > * + * {
+    margin-top: 12px !important;
+  }
+
+  .passport-print footer {
+    margin-top: 10px !important;
+    padding-bottom: 0 !important;
   }
 
   /* Labels stay a shade lighter than the values they name. */
@@ -47,5 +60,6 @@
 
   .passport-print section {
     break-inside: avoid;
+    padding: 12px 16px !important;
   }
 }

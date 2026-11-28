@@ -47,49 +47,54 @@ function disclosureFor(
   scope: string | null | undefined,
 ): Disclosure {
   if (disclosure === "estimated") {
-    return { className: DISCLOSURE_STYLES.estimated, label: "estimated · calculated" };
+    return { className: DISCLOSURE_STYLES.estimated, label: "Estimated" };
   }
   if (
     disclosure === "supplier-declared" ||
     scope === "supplier_typical" ||
     scope === "supplier_lot"
   ) {
-    const qualifier = scope === "supplier_lot" ? "supplier-lot" : "supplier-typical";
     return {
       className: DISCLOSURE_STYLES["supplier-declared"],
-      label: `supplier-declared · ${qualifier}`,
+      label: scope === "supplier_lot" ? "Supplier-declared · lot" : "Supplier-declared · typical",
     };
   }
   if (disclosure === "verified" || scope === "product_level") {
-    return { className: DISCLOSURE_STYLES.verified, label: "verified · product level" };
+    return { className: DISCLOSURE_STYLES.verified, label: "Verified" };
   }
-  return { className: DISCLOSURE_STYLES.unknown, label: "not verified" };
+  return { className: DISCLOSURE_STYLES.unknown, label: "Under review" };
 }
 
 const DISCLOSURE_KEY: (Disclosure & { meaning: string })[] = [
   {
     className: DISCLOSURE_STYLES.verified,
-    label: "verified · product level",
+    label: "Verified",
     meaning:
-      "Checked against the manufacturer's own product-level documents, then approved by a person.",
+      "Stated for this product in the manufacturer's own documents, then approved by a person.",
   },
   {
     className: DISCLOSURE_STYLES["supplier-declared"],
-    label: "supplier-declared · supplier-typical",
+    label: "Supplier-declared · typical",
     meaning:
-      "The supplier's own figure for a grade they produce. It describes their material, not a measured value for this finished product.",
+      "The supplier's own figure for the grade they produce. It describes their material, not this finished product.",
   },
   {
     className: DISCLOSURE_STYLES["supplier-declared"],
-    label: "supplier-declared · supplier-lot",
+    label: "Supplier-declared · lot",
     meaning:
-      "The supplier's own figure for one batch of material. It describes that batch, not the product made from it.",
+      "The supplier's own figure for one batch of material. It describes that batch, not every part made from it.",
   },
   {
     className: DISCLOSURE_STYLES.estimated,
-    label: "estimated · calculated",
+    label: "Estimated",
     meaning:
-      "Worked out by fixed formulas from verified values (carbon per part = carbon per kg × mass), not measured.",
+      "Worked out by a fixed formula from verified values (carbon per part = carbon per kg × mass), not measured.",
+  },
+  {
+    className: DISCLOSURE_STYLES.unknown,
+    label: "Under review",
+    meaning:
+      "The corpus knows this field but this snapshot does not publish it — no approved value yet.",
   },
 ];
 
@@ -101,19 +106,20 @@ const DISCLOSURE_KEY: (Disclosure & { meaning: string })[] = [
 const STATUS_DISCLOSURES: Record<string, Disclosure> = {
   "supplier-typical value": {
     className: DISCLOSURE_STYLES["supplier-declared"],
-    label: "supplier-declared · supplier-typical",
+    label: "Supplier-declared · typical",
   },
   "supplier-lot value": {
     className: DISCLOSURE_STYLES["supplier-declared"],
-    label: "supplier-declared · supplier-lot",
+    label: "Supplier-declared · lot",
   },
   "estimated (calculated)": {
     className: DISCLOSURE_STYLES.estimated,
-    label: "estimated · calculated",
+    label: "Estimated",
   },
+  // A certification in progress is a status note, not a class of evidence.
   "ISO 9001 — in progress": {
-    className: DISCLOSURE_STYLES.verified,
-    label: "verified · ISO 9001 in progress",
+    className: DISCLOSURE_STYLES.unknown,
+    label: "ISO 9001 in progress",
   },
 };
 
@@ -122,7 +128,7 @@ function disclosureSummary(passport: PublicPassport): Disclosure[] {
   const entries: Disclosure[] = [];
   const seen = new Set<string>();
   const add = (entry: Disclosure) => {
-    if (entry.label === "verified · product level" || seen.has(entry.label)) return;
+    if (entry.label === "Verified" || seen.has(entry.label)) return;
     seen.add(entry.label);
     entries.push(entry);
   };
@@ -162,16 +168,9 @@ function formatTime(value: string | null | undefined): string {
 }
 
 /**
- * The published source line for one field: document name, type and position.
- *
- * It sits under the value it supports, always visible, so a "verified" chip is
- * never a bare claim: the reader can see where the number came from without
- * hunting for a toggle. It names the source; it never carries its text.
- */
-/**
- * The key to the three labels, printed with the passport so a reader who
- * receives it on paper can tell a product-level fact from a supplier figure
- * from a calculated estimate without asking anyone.
+ * The key to the labels, printed with the passport so a reader who receives it
+ * on paper can tell a product-level fact from a supplier figure from a
+ * calculated estimate without asking anyone.
  */
 function DisclosureKey() {
   return (
@@ -181,14 +180,18 @@ function DisclosureKey() {
         Each published value carries one label. They answer one question: how strong is the
         evidence behind the number?
       </p>
-      <dl className="mt-3 space-y-2">
+      {/*
+       * Two columns from `sm` up with a fixed label column, so every meaning
+       * starts at the same x — on paper the key is a table, not a ragged list.
+       */}
+      <dl className="mt-3 space-y-2 sm:space-y-2">
         {DISCLOSURE_KEY.map((entry) => (
           <div
             key={entry.label}
-            className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3"
+            className="flex flex-col gap-1 sm:grid sm:grid-cols-[15rem_minmax(0,1fr)] sm:items-baseline sm:gap-3"
           >
-            <dt className="shrink-0">
-              <span className={`rounded border px-2 py-0.5 text-xs ${entry.className}`}>
+            <dt className="sm:pr-1">
+              <span className={`inline-block rounded border px-2 py-0.5 text-xs ${entry.className}`}>
                 {entry.label}
               </span>
             </dt>
@@ -200,6 +203,13 @@ function DisclosureKey() {
   );
 }
 
+/**
+ * The published source line for one field: document name, type and position.
+ *
+ * It sits under the value it supports, always visible, so a chip is never a bare
+ * claim: the reader can see where the number came from without hunting for a
+ * toggle. It names the source; it never carries its text.
+ */
 function SourceList({ sources }: { sources: PassportSource[] }) {
   return (
     <ul className="mt-1 space-y-0.5 text-xs text-slate-500" data-print="label">
