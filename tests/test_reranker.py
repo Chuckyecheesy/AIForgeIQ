@@ -63,5 +63,6 @@ def test_standard_reranker_returns_scored_units_in_relevance_order():
     ]
     result = StandardReranker().rerank("net mass of the bracket", units, query_embedding=[1.0, 0.0])
     assert all("score" in u and isinstance(u["score"], (int, float)) for u in result)
-    assert [u["id"] for u in result] == sorted(result, key=lambda u: -u["score"]) and [u["id"] for u in result] == [u["id"] for u in sorted(result, key=lambda u: -u["score"])]
+    ids = [u["id"] for u in result]
+    assert ids == [u["id"] for u in sorted(result, key=lambda u: -u["score"])]
     assert result[0]["id"] == "u1"

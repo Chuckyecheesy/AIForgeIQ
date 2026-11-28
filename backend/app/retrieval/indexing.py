@@ -1,0 +1,148 @@
+"""Candidate indexes for Standard RAG retrieval.
+
+BM25Index — lexical (rank-bm25) over evidence unit text; supports incremental
+adds (each add rebuilds the BM25 statistics over the accumulated corpus).
+
+VectorIndex — dense embeddings in persistent Chroma with metadata filters.
+
+Both expose add(units) / search(query, top_k=..., filters=...) -> list[str]
+of unit ids. The embedder is injectable (defaults to a deterministic hash
+embedding) so retrieval works fully offline without sentence-transformers.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+
+import chromadb
+from chromadb.config import Settings as ChromaSettings
+from rank_bm25 import BM25Okapi
+
+_TOKEN_RE = re.compile(r"[^a-z0-9]+")
+
+_METADATA_TYPES = (str, int, float, bool)
+
+
+def _tokenize(text: str) -> list[str]:
+    return [t for t in _TOKEN_RE.split((text or "").lower()) if t]
+
+
+def _hash_embed(text: str, dim: int = 32) -> list[float]:
+    import hashlib
+
+    vec = [0.0] * dim
+    for token in _tokenize(text):
+        digest = int.from_bytes(
+            hashlib.sha256(token.encode("utf-8")).digest()[:8], "big"
+        )
+        vec[digest % dim] += 1.0
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
+
+
+class BM25Index:
+    def __init__(self) -> None:
+        self._bm25: BM25Okapi | None = None
+        self._ids: list[str] = []
+        self._texts: list[str] = []
+        self._known: set[str] = set()
+
+    def add(self, units: list[dict]) -> None:
+        """Append units to the index (already-known ids are ignored)."""
+        added = False
+        for unit in units or []:
+            unit_id = str(unit.get("id", ""))
+            if not unit_id or unit_id in self._known:
+                continue
+            self._known.add(unit_id)
+            self._ids.append(unit_id)
+            self._texts.append(unit.get("text", "") or "")
+            added = True
+        if not added:
+            return
+        self._bm25 = BM25Okapi([_tokenize(t) for t in self._texts])
+
+    def search(self, query: str, top_k: int | None = 10) -> list[str]:
+        if self._bm25 is None or not self._ids:
+            return []
+        scores = self._bm25.get_scores(_tokenize(query))
+        ranked = sorted(
+            zip(self._ids, scores), key=lambda item: (-item[1], item[0])
+        )
+        if top_k is not None:
+            ranked = ranked[:top_k]
+        return [doc_id for doc_id, _ in ranked]
+
+
+class VectorIndex:
+    def __init__(
+        self,
+        persist_dir: str,
+        embedder: Any | None = None,
+        collection_name: str = "evidence_units",
+    ) -> None:
+        self.persist_dir = persist_dir
+        self.embedder = embedder or _hash_embed
+        import os
+
+        os.makedirs(persist_dir, exist_ok=True)
+        self._client = chromadb.PersistentClient(
+            path=persist_dir,
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
+        self._collection = self._client.get_or_create_collection(
+            name=collection_name, metadata={"hnsw:space": "cosine"}
+        )
+
+    def _embed_query(self, query: str) -> list[float]:
+        return [float(x) for x in self.embedder(query)]
+
+    def _embed_one(self, text: str) -> list[float]:
+        return [float(x) for x in self.embedder(text)]
+
+    def add(self, units: list[dict]) -> None:
+        if not units:
+            return
+        ids: list[str] = []
+        documents: list[str] = []
+        embeddings: list[list[float]] = []
+        metadatas: list[dict] = []
+        for unit in units:
+            uid = str(unit.get("id", ""))
+            if not uid:
+                continue
+            text = unit.get("text", "") or ""
+            metadata = {
+                key: value
+                for key, value in (unit.get("metadata") or {}).items()
+                if isinstance(value, _METADATA_TYPES)
+            }
+            metadata["text"] = text
+            ids.append(uid)
+            documents.append(text)
+            embeddings.append(self._embed_one(text))
+            metadatas.append(metadata)
+        if not ids:
+            return
+        self._collection.upsert(
+            ids=ids, documents=documents, embeddings=embeddings, metadatas=metadatas
+        )
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 10,
+        filters: dict | None = None,
+    ) -> list[str]:
+        if top_k <= 0:
+            return []
+        where = dict(filters) if filters else None
+        results = self._collection.query(
+            query_embeddings=[self._embed_query(query)],
+            n_results=top_k,
+            where=where,
+        )
+        ids = results.get("ids", [[]])[0] if results else []
+        return [str(uid) for uid in ids]

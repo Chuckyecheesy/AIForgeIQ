@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -12,3 +13,7 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"
+
+    @property
+    def chroma_persist_dir(self) -> str:
+        return str(Path(self.database_path).parent / "chroma")

@@ -1,28 +1,64 @@
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from backend.app.api.routes.documents import router as documents_router
+from backend.app.api.routes.process import router as process_router
+from backend.app.api.routes.search import router as search_router
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
-from backend.app.models import Base
+from backend.app.models import Base, Evidence
+from backend.app.retrieval.indexing import BM25Index, VectorIndex
+
+
+def _rebuild_bm25(db: Session) -> BM25Index:
+    index = BM25Index()
+    rows = db.scalars(select(Evidence)).all()
+    units = [
+        {
+            "id": row.id,
+            "text": row.text or "",
+            "metadata": {"document_version_id": row.document_version_id},
+        }
+        for row in rows
+    ]
+    index.add(units)
+    return index
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings: Settings = app.state.settings
+    engine = app.state.engine
+    Base.metadata.create_all(bind=engine)
+    os.makedirs(settings.upload_dir, exist_ok=True)
+
+    bm25_index = BM25Index()
+    vector_index = VectorIndex(persist_dir=settings.chroma_persist_dir)
+    db = app.state.session_factory()
+    try:
+        bm25_index = _rebuild_bm25(db)
+    finally:
+        db.close()
+
+    app.state.bm25_index = bm25_index
+    app.state.vector_index = vector_index
+    app.state.retrieval_lock = threading.Lock()
+    yield
+    engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings.database_path)
     session_factory = make_session_factory(engine)
-
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        Base.metadata.create_all(bind=engine)
-        os.makedirs(settings.upload_dir, exist_ok=True)
-        yield
-        engine.dispose()
 
     app = FastAPI(title="AIForgeIQ API", lifespan=lifespan)
     app.state.settings = settings
@@ -38,6 +74,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.include_router(documents_router)
+    app.include_router(process_router)
+    app.include_router(search_router)
 
     @app.get("/api/health")
     def health():

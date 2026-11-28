@@ -5,6 +5,7 @@ from pathlib import Path
 def _write_pdf(target_dir: Path, filename: str, pages: list[list[str]]) -> Path:
     from fpdf import FPDF
 
+    target_dir.mkdir(parents=True, exist_ok=True)
     pdf = FPDF()
     pdf.set_creator("AIForgeIQ synthetic test fixtures")
     pdf.set_creation_date(datetime(2026, 1, 1))
@@ -64,9 +65,9 @@ def make_french_fiche_pdf(target_dir: Path) -> Path:
         "french_fiche.pdf",
         [
             [
-                "Fiche technique synthetique - fixture AIForgeIQ",
-                "Donnee synthetique - fixture etiquetee",
-                "Teneur en aluminium recycle : 35 %",
+                "Fiche technique synthétique - fixture AIForgeIQ",
+                "Donnée synthétique - fixture étiquetée",
+                "Teneur en aluminium recyclé : 35 %",
                 "Alliage : 6061-T6",
             ]
         ],
@@ -79,8 +80,10 @@ def make_blank_scan_pdf(target_dir: Path) -> Path:
 
 def make_manufacturing_record_xlsx(target_dir: Path) -> Path:
     from datetime import datetime
+
     from openpyxl import Workbook
 
+    target_dir.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     ws = wb.active
     ws.title = "AMB-230"
@@ -102,6 +105,7 @@ def make_manufacturing_record_xlsx(target_dir: Path) -> Path:
 
 
 def make_mock_webpage_html(target_dir: Path) -> Path:
+    target_dir.mkdir(parents=True, exist_ok=True)
     content = (
         "<!doctype html><html><head><title>AMB-230</title>"
         "<style>body{color:red} /* this-css-should-not-be-visible-987654321 */</style></head>"
@@ -116,6 +120,7 @@ def make_mock_webpage_html(target_dir: Path) -> Path:
 
 
 def make_plaintext_notes_txt(target_dir: Path) -> Path:
+    target_dir.mkdir(parents=True, exist_ok=True)
     content = (
         "AIForgeIQ synthetic plaintext fixture\n"
         "Bracket adjustment jig notes for the quality team\n"
@@ -126,13 +131,13 @@ def make_plaintext_notes_txt(target_dir: Path) -> Path:
     return path
 
 
-def make_all(target_dir: Path) -> dict[str, Path]:
-    return {
-        "product_spec_sheet.pdf": make_product_spec_sheet_pdf(target_dir),
-        "supplier_declaration_v1.pdf": make_supplier_declaration_v1_pdf(target_dir),
-        "french_fiche.pdf": make_french_fiche_pdf(target_dir),
-        "blank_scan.pdf": make_blank_scan_pdf(target_dir),
-        "manufacturing_record.xlsx": make_manufacturing_record_xlsx(target_dir),
-        "mock_webpage.html": make_mock_webpage_html(target_dir),
-        "plaintext_notes.txt": make_plaintext_notes_txt(target_dir),
-    }
+def make_all(target_dir: Path) -> Path:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    make_product_spec_sheet_pdf(target_dir)
+    make_supplier_declaration_v1_pdf(target_dir)
+    make_french_fiche_pdf(target_dir)
+    make_blank_scan_pdf(target_dir)
+    make_manufacturing_record_xlsx(target_dir)
+    make_mock_webpage_html(target_dir)
+    make_plaintext_notes_txt(target_dir)
+    return target_dir
