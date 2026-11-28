@@ -52,10 +52,8 @@ def _upload_and_process(client, product_id, files):
 
 def test_search_returns_reranked_evidence_units_with_provenance(tmp_path):
     from tests.fixtures.make_fixtures import make_all
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -66,6 +64,7 @@ def test_search_returns_reranked_evidence_units_with_provenance(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         files = {
             "supplier_declaration_v1.pdf": (tmp_path / "fixtures" / "supplier_declaration_v1.pdf").read_bytes(),
             "product_spec_sheet.pdf": (tmp_path / "fixtures" / "product_spec_sheet.pdf").read_bytes(),
@@ -84,10 +83,8 @@ def test_search_returns_reranked_evidence_units_with_provenance(tmp_path):
 
 def test_search_finds_units_across_pdf_and_xlsx(tmp_path):
     from tests.fixtures.make_fixtures import make_all
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -98,6 +95,7 @@ def test_search_finds_units_across_pdf_and_xlsx(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         files = {
             "product_spec_sheet.pdf": (tmp_path / "fixtures" / "product_spec_sheet.pdf").read_bytes(),
             "manufacturing_record.xlsx": (tmp_path / "fixtures" / "manufacturing_record.xlsx").read_bytes(),
@@ -121,31 +119,30 @@ def test_search_finds_units_across_pdf_and_xlsx(tmp_path):
 
 def test_search_filters_by_product(tmp_path):
     from tests.fixtures.make_fixtures import make_all
-    from backend.seed import run_seed
-
-    run_seed()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
     import os
     import sqlite3
 
+    from tests.extraction_helpers import create_product
+
     os.environ["LLM_PROFILE"] = "off"
     from backend.app.config import Settings
 
     settings = Settings(_env_file=None)
-    con = sqlite3.connect(os.environ["DATABASE_PATH"])
-    manufacturer_id = con.execute("SELECT id FROM manufacturers LIMIT 1").fetchone()[0]
-    con.execute(
-        "INSERT INTO products (manufacturer_id, part_number, customer_part_number, name, public_id) "
-        "VALUES (?, 'AMB-999', 'LH-999', 'bracket jig demo', 'tok999')",
-        (manufacturer_id,),
-    )
-    con.commit()
-    con.close()
-    product_a = _product_id("AMB-230")
-    product_b = _product_id("AMB-999")
     with TestClient(create_app(settings)) as client:
+        product_a = create_product()
+        con = sqlite3.connect(os.environ["DATABASE_PATH"])
+        manufacturer_id = con.execute("SELECT id FROM manufacturers LIMIT 1").fetchone()[0]
+        con.execute(
+            "INSERT INTO products (manufacturer_id, part_number, customer_part_number, name, public_id) "
+            "VALUES (?, 'AMB-999', 'LH-999', 'bracket jig demo', 'tok999')",
+            (manufacturer_id,),
+        )
+        con.commit()
+        con.close()
+        product_b = _product_id("AMB-999")
         _upload_and_process(
             client,
             product_a,
@@ -167,10 +164,8 @@ def test_search_filters_by_product(tmp_path):
 
 def test_search_deterministic_for_identical_queries(tmp_path):
     from tests.fixtures.make_fixtures import make_all
-    from backend.seed import run_seed
+    from tests.extraction_helpers import create_product
 
-    run_seed()
-    product_id = _product_id()
     make_all(tmp_path / "fixtures")
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
@@ -181,6 +176,7 @@ def test_search_deterministic_for_identical_queries(tmp_path):
 
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
+        product_id = create_product()
         files = {
             "supplier_declaration_v1.pdf": (tmp_path / "fixtures" / "supplier_declaration_v1.pdf").read_bytes(),
         }

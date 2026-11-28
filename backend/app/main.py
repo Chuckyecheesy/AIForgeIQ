@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.api.routes.change_events import router as change_events_router
 from backend.app.api.routes.claims import router as claims_router
 from backend.app.api.routes.documents import router as documents_router
 from backend.app.api.routes.passport import router as passport_router
@@ -85,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(claims_router)
     app.include_router(review_router)
     app.include_router(passport_router)
+    app.include_router(change_events_router)
 
     @app.get("/api/health")
     def health():
