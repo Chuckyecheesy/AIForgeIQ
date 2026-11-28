@@ -59,6 +59,29 @@ def make_supplier_declaration_v1_pdf(target_dir: Path) -> Path:
     )
 
 
+def make_supplier_declaration_v2_pdf(target_dir: Path) -> Path:
+    """Revised supplier declaration (20 % recycled content) for AT-007..AT-012.
+
+    Written under ``revision/`` with the *same file name* as v1: logical-document
+    matching keys on the normalized title (``specs/document-ingestion.md`` §Upload
+    & immutable versioning), so a revision of one declaration keeps its title and
+    changes only its bytes and its stated value (35 % → 20 %).
+    """
+    return _write_pdf(
+        target_dir / "revision",
+        "supplier_declaration_v1.pdf",
+        [
+            [
+                "AIForgeIQ SYNTHETIC FIXTURE - Supplier declaration v2",
+                "Not real product data - clearly labeled synthetic fixture",
+                "Supplier: Alumarel Demo Materials Inc. (Example)",
+                "Declaration version 2, issued 2026-05",
+                "Recycled aluminium content: 20 % (supplier typical value)",
+            ]
+        ],
+    )
+
+
 def make_french_fiche_pdf(target_dir: Path) -> Path:
     return _write_pdf(
         target_dir,
