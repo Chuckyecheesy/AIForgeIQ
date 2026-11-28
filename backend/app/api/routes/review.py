@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from backend.app import review
 from backend.app.models import Product
@@ -32,6 +33,7 @@ class ActionRequest(BaseModel):
     actor: str | None = None
     reason: str | None = None
     value: Any = None
+    human_name: str | None = None
 
 
 class ConflictResolutionRequest(BaseModel):
@@ -78,7 +80,8 @@ def approve_claim(request: Request, claim_id: int, body: ActionRequest | None = 
     session = request.app.state.session_factory()
     try:
         actor = body.actor if body is not None else None
-        claim = review.approve_claim(session, claim_id, actor=actor)
+        human_name = body.human_name if body is not None else None
+        claim = review.approve_claim(session, claim_id, actor=actor, human_name=human_name)
         return JSONResponse(review.serialize_claim(session, claim))
     except review.ReviewError as exc:
         return _error(exc)
@@ -92,7 +95,10 @@ def reject_claim(request: Request, claim_id: int, body: ActionRequest | None = N
     try:
         actor = body.actor if body is not None else None
         reason = body.reason if body is not None else None
-        claim = review.reject_claim(session, claim_id, reason, actor=actor)
+        human_name = body.human_name if body is not None else None
+        claim = review.reject_claim(
+            session, claim_id, reason, actor=actor, human_name=human_name
+        )
         return JSONResponse(review.serialize_claim(session, claim))
     except review.ReviewError as exc:
         return _error(exc)
@@ -106,7 +112,62 @@ def edit_claim(request: Request, claim_id: int, body: ActionRequest | None = Non
     try:
         actor = body.actor if body is not None else None
         value = body.value if body is not None else None
-        claim = review.edit_claim(session, claim_id, value, actor=actor)
+        human_name = body.human_name if body is not None else None
+        claim = review.edit_claim(
+            session, claim_id, value, actor=actor, human_name=human_name
+        )
+        return JSONResponse(review.serialize_claim(session, claim))
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
+@router.post("/api/claims/{claim_id}/override")
+def override_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
+    session = request.app.state.session_factory()
+    try:
+        actor = body.actor if body is not None else None
+        value = body.value if body is not None else None
+        human_name = body.human_name if body is not None else None
+        reason = body.reason if body is not None else None
+        claim = review.override_claim(
+            session, claim_id, value, actor=actor, human_name=human_name, reason=reason
+        )
+        return JSONResponse(review.serialize_claim(session, claim))
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
+@router.post("/api/claims/{claim_id}/request-evidence")
+def request_evidence(request: Request, claim_id: int, body: ActionRequest | None = None):
+    session = request.app.state.session_factory()
+    try:
+        actor = body.actor if body is not None else None
+        reason = body.reason if body is not None else None
+        human_name = body.human_name if body is not None else None
+        claim = review.request_evidence(
+            session, claim_id, reason, actor=actor, human_name=human_name
+        )
+        return JSONResponse(review.serialize_claim(session, claim))
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
+@router.post("/api/claims/{claim_id}/defer")
+def defer_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
+    session = request.app.state.session_factory()
+    try:
+        actor = body.actor if body is not None else None
+        reason = body.reason if body is not None else None
+        human_name = body.human_name if body is not None else None
+        claim = review.defer_claim(
+            session, claim_id, reason, actor=actor, human_name=human_name
+        )
         return JSONResponse(review.serialize_claim(session, claim))
     except review.ReviewError as exc:
         return _error(exc)
@@ -140,6 +201,60 @@ def resolve_conflict(
                 "resolution": conflict.resolution,
             }
         )
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
+@router.get("/api/approval-records")
+def list_approval_records(request: Request, product_id: int | None = None):
+    from backend.app.models import ApprovalRecord
+
+    session = request.app.state.session_factory()
+    try:
+        statement = select(ApprovalRecord)
+        if product_id is not None:
+            statement = statement.where(ApprovalRecord.product_id == product_id)
+        rows = session.scalars(statement.order_by(ApprovalRecord.id)).all()
+        return {
+            "approval_records": [
+                {
+                    "id": row.id,
+                    "product_id": row.product_id,
+                    "activity": row.activity,
+                    "actor": row.actor,
+                    "human_name": row.human_name,
+                    "decision": row.decision,
+                    "previous_value": row.previous_value,
+                    "proposed_value": row.proposed_value,
+                    "final_value": row.final_value,
+                    "reason": row.reason,
+                    "evidence_ids": row.evidence_ids,
+                    "calculation_ids": row.calculation_ids,
+                    "claim_id": row.claim_id,
+                    "reconciliation_assessment_id": row.reconciliation_assessment_id,
+                    "at": row.at.isoformat() if row.at else None,
+                }
+                for row in rows
+            ]
+        }
+    finally:
+        session.close()
+
+
+@router.post("/api/products/{product_id}/recalculate")
+def recalculate(request: Request, product_id: int):
+    from backend.app.calculations import recalculate_product, serialize_calculation
+
+    session = request.app.state.session_factory()
+    try:
+        product = _product_or_error(session, product_id)
+        created = recalculate_product(session, product.id)
+        session.commit()
+        return {
+            "calculations": [serialize_calculation(session, row) for row in created]
+        }
     except review.ReviewError as exc:
         return _error(exc)
     finally:

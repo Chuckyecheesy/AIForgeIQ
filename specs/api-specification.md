@@ -20,6 +20,14 @@ FastAPI on `:8000` (interactive docs `/docs`). Multipart uploads; JSON elsewhere
 | `POST /api/claims/{id}/approve` | Human approval → `verified`. Appends status history row. |
 | `POST /api/claims/{id}/reject` | Human rejection with required reason → `rejected`. |
 | `POST /api/claims/{id}/edit` | Operator edit → new value + `edited_by_operator=true`, returns claim to `needs_review` (original preserved in history). |
+| `POST /api/claims/{id}/override` | **5-action (D-026):** override with a manual value and verify in one act; records previous/proposed/final. |
+| `POST /api/claims/{id}/request-evidence` | **5-action (D-026):** request more evidence; claim stays `needs_review` + `needs_evidence` flag; audit row. |
+| `POST /api/claims/{id}/defer` | **5-action (D-026):** defer the decision; claim stays `needs_review`; audit row. |
+| `GET /api/approval-records` | Append-only human-decision audit (`?product_id=`): activity, actor, human_name, decision, previous/proposed/final, reason, evidence/calculation ids. |
+| `GET /api/calculations` · `GET /api/calculations/{id}` | Deterministic calculation results + their snapshotted inputs (`?product_id=`). |
+| `POST /api/calculations/{id}/approve` | Human accept of a provisional/conflict calculation (agent/llm → 403). |
+| `POST /api/products/{id}/recalculate` | Recompute all formulas from verified claims; returns newly created rows (idempotent). |
+| `GET /api/reconciliation-assessments` · `GET /api/reconciliation-assessments/{id}` | New-claim-vs-existing classifications (`?product_id=`). |
 | `GET /api/products/{id}/passport` | Internal preview: latest published snapshot + current pending-projection diff (fields that would enter/leave on next publish). |
 | `POST /api/products/{id}/passport/publish` | **Human publish action** (gate check: every block ≥1 verified claim) → new immutable version. |
 | `GET /api/passport/{public_id}` | **Public:** allow-listed latest published snapshot (see `specs/claim-lifecycle.md`). No internal fields, no evidence text, no agent reports (AT-015). |
@@ -46,7 +54,9 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "manufacturer":{…}, "product":{…},
   "blocks":{ "identity":{"fields":{…}, "verified":…, "total":…}, … },
   "completeness_pct":…,
-  "status_disclosures":["supplier-typical value","ISO 9001 in progress"],
+  "status_disclosures":["supplier-typical value","estimated (calculated)","ISO 9001 in progress"],
+  "disclosure_classes":{ "net_mass_kg":"verified", "recycled_content":"supplier-declared",
+                          "carbon_footprint_per_part":"estimated" },
   "gap_disclosures":["country_of_metal_cast: under review"] }
 // publish gate failure
 { "detail":"publish gate: block Origin has no verified claim" }

@@ -2,7 +2,7 @@
 
 The operator story from `specs/overview.md` (Storyline) as a runbook: exact upload order, the operator path screen by screen, the publish gate, the buyer beat, and the change-impact beat.
 
-**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`); the Next.js app is still the skeleton page (`frontend/app/page.tsx` lists the four experiences, only `/` exists, no API client). Every "click" below therefore has **two columns**: the screen it will be (per `specs/frontend-specification.md`) and the call that performs it **today**. The runbook is executable end-to-end through the API; the click path becomes literal when Phase 6 lands.
+**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`). The Next.js app has a landing skeleton at `/` and the operator **`/evidence`** page with the Reconciliation and Calculation panels (claim-vs-claim classifications, the five approval actions, the calculation table, `Recalculate` and a human `Accept`). `/change` and `/passport/{public_id}` do not exist yet, so the change and buyer beats remain API-only. Every "click" below therefore has **two columns**: the screen it will be (per `specs/frontend-specification.md`) and the call that performs it **today**.
 
 Everything is written to run from the **repository root** so that `DATABASE_PATH=data/db.sqlite` resolves to the same file for the seed, the server and the ad-hoc snippets.
 
@@ -19,6 +19,8 @@ Everything is written to run from the **repository root** so that `DATABASE_PATH
 | 4 | 5:00–5:45 | `/passport/{public_id}` | Buyer sees verified values, disclosure chips, source titles |
 | 5 | 5:45–7:15 | `/change` | Revised fiche paired as v2; agent investigates read-only; impact report |
 | 6 | 7:15–8:00 | `/evidence` → publish | Deterministic flip; re-approve; publish v2+ behind the same `public_id` |
+
+**One-command rehearsal.** `scripts/demo.sh` runs this story end to end through the real API on a throwaway database (project data untouched) and prints PASS/FAIL per check: `scripts/demo.sh` for the full story, `LLM_PROFILE=off scripts/demo.sh` for the degraded beat of §9. Use it to confirm a machine is demo-ready; use this runbook to narrate.
 
 ## 2. Pre-flight (T-30 minutes)
 
@@ -167,6 +169,31 @@ curl -sS -o /tmp/qr.png localhost:8000/api/passport/<public_id>/qr.png
 
 Show: verified fields only, `completeness_pct`, `status_disclosures` (`supplier-typical value`, and `ISO 9001 — in progress` once that claim is verified), and that **1.24 kg is absent**, no evidence text is present, and no agent report is reachable from this URL.
 
+## 6b. Cost & calculation beat (D-026, optional, 60–90 s)
+
+The deterministic engine turns verified claims into numbers — no LLM arithmetic. Enter purchase line items as internal `material_*` claims (never public, never in the 25-field denominator), each linked to a real cost document's evidence unit:
+
+```bash
+# A purchase line: 120 kg of 6061-T6 angle at 10 USD/kg (Valdora invoice)
+curl -sS -X POST localhost:8000/api/claims -H 'content-type: application/json' \
+  -d '{"product_id":1,"field_key":"material_name","value":"6061-T6 angle","evidence_scope":"product_level"}'
+curl -sS -X POST localhost:8000/api/claims -H 'content-type: application/json' \
+  -d '{"product_id":1,"field_key":"material_quantity","value":120,"evidence_scope":"product_level"}'
+curl -sS -X POST localhost:8000/api/claims -H 'content-type: application/json' \
+  -d '{"product_id":1,"field_key":"material_unit_price","value":10,"evidence_scope":"product_level"}'
+curl -sS -X POST localhost:8000/api/claims -H 'content-type: application/json' \
+  -d '{"product_id":1,"field_key":"material_currency","value":"USD","evidence_scope":"product_level"}'
+curl -sS -X POST localhost:8000/api/claims -H 'content-type: application/json' \
+  -d '{"product_id":1,"field_key":"material_country","value":"Canada","evidence_scope":"product_level"}'
+
+curl -sS -X POST localhost:8000/api/products/1/recalculate
+curl -s localhost:8000/api/calculations?product_id=1 | python3 -m json.tool
+```
+
+The same two panels also exist in the operator UI at `http://localhost:3000/evidence` (Reconciliation list with the five actions; Calculations table with `Recalculate` and a human `Accept`), backed by `GET /api/reconciliation-assessments` and `GET /api/calculations`. The API calls below are the scripted path.
+
+Show: `material_purchase_cost` = 120 × 10 × 1.36 = **1632 CAD** (internal-only); `sourcing_by_country_pct` by cast country; and `carbon_footprint_per_part` = `carbon_footprint_per_kg` × `net_mass_kg` (e.g. 2.1 × 1.42 = **2.982 kg CO2e**, disclosed **"estimated (calculated)"** on the passport). Approve a changed source value (a corrected invoice price) and the dependents **recalculate automatically**: a new `calculations` row appears, the prior approved row is stamped `superseded`, and the passport reads only the latest `approved` row. A composition that does not sum to 100 is stored `conflict` for human review — never silently chosen. The five approval actions (`accept / override / reject / request-evidence / defer`) each write an append-only audit row at `GET /api/approval-records`.
+
 ## 7. Act 5 — Change Impact Center (5:45–7:15)
 
 **7.1 Why the pairing is explicit.** Logical identity keys on the normalized document title (`Path(filename).stem`), and the real revision's file name is `Fiche_technique_6061-T6_rev2026-05.pdf` — a *different* stem from `…_rev2025`. Uploading it plainly creates a **new document** with no change event. Pass the pairing explicitly (the operator confirms it, nothing merges silently):
@@ -286,7 +313,7 @@ Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives wit
 
 ## 11. Known gaps at the time of writing
 
-1. **Operator UI is not built.** `/evidence`, `/change` and `/passport/{id}` do not exist; `frontend/app/page.tsx` is a skeleton with no API client. This runbook is executable through the API only.
+1. **Operator UI is partial.** `/evidence` exists with the Reconciliation and Calculation panels (read + 5-action approval + `Recalculate` + calc `Accept`), calling the FastAPI surface directly. `/change` and `/passport/{id}` do not exist yet, and `/` is still a landing skeleton, so the change and buyer beats are executable through the API only.
 2. **No HTTP trigger for the agent or the flip.** `run_investigation` / `apply_impact_report` are Python-only (§7.2). A `POST /api/change-events/{id}/investigate` belongs in the API before the demo is driven from the UI.
 3. **`gap_disclosures` is too broad.** The public projection lists every active field as `under review` (17 entries after the change beat), which reads as noise on the buyer page.
 4. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).

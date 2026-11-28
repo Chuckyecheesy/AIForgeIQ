@@ -69,7 +69,7 @@ Your read is fair, and it is a documentation failure, not a missing mechanism:
 - The demo beat sheet surfaces `country_of_metal_cast` only as a sub-bullet under "Gaps"; it is not staged as the origin/tariff beat it is.
 - The public projection shows value + scope, not source references. The spec's **Source & Gap X-Ray** (document name/type/page refs, never passages) is specified but not implemented in the shipped API.
 - `APW-CUSMA-2026-01_Certification_Brennick.pdf` and `Section232_Response_Brennick_Apr2026.xlsx` sit in the corpus but are not in the demo ingest list; `Origin_Tracker_DRAFT_Kelsey.xlsx` is listed for reuse. The seed allow-list is still a placeholder (`seed/demo-corpus-manifest.md`).
-- `README.md` references `scripts/demo.sh` and `docs/demo-runbook.md`; neither exists yet.
+- ~~`README.md` references `scripts/demo.sh` and `docs/demo-runbook.md`; neither exists yet.~~ **Resolved 2026-11-28:** both exist; `scripts/demo.sh` is the one-command rehearsal (full and degraded modes).
 
 Recommended, left for the spec owner to approve because specs are the source of truth and this document does not change them: stage the origin/tariff contradiction as its own beat in the demo beat sheet in `specs/overview.md`, instead of leaving it as a sub-bullet under gaps.
 

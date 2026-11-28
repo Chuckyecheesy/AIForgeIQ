@@ -1,0 +1,434 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import {
+  api,
+  PRODUCT_ID,
+  type Calculation,
+  type Claim,
+  type ReconciliationAssessment,
+} from "@/lib/api";
+
+const CLASSIFICATION_STYLES: Record<string, string> = {
+  new: "border-slate-600 text-slate-300",
+  duplicate: "border-slate-600 text-slate-300",
+  insufficient: "border-amber-500/60 text-amber-300",
+  correction: "border-sky-500/60 text-sky-300",
+  superseding: "border-sky-500/60 text-sky-300",
+  typo: "border-violet-500/60 text-violet-300",
+  contradiction: "border-rose-500/60 text-rose-300",
+};
+
+const CALC_STATUS_STYLES: Record<string, string> = {
+  approved: "border-emerald-500/60 text-emerald-300",
+  provisional: "border-amber-500/60 text-amber-300",
+  conflict: "border-rose-500/60 text-rose-300",
+  superseded: "border-slate-600 text-slate-500",
+};
+
+const INTERNAL_ONLY = new Set([
+  "material_purchase_cost",
+  "sourcing_by_country_pct",
+]);
+
+const FORMULA_LABELS: Record<string, string> = {
+  carbon_footprint_per_part: "Carbon footprint per part",
+  material_purchase_cost: "Material purchase cost",
+  sourcing_by_country_pct: "Sourcing by country",
+  composition: "Material composition",
+};
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(formatValue).join(", ");
+  if (typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, entry]) => `${key}: ${formatValue(entry)}`)
+      .join(" · ");
+  }
+  return String(value);
+}
+
+function ErrorBanner({ message }: { message: string }) {
+  return (
+    <p className="rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
+      {message}
+    </p>
+  );
+}
+
+function AssessmentCard({
+  assessment,
+  claims,
+  onChanged,
+}: {
+  assessment: ReconciliationAssessment;
+  claims: Map<number, Claim>;
+  onChanged: () => Promise<void>;
+}) {
+  const [reason, setReason] = useState("");
+  const [overrideValue, setOverrideValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const proposed = claims.get(assessment.new_claim_id);
+  const existing = assessment.existing_claim_ids
+    .map((id) => claims.get(id))
+    .filter((claim): claim is Claim => Boolean(claim));
+
+  const act = async (action: string, body: Record<string, unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.claimAction(assessment.new_claim_id, action, {
+        actor: "operator",
+        human_name: "operator",
+        reason: reason || undefined,
+        ...body,
+      });
+      setReason("");
+      setOverrideValue("");
+      await onChanged();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "action failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const style =
+    CLASSIFICATION_STYLES[assessment.classification] ?? "border-slate-600 text-slate-300";
+
+  return (
+    <article className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+      <header className="flex flex-wrap items-center gap-2">
+        <span
+          className={`rounded-full border px-2 py-0.5 text-xs uppercase tracking-wide ${style}`}
+        >
+          {assessment.classification}
+        </span>
+        <span className="font-medium">{assessment.field_key}</span>
+        <span className="text-xs text-slate-500">
+          claim #{assessment.new_claim_id} vs{" "}
+          {assessment.existing_claim_ids.length
+            ? assessment.existing_claim_ids.map((id) => `#${id}`).join(", ")
+            : "no active claim"}
+        </span>
+      </header>
+
+      <dl className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-xs uppercase tracking-wide text-slate-500">Proposed</dt>
+          <dd className="text-slate-100">
+            {formatValue(proposed?.value)}
+            {proposed?.unit ? ` ${proposed.unit}` : ""}
+            <span className="ml-2 text-xs text-slate-500">
+              {proposed?.status} · {proposed?.evidence_scope}
+            </span>
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs uppercase tracking-wide text-slate-500">Existing</dt>
+          <dd className="text-slate-300">
+            {existing.length
+              ? existing
+                  .map(
+                    (claim) =>
+                      `${formatValue(claim.value)}${claim.unit ? ` ${claim.unit}` : ""} (#${claim.id}, ${claim.status})`,
+                  )
+                  .join(" / ")
+              : "—"}
+          </dd>
+        </div>
+      </dl>
+
+      <p className="mt-3 text-sm text-slate-400">{assessment.ai_explanation}</p>
+      <p className="mt-1 text-xs text-slate-500">
+        Evidence units: {assessment.evidence_ids.join(", ") || "none"}
+      </p>
+
+      {error ? (
+        <div className="mt-3">
+          <ErrorBanner message={error} />
+        </div>
+      ) : null}
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          placeholder="Operator reason"
+          className="min-w-[10rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600"
+        />
+        <input
+          value={overrideValue}
+          onChange={(event) => setOverrideValue(event.target.value)}
+          placeholder="Override value"
+          className="w-32 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600"
+        />
+      </div>
+
+      <div className="mt-2 flex flex-wrap gap-2 text-sm">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => act("approve", {})}
+          className="rounded border border-emerald-600/60 px-2 py-1 text-emerald-300 disabled:opacity-40"
+        >
+          Accept
+        </button>
+        <button
+          type="button"
+          disabled={busy || !overrideValue}
+          onClick={() => act("override", { value: overrideValue })}
+          className="rounded border border-sky-600/60 px-2 py-1 text-sky-300 disabled:opacity-40"
+        >
+          Override
+        </button>
+        <button
+          type="button"
+          disabled={busy || !reason}
+          onClick={() => act("reject", {})}
+          className="rounded border border-rose-600/60 px-2 py-1 text-rose-300 disabled:opacity-40"
+        >
+          Reject
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => act("request-evidence", {})}
+          className="rounded border border-amber-600/60 px-2 py-1 text-amber-300 disabled:opacity-40"
+        >
+          Request evidence
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => act("defer", {})}
+          className="rounded border border-slate-600 px-2 py-1 text-slate-300 disabled:opacity-40"
+        >
+          Defer
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export default function EvidencePage() {
+  const [claims, setClaims] = useState<Claim[]>([]);
+  const [assessments, setAssessments] = useState<ReconciliationAssessment[]>([]);
+  const [calculations, setCalculations] = useState<Calculation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [recalculating, setRecalculating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const [claimResponse, assessmentResponse, calculationResponse] =
+        await Promise.all([api.claims(), api.assessments(), api.calculations()]);
+      setClaims(claimResponse.claims);
+      setAssessments(assessmentResponse.reconciliation_assessments);
+      setCalculations(calculationResponse.calculations);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "failed to load the review surface");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const claimsById = useMemo(
+    () => new Map(claims.map((claim) => [claim.id, claim])),
+    [claims],
+  );
+
+  const recalculate = async () => {
+    setRecalculating(true);
+    setError(null);
+    try {
+      await api.recalculate();
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "recalculation failed");
+    } finally {
+      setRecalculating(false);
+    }
+  };
+
+  const acceptCalculation = async (calculationId: number) => {
+    setError(null);
+    try {
+      await api.approveCalculation(calculationId);
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "calculation approval failed");
+    }
+  };
+
+  return (
+    <main className="min-h-screen bg-slate-950 px-8 py-10 text-slate-100">
+      <header className="max-w-5xl">
+        <p className="text-sm uppercase tracking-widest text-slate-400">
+          Operator only — internal surface
+        </p>
+        <h1 className="mt-2 text-3xl font-semibold">Evidence Reconciliation</h1>
+        <p className="mt-2 max-w-3xl text-sm text-slate-400">
+          Deterministic classifications of each new claim against existing claims for product{" "}
+          {PRODUCT_ID}, and the deterministic calculation engine that turns verified claims into
+          numbers. Nothing here publishes: every action is a human decision and writes an audit
+          record.
+        </p>
+      </header>
+
+      {error ? (
+        <div className="mt-6 max-w-5xl">
+          <ErrorBanner message={error} />
+        </div>
+      ) : null}
+
+      <section className="mt-8 max-w-5xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xl font-semibold">Reconciliation</h2>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded border border-slate-700 px-3 py-1 text-sm text-slate-300"
+          >
+            Refresh
+          </button>
+        </div>
+        <p className="mt-1 text-sm text-slate-500">
+          A newer value is only proposed. Old claims and documents are never deleted or
+          overwritten.
+        </p>
+
+        {loading ? (
+          <p className="mt-4 text-sm text-slate-400">Loading assessments…</p>
+        ) : assessments.length === 0 ? (
+          <p className="mt-4 rounded-lg border border-slate-800 bg-slate-900/60 p-4 text-sm text-slate-400">
+            No assessments yet. Upload or enter a claim for a field that already has an active
+            claim.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {assessments.map((assessment) => (
+              <AssessmentCard
+                key={assessment.id}
+                assessment={assessment}
+                claims={claimsById}
+                onChanged={load}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="mt-10 max-w-5xl">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xl font-semibold">Calculations</h2>
+          <button
+            type="button"
+            disabled={recalculating}
+            onClick={() => void recalculate()}
+            className="rounded border border-sky-600/60 px-3 py-1 text-sm text-sky-300 disabled:opacity-40"
+          >
+            {recalculating ? "Recalculating…" : "Recalculate"}
+          </button>
+        </div>
+        <p className="mt-1 text-sm text-slate-500">
+          Pure functions of verified claim values — no LLM arithmetic. A recompute inserts a new
+          row and stamps the prior approved row superseded.
+        </p>
+
+        {calculations.length === 0 ? (
+          <p className="mt-4 rounded-lg border border-slate-800 bg-slate-900/60 p-4 text-sm text-slate-400">
+            No calculations yet. Recalculate once verified inputs exist.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto rounded-lg border border-slate-800">
+            <table className="w-full min-w-[54rem] text-left text-sm">
+              <thead className="bg-slate-900/80 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Result</th>
+                  <th className="px-3 py-2">Formula</th>
+                  <th className="px-3 py-2">Output</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">Inputs</th>
+                  <th className="px-3 py-2">Approved by</th>
+                  <th className="px-3 py-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {calculations.map((calculation) => {
+                  const internal = INTERNAL_ONLY.has(calculation.formula_key);
+                  const statusStyle =
+                    CALC_STATUS_STYLES[calculation.status] ??
+                    "border-slate-600 text-slate-300";
+                  return (
+                    <tr key={calculation.id} className="border-t border-slate-800">
+                      <td className="px-3 py-2">
+                        <p className="font-medium">
+                          {FORMULA_LABELS[calculation.formula_key] ?? calculation.formula_key}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          #{calculation.id}
+                          {calculation.supersedes_id
+                            ? ` supersedes #${calculation.supersedes_id}`
+                            : ""}
+                          {internal ? " · internal — never public" : " · passport-visible"}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2 text-xs text-slate-400">
+                        {calculation.formula_version}
+                        {calculation.conversion_rate !== null
+                          ? ` · rate ${calculation.conversion_rate}`
+                          : ""}
+                      </td>
+                      <td className="px-3 py-2">
+                        {formatValue(calculation.output_value)}
+                        {calculation.output_unit ? ` ${calculation.output_unit}` : ""}
+                        {calculation.currency ? ` (${calculation.currency})` : ""}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-xs uppercase tracking-wide ${statusStyle}`}
+                        >
+                          {calculation.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-xs text-slate-400">
+                        {calculation.input_claim_ids.map((id) => `#${id}`).join(", ") || "—"}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-slate-400">
+                        {calculation.approved_by ?? "—"}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {calculation.status !== "approved" &&
+                        calculation.status !== "superseded" ? (
+                          <button
+                            type="button"
+                            onClick={() => void acceptCalculation(calculation.id)}
+                            className="rounded border border-emerald-600/60 px-2 py-1 text-xs text-emerald-300"
+                          >
+                            Accept
+                          </button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}

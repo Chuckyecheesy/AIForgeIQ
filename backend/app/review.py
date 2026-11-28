@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.models import (
+    ApprovalRecord,
     Claim,
     ClaimConflict,
     ClaimEvidence,
@@ -67,6 +68,13 @@ FIELD_BLOCKS: dict[str, str] = {
 }
 TOTAL_FIELDS = len(FIELD_BLOCKS)
 SCOPES = ("product_level", "supplier_lot", "supplier_typical", "unknown")
+
+# Manual entry also accepts internal calculation-input keys (never public, never
+# in the completeness denominator). They keep full provenance and feed the
+# deterministic calculation engine (``backend/app/calculations.py``).
+from backend.app.calculations import CALC_INPUT_FIELDS
+
+ALLOWED_MANUAL_FIELDS = set(FIELD_BLOCKS) | set(CALC_INPUT_FIELDS)
 
 _AGENT_ACTORS = {"agent", "llm", "model", "ai", "bot"}
 
@@ -120,6 +128,52 @@ def _append_history(session: Session, claim: Claim, to_status: str, reason: dict
     )
 
 
+def _add_approval_record(
+    session: Session,
+    *,
+    product_id: int | None,
+    activity: str,
+    actor: str,
+    human_name: str | None,
+    decision: str,
+    previous_value=None,
+    proposed_value=None,
+    final_value=None,
+    reason: str | None = None,
+    evidence_ids: list[int] | None = None,
+    calculation_ids: list[int] | None = None,
+    claim_id: int | None = None,
+    reconciliation_assessment_id: int | None = None,
+) -> ApprovalRecord:
+    record = ApprovalRecord(
+        product_id=product_id,
+        activity=activity,
+        actor=actor,
+        human_name=human_name,
+        decision=decision,
+        previous_value=previous_value,
+        proposed_value=proposed_value,
+        final_value=final_value,
+        reason=reason,
+        evidence_ids=evidence_ids,
+        calculation_ids=calculation_ids,
+        claim_id=claim_id,
+        reconciliation_assessment_id=reconciliation_assessment_id,
+    )
+    session.add(record)
+    session.flush()
+    return record
+
+
+def _recalculate(session: Session, product_id: int | None) -> None:
+    """Recompute dependent calculations after an approved value changed."""
+    if product_id is None:
+        return
+    from backend.app.calculations import recalculate_product
+
+    recalculate_product(session, product_id)
+
+
 def get_claim(session: Session, claim_id: int) -> Claim:
     claim = session.get(Claim, claim_id)
     if claim is None:
@@ -141,10 +195,13 @@ def serialize_claim(session: Session, claim: Claim) -> dict:
         "unit": claim.unit,
         "evidence_scope": claim.evidence_scope,
         "status": claim.status,
+        "verification_status": claim.verification_status or claim.status,
         "origin": claim.origin,
         "edited_by_operator": bool(claim.edited_by_operator),
         "extraction_meta": claim.extraction_meta or {},
         "source_document_version_id": claim.source_document_version_id,
+        "currency": claim.currency,
+        "country": claim.country,
         "evidence_ids": [int(item) for item in evidence_ids],
         "created_at": _iso(claim.created_at),
         "updated_at": _iso(claim.updated_at),
@@ -163,7 +220,7 @@ def manual_entry(
 ) -> Claim:
     """Degraded-mode path: an operator-entered candidate claim, never verified."""
     operator = ensure_human_actor(actor)
-    if field_key not in FIELD_BLOCKS:
+    if field_key not in ALLOWED_MANUAL_FIELDS:
         raise ReviewError(422, f"unknown field: {field_key!r}")
     scope = evidence_scope or "unknown"
     if scope not in SCOPES:
@@ -179,6 +236,7 @@ def manual_entry(
         unit=None,
         evidence_scope=scope,
         status="needs_review",
+        verification_status="needs_review",
         origin="manual",
         edited_by_operator=False,
         extraction_meta={
@@ -217,11 +275,18 @@ def manual_entry(
     return claim
 
 
-def approve_claim(session: Session, claim_id: int, *, actor: str | None = None) -> Claim:
+def approve_claim(
+    session: Session,
+    claim_id: int,
+    *,
+    actor: str | None = None,
+    human_name: str | None = None,
+) -> Claim:
     operator = ensure_human_actor(actor)
     claim = get_claim(session, claim_id)
     if claim.status == "rejected":
         raise ReviewError(409, "a rejected claim cannot be approved; enter a new claim")
+    previous = claim.value
     if claim.status != "verified":
         _append_history(
             session,
@@ -230,14 +295,34 @@ def approve_claim(session: Session, claim_id: int, *, actor: str | None = None) 
             {"code": "operator_approval", "operator": operator},
         )
         claim.status = "verified"
+    claim.verification_status = "verified"
     claim.updated_at = utcnow()
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=human_name,
+        decision="accept",
+        previous_value=previous,
+        proposed_value=claim.value,
+        final_value=claim.value,
+        claim_id=claim.id,
+    )
+    session.commit()
+    _recalculate(session, claim.product_id)
     session.commit()
     _reconcile_change_events(session)
     return claim
 
 
 def reject_claim(
-    session: Session, claim_id: int, reason: str | None, *, actor: str | None = None
+    session: Session,
+    claim_id: int,
+    reason: str | None,
+    *,
+    actor: str | None = None,
+    human_name: str | None = None,
 ) -> Claim:
     operator = ensure_human_actor(actor)
     if not (reason or "").strip():
@@ -254,14 +339,35 @@ def reject_claim(
         },
     )
     claim.status = "rejected"
+    claim.verification_status = "rejected"
     claim.updated_at = utcnow()
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=human_name,
+        decision="reject",
+        previous_value=claim.value,
+        proposed_value=claim.value,
+        final_value=None,
+        reason=reason.strip(),
+        claim_id=claim.id,
+    )
+    session.commit()
+    _recalculate(session, claim.product_id)
     session.commit()
     _reconcile_change_events(session)
     return claim
 
 
 def edit_claim(
-    session: Session, claim_id: int, value, *, actor: str | None = None
+    session: Session,
+    claim_id: int,
+    value,
+    *,
+    actor: str | None = None,
+    human_name: str | None = None,
 ) -> Claim:
     operator = ensure_human_actor(actor)
     claim = get_claim(session, claim_id)
@@ -279,11 +385,162 @@ def edit_claim(
     claim.value = value
     claim.edited_by_operator = True
     claim.status = "needs_review"
+    claim.verification_status = "needs_review"
     claim.updated_at = utcnow()
     meta = dict(claim.extraction_meta or {})
     meta.setdefault("original_value", previous)
     meta["edited_by_operator"] = True
     claim.extraction_meta = meta
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=human_name,
+        decision="edit",
+        previous_value=previous,
+        proposed_value=value,
+        final_value=None,
+        claim_id=claim.id,
+    )
+    session.commit()
+    return claim
+
+
+def override_claim(
+    session: Session,
+    claim_id: int,
+    value,
+    *,
+    actor: str | None = None,
+    human_name: str | None = None,
+    reason: str | None = None,
+) -> Claim:
+    """Override with a manually entered value and verify it in one act."""
+    operator = ensure_human_actor(actor)
+    claim = get_claim(session, claim_id)
+    previous = claim.value
+    _append_history(
+        session,
+        claim,
+        "needs_review",
+        {"code": "operator_override", "operator": operator, "previous_value": previous},
+    )
+    claim.value = value
+    claim.edited_by_operator = True
+    claim.status = "needs_review"
+    claim.verification_status = "needs_review"
+    claim.updated_at = utcnow()
+    meta = dict(claim.extraction_meta or {})
+    meta.setdefault("original_value", previous)
+    meta["edited_by_operator"] = True
+    claim.extraction_meta = meta
+    # Verify in the same act.
+    _append_history(
+        session,
+        claim,
+        "verified",
+        {"code": "operator_override", "operator": operator},
+    )
+    claim.status = "verified"
+    claim.verification_status = "verified"
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=human_name,
+        decision="override",
+        previous_value=previous,
+        proposed_value=value,
+        final_value=value,
+        reason=reason,
+        claim_id=claim.id,
+    )
+    session.commit()
+    _recalculate(session, claim.product_id)
+    session.commit()
+    _reconcile_change_events(session)
+    return claim
+
+
+def request_evidence(
+    session: Session,
+    claim_id: int,
+    reason: str | None,
+    *,
+    actor: str | None = None,
+    human_name: str | None = None,
+) -> Claim:
+    """Request additional evidence: the claim stays needs_review (never verified)."""
+    operator = ensure_human_actor(actor)
+    claim = get_claim(session, claim_id)
+    _append_history(
+        session,
+        claim,
+        "needs_review",
+        {
+            "code": "request_evidence",
+            "operator": operator,
+            "operator_reason": reason,
+        },
+    )
+    claim.status = "needs_review"
+    claim.verification_status = "needs_review"
+    meta = dict(claim.extraction_meta or {})
+    meta["needs_evidence"] = True
+    claim.extraction_meta = meta
+    claim.updated_at = utcnow()
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=human_name,
+        decision="request_evidence",
+        previous_value=claim.value,
+        proposed_value=claim.value,
+        final_value=None,
+        reason=reason,
+        claim_id=claim.id,
+    )
+    session.commit()
+    return claim
+
+
+def defer_claim(
+    session: Session,
+    claim_id: int,
+    reason: str | None,
+    *,
+    actor: str | None = None,
+    human_name: str | None = None,
+) -> Claim:
+    """Defer the decision: the claim stays needs_review with an audit record."""
+    operator = ensure_human_actor(actor)
+    claim = get_claim(session, claim_id)
+    _append_history(
+        session,
+        claim,
+        "needs_review",
+        {"code": "defer", "operator": operator, "operator_reason": reason},
+    )
+    claim.status = "needs_review"
+    claim.verification_status = "needs_review"
+    claim.updated_at = utcnow()
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=human_name,
+        decision="defer",
+        previous_value=claim.value,
+        proposed_value=claim.value,
+        final_value=None,
+        reason=reason,
+        claim_id=claim.id,
+    )
     session.commit()
     return claim
 
@@ -326,6 +583,7 @@ def resolve_conflict(
         },
     )
     approved.status = "verified"
+    approved.verification_status = "verified"
     approved.updated_at = utcnow()
 
     for rejected_id in rejected:
@@ -342,6 +600,7 @@ def resolve_conflict(
             },
         )
         claim.status = "rejected"
+        claim.verification_status = "rejected"
         claim.updated_at = utcnow()
 
     conflict.resolved_at = utcnow()
@@ -350,6 +609,21 @@ def resolve_conflict(
         "rejected_claim_ids": rejected,
         "operator_reason": operator_reason.strip(),
     }
+    _add_approval_record(
+        session,
+        product_id=conflict.product_id,
+        activity=conflict.field_key or "conflict",
+        actor=operator,
+        human_name=None,
+        decision="accept",
+        previous_value=None,
+        proposed_value=approved.value,
+        final_value=approved.value,
+        reason=operator_reason.strip(),
+        claim_id=approved.id,
+    )
+    session.commit()
+    _recalculate(session, conflict.product_id)
     session.commit()
     return conflict
 
@@ -402,6 +676,15 @@ def completeness_summary(session: Session, product: Product) -> dict:
     }
 
 
+def _disclosure_class(claim: Claim) -> str:
+    """verified | supplier-declared | estimated | unknown (passport chips)."""
+    if claim.status != "verified":
+        return "unknown"
+    if claim.evidence_scope in ("supplier_typical", "supplier_lot"):
+        return "supplier-declared"
+    return "verified"
+
+
 def build_projection(session: Session, product: Product) -> dict:
     """Allow-listed projection: verified values only, no evidence text."""
     latest = _verified_by_field(session, product.id)
@@ -411,18 +694,34 @@ def build_projection(session: Session, product: Product) -> dict:
         else None
     )
 
+    # A calculated, approved value may fill a field that has no verified claim
+    # (e.g. carbon_footprint_per_part from per_kg × net_mass). It is disclosed as
+    # estimated and never overrides a verified claim.
+    from backend.app.calculations import latest_approved_value
+
+    calculated = latest_approved_value(session, product.id, "carbon_footprint_per_part")
+
     blocks: dict[str, dict] = {}
+    disclosure_classes: dict[str, str] = {}
     for block, fields in BLOCKS.items():
         field_payload = {}
         for field in fields:
             claim = latest.get(field)
-            if claim is None:
-                continue
-            field_payload[field] = {
-                "value": claim.value,
-                "unit": claim.unit,
-                "evidence_scope": claim.evidence_scope,
-            }
+            if claim is not None:
+                field_payload[field] = {
+                    "value": claim.value,
+                    "unit": claim.unit,
+                    "evidence_scope": claim.evidence_scope,
+                }
+                disclosure_classes[field] = _disclosure_class(claim)
+            elif field == "carbon_footprint_per_part" and calculated is not None:
+                field_payload[field] = {
+                    "value": calculated,
+                    "unit": "kg CO2e",
+                    "evidence_scope": "product_level",
+                    "calculated": True,
+                }
+                disclosure_classes[field] = "estimated"
         blocks[block] = {
             "fields": field_payload,
             "verified": len(field_payload),
@@ -437,6 +736,8 @@ def build_projection(session: Session, product: Product) -> dict:
         # A lot value describes one batch, never the product's composition
         # (``docs/decisions-log.md`` D-025): publish the disclosure with it.
         disclosures.append("supplier-lot value")
+    if calculated is not None and "carbon_footprint_per_part" not in latest:
+        disclosures.append("estimated (calculated)")
     certifications = latest.get("quality_certifications")
     if certifications is not None and "in progress" in str(certifications.value).lower():
         disclosures.append("ISO 9001 — in progress")
@@ -465,6 +766,7 @@ def build_projection(session: Session, product: Product) -> dict:
         "blocks": blocks,
         "completeness_pct": round(len(verified_fields) / TOTAL_FIELDS * 100, 2),
         "status_disclosures": disclosures,
+        "disclosure_classes": disclosure_classes,
         "gap_disclosures": gap_disclosures,
     }
 

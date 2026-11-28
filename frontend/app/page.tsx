@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Home() {
   const experiences = [
     { route: "/", name: "Knowledge Workspace", note: "documents, uploads, versions" },
@@ -27,6 +29,14 @@ export default function Home() {
           </div>
         ))}
       </section>
+      <div className="mt-8 max-w-3xl">
+        <Link
+          href="/evidence"
+          className="inline-block rounded border border-emerald-600/60 px-4 py-2 text-sm text-emerald-300"
+        >
+          Open evidence reconciliation and calculations
+        </Link>
+      </div>
     </main>
   );
 }

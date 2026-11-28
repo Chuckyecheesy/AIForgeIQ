@@ -11,3 +11,15 @@ Placeholder seed data created by `python -m backend.seed` (P1): 1 manufacturer â
 - internal ISO memos with PII
 
 Exclusion is enforced by the seed manifest allow-list **before** indexing and asserted by tests (see `specs/document-ingestion.md`, `AGENTS.md`).
+
+## Calculation-beat cost documents (D-026)
+
+The deterministic calculation engine's purchase-cost and sourcing-% inputs come from these real corpus documents, added to the demo allow-list for the calculation beat (the strict P3 `scripts/verify_real_corpus.py` extraction gate stays at its six documents):
+
+- `03_Purchasing/Valdora/Factura_VAL-A-2291.pdf`
+- `03_Purchasing/Bayline/BAY-33019.pdf`
+- `03_Purchasing/Jorvantek/JVT-CI-26014.pdf`
+- `03_Purchasing/Quillmont/QIS-INV-57731.pdf`
+- `04_Engineering/BOMs/AMB_Series_Costing_2026.xlsx`
+
+Calculation inputs are operator-entered claims (internal `material_*` field keys) linked to these documents' evidence units; they are never public and never part of the 25-field denominator.

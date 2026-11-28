@@ -4,6 +4,8 @@ Agentic Manufacturing Knowledge & Evidence-backed Digital Product Passport (V0 h
 
 AIForgeIQ ingests manufacturer documents, extracts candidate product attributes, links every claim to traceable source evidence, flags conflicts and gaps, and publishes a buyer-facing Digital Product Passport (DPP) with QR access. An autonomous **Change Impact Agent** investigates how new document versions affect previously approved claims — it recommends, a human decides, deterministic code enforces.
 
+An **evidence reconciliation** pass classifies each new claim against existing ones (correction / typo / duplicate / superseding / contradiction / insufficient), and a **deterministic calculation engine** derives `carbon_footprint_per_part` (passport-visible), material purchase cost and multi-country sourcing % (internal-only) from verified claims — no LLM arithmetic, full audit history, recalculation on approved change, and a five-action human approval workflow (accept / override / reject / request evidence / defer). See `docs/decisions-log.md` D-026.
+
 Because every material and origin claim is version-pinned to a verbatim passage and tagged product-level vs. lot vs. supplier-typical, the same chain is what a customs file needs to support USMCA/CUSMA treatment: evidence only — the platform makes no origin, classification or tariff determination. See `docs/origin-and-tariff-evidence.md`.
 
 Demo tenant: **Avonbrook Precision Works (Example) Inc.**, product **AMB-230** (TIG-welded aluminium sensor bracket).
@@ -28,7 +30,7 @@ cd ..
 scripts/dev.sh                   # or run uvicorn / next dev separately
 ```
 
-Open <http://localhost:3000>. Demo runbook: `scripts/demo.sh` walk-through (see `docs/demo-runbook.md` when published).
+Open <http://localhost:3000>. `/evidence` hosts the operator Reconciliation and Calculation panels. Demo: `scripts/demo.sh` (full story) and `LLM_PROFILE=off scripts/demo.sh` (degraded, no providers); the narrated walk-through is `docs/demo-runbook.md`.
 
 ## Environment variables
 

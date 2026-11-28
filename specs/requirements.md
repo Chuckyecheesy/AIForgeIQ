@@ -58,6 +58,11 @@ R13 Unparseable docs (image scans): stored + listed, `ingest_status=unparseable`
 R14 Multi-tab workbooks: index per-sheet with sheet provenance; extraction product-scoped (AMB-230 tabs only yield AMB-230 claims).
 R15 Jev is **optional**: never required for ingestion, chunking, embeddings, BM25, vector retrieval, answer generation, or standard context assembly; **never initialized when disabled** (`JEV_PROFILE=rule` or unset ⇒ no Jev client, no remote call; `Reranker=StandardReranker`, `judge=RuleGrader`). No `TYPESAFE_API_KEY` variable exists or will be introduced — `JEV_API_URL`/`JEV_API_KEY` are the only Jev-specific config, and the app must run with the entire `JEV_*` family absent from the environment (test-asserted).
 R16 Minimal grounded-answer endpoint **`POST /api/ask`** (shape in `specs/api-specification.md`): question → Standard RAG retrieval (hybrid + RRF + standard rerank) → token-budget ContextSelector → LLM answer with evidence citations; internal operator endpoint only (never in the public passport URL space); `LLM_PROFILE=off` → search-parity payload (`answer=null, result="provider_off"`, evidence = retrieval results); **cut-first under time pressure** — the vertical slice and the passport flow never depend on it.
+R17 **Evidence reconciliation (D-026):** whenever a new claim arrives for a product+field that already has claims, a deterministic classifier compares it against existing active claims (skipping multi-valued fields and `supplier_lot` rows) and persists a `reconciliation_assessments` row ∈ `new | correction | typo | duplicate | superseding | contradiction | insufficient`. Equal-reliability formal documents with no date difference are a contradiction, not a supersession; a newer/higher-reliability source only *proposes* a value. Old claims/documents are never deleted; the LLM supplies only the explanation string, never the class or state change.
+R18 **Deterministic calculation engine (D-026):** `backend/app/calculations.py` computes `carbon_footprint_per_part` (passport-visible, replaces the `[TBD]` gap), `material_purchase_cost` and `sourcing_by_country_pct` (internal-only), and `composition` normalization, purely from verified claim values (no network, no LLM arithmetic). A recompute inserts a new `calculations` row and stamps the prior approved row `superseded`; the passport reads only `approved` rows. All-verified inputs auto-approve; a composition not summing to 100 is stored `conflict` for human review.
+R19 **Calculation inputs are claims:** internal `material_*` field keys are entered via the manual-entry path with an evidence link to the real invoice/workbook unit; they keep provenance, are never in the 25-field denominator, and never appear in the public projection.
+R20 **5-action human approval (D-026):** `accept | override | reject | request_evidence | defer`, each writing an append-only `approval_records` audit row (activity, actor, human_name, decision, previous/proposed/final value, reason, evidence_ids, calculation_ids, claim_id). `request_evidence` and `defer` leave the claim `needs_review` (never verified). The actor guard rejects agent/llm actors on claim and calculation approval (403).
+R21 **Passport disclosure classes (D-026):** the public payload carries `disclosure_classes` per field ∈ `verified | supplier-declared | estimated | unknown` and an "estimated (calculated)" disclosure; internal cost/sourcing never public.
 
 ## Acceptance tests → test mapping (brief §11; automated, synthetic fixtures unless noted)
 
@@ -80,6 +85,19 @@ R16 Minimal grounded-answer endpoint **`POST /api/ask`** (shape in `specs/api-sp
 | AT-015 | Public endpoints expose no internal docs/reports | `test_at015_public_isolation` (+ PII-marker scan) |
 | AT-016 | Agent cannot approve/publish | `test_at016_agent_privileges_absent` |
 | AT-017–019 | V1 (tenant isolation, S3, retry/idempotency) | `specs/v1/` documentation only — out of window |
+| AT-020 | Correction/superseding proposed, previous preserved | `test_at020_correction_superseding_proposes_new_value_keeps_previous` |
+| AT-021 | Contradiction flagged, no silent overwrite | `test_at021_contradiction_flagged_for_review_no_silent_overwrite` |
+| AT-022 | Typo detected on transposed digits | `test_at022_typo_detected_on_transposed_digits` |
+| AT-023 | Duplicate matches existing value | `test_at023_duplicate_matches_existing_value` |
+| AT-024 | Insufficient evidence classified | `test_at024_insufficient_evidence_classified` |
+| AT-025 | `carbon_footprint_per_part` deterministic | `test_at025_carbon_footprint_per_part_is_deterministic` |
+| AT-026 | `material_purchase_cost` + currency normalization | `test_at026_material_purchase_cost_normalizes_currency` |
+| AT-027 | `sourcing_by_country_pct` by value | `test_at027_sourcing_by_country_percentage_by_value` |
+| AT-028 | Recalc supersedes old; provisional until verified | `test_at028_recalc_supersedes_old_and_marks_provisional` |
+| AT-029 | Composition conflict flagged, not chosen | `test_at029_composition_conflict_flagged_not_chosen` |
+| AT-030 | All 5 actions write a full audit record | `test_at030_all_five_actions_write_full_audit_record` |
+| AT-031 | Agent/llm cannot approve calc or claim (403) | `test_at031_agent_cannot_approve_calculation_or_claim` |
+| AT-032 | Passport shows calculated carbon; internal cost hidden | `test_at032_passport_shows_calculated_carbon_and_hides_internal_cost` |
 
 Additional non-AT automated suites: parsers, versioning immutability, RRF fusion, Standard RAG reranker (`test_standard_reranker_deterministic`), fusion-vs-rerank separation (`test_fusion_vs_rerank_separation`), no-Jev-init-when-disabled (`test_no_jev_init_when_disabled`), token-budget context selection (`test_context_token_budget`), grounded-ask citations (`test_ask_grounded_citations`, `test_ask_provider_off`), RuleGrader semantics, completeness formula, lifecycle guards, publish-section isolation, degraded-mode end-to-end (R12, including a `JEV_*`-unset run), privacy allow-list assertion. Build timeline, per-phase checkpoint gates, and the concrete pass criteria (commands of record, determinism policy, rehearsal) are defined in `specs/testing-and-acceptance.md`.
 

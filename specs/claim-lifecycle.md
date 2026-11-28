@@ -47,6 +47,26 @@ Publish is offered when **every block (Identity, Materials, Origin, Sustainabili
 
 New confirmed version → agent investigates → impact report → deterministic service flips affected `verified→needs_review` (append-only history, change_event_id stamped) → affected fields leave the public projection **only at the next publish** (the published snapshot already excluded pending claims: a needs_review claim was never publishable). Operator re-approves (possibly with edited value/scope) → republish (new version, same public_id/QR).
 
+## 5-action human approval (D-026)
+
+Every flagged discrepancy offers five actions, each writing an append-only `approval_records` audit row (activity, actor, human_name, decision, previous/proposed/final value, reason, evidence_ids, calculation_ids, claim_id):
+
+- **accept** — approve the proposed claim (existing approve path) and accept a provisional calculation.
+- **override** — replace with a manually entered value and verify in one act (previous/proposed/final recorded).
+- **reject** — reject with a required reason; retained in history.
+- **request_evidence** — claim stays `needs_review` with a `needs_evidence` flag; never verified.
+- **defer** — claim stays `needs_review`; decision deferred with an audit row.
+
+`request_evidence` and `defer` never move a claim to `verified`. The actor guard rejects agent/llm/model/ai/bot actors (403) on both claim and calculation approval.
+
+## Disclosure classes (D-026, public projection)
+
+Each public field carries a `disclosure_classes` value ∈ `verified | supplier-declared | estimated | unknown`: `verified` = a product-level verified claim; `supplier-declared` = a verified `supplier_typical`/`supplier_lot` claim; `estimated` = a calculated value (e.g. `carbon_footprint_per_part`); `unknown` = not verified. Internal calculation results (`material_purchase_cost`, `sourcing_by_country_pct`) are never public.
+
+## Calculation approval (D-026)
+
+A calculation whose inputs are all verified and whose validation passes is auto-approved (`approved_by=system:deterministic`); otherwise it is `provisional`/`conflict` and needs a human `accept` via `POST /api/calculations/{id}/approve`. The passport reads only `approved` calculations, so the latest calculation is never confused with the latest approved one.
+
 ## Public projection (allow-list)
 
 `GET /api/passport/{public_id}` returns only fields with status `verified` at publish time, their source *summaries* (document names/types/page refs), block/overall completeness, publication timestamp, and explicit status disclosures. Never returned: full evidence passages, internal documents, agent reports, internal-note markers, PII (tested — AT-015).

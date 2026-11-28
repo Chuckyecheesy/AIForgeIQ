@@ -45,6 +45,22 @@ Publish action inserts a row; latest row for `public_id` is what the public endp
 ### agent_runs (investigation trace)
 `id` PK · `change_event_id` FK · `created_at` · `finished_at` · `iterations_used` · `trace` JSON (per-iteration tool name, input, output) · `llm_profile`, `jev_profile` in effect · `outcome` ∈ `report_ready|budget_exhausted` · `error` nullable.
 
+### calculations (D-026, insert-only)
+`id` PK · `product_id` FK · `formula_key` · `formula_version` · `input_claim_ids` JSON · `output_value` JSON · `output_unit` · `currency` · `conversion_rate` · `status` ∈ `provisional|approved|conflict|superseded` · `approved_by` · `approved_at` · `created_at` · `supersedes_id` FK nullable. A recompute inserts a new row and stamps the prior approved row `superseded`; the passport reads only `approved` rows.
+
+### calculation_inputs (D-026, insert-only)
+`id` PK · `calculation_id` FK · `claim_id` FK nullable · `input_value` JSON · `unit` · `currency` · `conversion_rate` · `created_at`. One row per input; makes every calculation reproducible from source claim ids.
+
+### reconciliation_assessments (D-026, insert-only)
+`id` PK · `product_id` FK · `field_key` · `new_claim_id` FK · `existing_claim_ids` JSON · `classification` ∈ `new|correction|typo|duplicate|superseding|contradiction|insufficient` · `ai_explanation` · `evidence_ids` JSON · `created_at` · `resolved_approval_id` FK nullable.
+
+### approval_records (D-026, append-only)
+`id` PK · `product_id` FK · `activity` · `actor` · `human_name` · `decision` ∈ `accept|override|reject|request_evidence|defer` (plus `edit` for the legacy edit path) · `previous_value` JSON · `proposed_value` JSON · `final_value` JSON · `reason` · `evidence_ids` JSON · `calculation_ids` JSON · `claim_id` FK nullable · `reconciliation_assessment_id` FK nullable · `at`.
+
+### Column additions (D-026)
+- `claims`: `currency`, `country`, `verification_status` (mirror of `status`).
+- `document_versions`: `original_filename`, `doc_creation_date`, `doc_received_date`.
+
 ## Invariants (test-enforced)
 
 1. `document_versions`, `evidence`, `passport_versions` are insert-only (no mutation/deletion paths exist anywhere).
@@ -52,3 +68,4 @@ Publish action inserts a row; latest row for `public_id` is what the public endp
 3. Change-event flips produce a `claim_status_history` entry (append-only table: `claim_id, from_status, to_status, reason: {code, change_event_id?, operator?}, at`) — history is never overwritten.
 4. Public passport payload is buildable purely from `passport_versions.payload`; the public API never queries claims/documents directly.
 5. `sha256(PDF/XLSX)` uniqueness: identical bytes never create a second `document_versions` row (asserted on upload).
+6. `calculations`, `calculation_inputs`, `reconciliation_assessments`, `approval_records` are insert-only (no UPDATE/DELETE path except the deterministic `superseded`/`approved` status stamp on `calculations`); a calculation is `approved` only from verified inputs + passing validation, or explicit human accept.

@@ -33,6 +33,8 @@ Three intelligences: **Document** (structure scattered information), **Evidence*
 
 **Degraded-mode fallback beat:** run the same flow with `LLM_PROFILE=off` — once with `JEV_PROFILE=rule` and once with the **entire `JEV_*` env family unset** — manual claim entry → approve → publish still works (rehearsed all ways). ATs use the synthetic 35%→20% fixture pair; this beat sheet uses the real corpus (see `docs/documentation-audit.md`).
 
+**Cost & calculation beat (D-026):** after the origin beats, the operator enters purchase line items (internal `material_*` claims) linked to the real cost documents (`Factura_VAL-A-2291.pdf`, `BAY-33019.pdf`, `JVT-CI-26014.pdf`, `QIS-INV-57731.pdf`, `AMB_Series_Costing_2026.xlsx`). The deterministic engine computes `material_purchase_cost` (Σ quantity × unit price, normalized to CAD) and `sourcing_by_country_pct` (share of purchase value by cast country) — internal-only, never public — and `carbon_footprint_per_part` (`carbon_footprint_per_kg` × `net_mass_kg`), which fills the `[TBD]` gap on the passport with an "estimated (calculated)" disclosure. Approving a changed source value (e.g. a corrected invoice price) automatically recalculates dependents: a new `calculations` row is inserted, the prior approved row is stamped `superseded`, and a composition that does not sum to 100 is flagged `conflict` for human review rather than silently chosen. Every approval (accept / override / reject / request evidence / defer) writes an append-only audit record.
+
 ## Storyline (visual)
 
 Same story as the beat sheet above, drawn as an arc: one product, one operator, one buyer holding an old print, and one revised supplier document that changes what may be said.

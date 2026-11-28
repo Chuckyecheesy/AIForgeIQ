@@ -102,6 +102,11 @@ class DocumentVersion(Base):
     ingest_status: Mapped[str | None] = mapped_column(String, nullable=True)
     ingest_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     process_run_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Provenance metadata for reconciliation (original upload name + the
+    # document's own creation/received dates when the source states them).
+    original_filename: Mapped[str | None] = mapped_column(String, nullable=True)
+    doc_creation_date: Mapped[str | None] = mapped_column(String, nullable=True)
+    doc_received_date: Mapped[str | None] = mapped_column(String, nullable=True)
 
     document: Mapped[Document] = relationship(back_populates="versions")
 
@@ -140,6 +145,10 @@ class Claim(Base):
     source_document_version_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("document_versions.id"), nullable=True
     )
+    # Extended evidence metadata (reconciliation + calculation inputs).
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    country: Mapped[str | None] = mapped_column(String, nullable=True)
+    verification_status: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
@@ -243,6 +252,114 @@ class ClaimStatusHistory(Base):
     from_status: Mapped[str | None] = mapped_column(String, nullable=True)
     to_status: Mapped[str | None] = mapped_column(String, nullable=True)
     reason: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class Calculation(Base):
+    """A deterministic, reproducible calculation result (insert-only).
+
+    A recompute inserts a new row and stamps the superseded row ``superseded``;
+    the passport reads only ``approved`` rows, so the latest calculation is never
+    confused with the latest approved one (``specs/database-schema.md``).
+    """
+
+    __tablename__ = "calculations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    formula_key: Mapped[str] = mapped_column(String, nullable=False)
+    formula_version: Mapped[str] = mapped_column(String, nullable=False)
+    input_claim_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    output_value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    output_unit: Mapped[str | None] = mapped_column(String, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    conversion_rate: Mapped[float | None] = mapped_column(nullable=True)
+    status: Mapped[str | None] = mapped_column(String, nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    supersedes_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("calculations.id"), nullable=True
+    )
+
+
+class CalculationInput(Base):
+    """One input to a calculation, snapshotted from its source claim (insert-only)."""
+
+    __tablename__ = "calculation_inputs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    calculation_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("calculations.id"), nullable=False
+    )
+    claim_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("claims.id"), nullable=True
+    )
+    input_value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    conversion_rate: Mapped[float | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class ReconciliationAssessment(Base):
+    """A new-claim-vs-existing comparison and its classification (insert-only)."""
+
+    __tablename__ = "reconciliation_assessments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    field_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    new_claim_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("claims.id"), nullable=True
+    )
+    existing_claim_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    classification: Mapped[str | None] = mapped_column(String, nullable=True)
+    ai_explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    resolved_approval_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("approval_records.id"), nullable=True
+    )
+
+
+class ApprovalRecord(Base):
+    """An append-only human decision over a claim / calculation / assessment."""
+
+    __tablename__ = "approval_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    activity: Mapped[str | None] = mapped_column(String, nullable=True)
+    actor: Mapped[str | None] = mapped_column(String, nullable=True)
+    human_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    decision: Mapped[str | None] = mapped_column(String, nullable=True)
+    previous_value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    proposed_value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    final_value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    calculation_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    claim_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("claims.id"), nullable=True
+    )
+    reconciliation_assessment_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("reconciliation_assessments.id"), nullable=True
+    )
     at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

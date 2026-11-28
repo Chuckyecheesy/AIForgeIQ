@@ -37,6 +37,7 @@ PUBLIC_KEYS = {
     "blocks",
     "completeness_pct",
     "status_disclosures",
+    "disclosure_classes",
     "gap_disclosures",
 }
 

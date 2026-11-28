@@ -16,6 +16,8 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - Claims table: field_key, value, scope tag (colored: product_level / supplier_lot / supplier_typical / unknown), status, source summary; filters by block/status/scope/origin.
 - Claim detail: verbatim evidence passages (French shown alongside English when `text_en` exists), locator chips (page/sheet/row/cell + unit_hash), support/contradict/insufficient badges with `assessed_by`.
 - Conflicts panel (competing claims for one `field_key`, e.g. mass 1.24 vs 1.42): approve-one/reject-others flow with required reason; both sides linked to history.
+- **Reconciliation panel (D-026):** new-claim-vs-existing classifications (`new | correction | typo | duplicate | superseding | contradiction | insufficient`) from `GET /api/reconciliation-assessments`, each with the AI explanation, previous vs proposed value, and links to the source documents; the reviewer acts via the 5-action approval (accept / override / reject / request evidence / defer), each producing an audit record.
+- **Calculation panel (D-026, operator-only):** deterministic results from `GET /api/calculations` — `carbon_footprint_per_part` (passport-visible), `material_purchase_cost` and `sourcing_by_country_pct` (internal-only, clearly marked "internal — never public"), each with formula/version, input claim references, output, currency and status (`approved | provisional | conflict | superseded`); a `Recalculate` action and a human `accept` for provisional/conflict rows. Internal cost/sourcing is never rendered on the public passport.
 - Gaps panel: `[TBD]` slots, missing lot evidence, weak-evidence tags (informal HS notes).
 - Completeness widget (dashboard + here): % verified of 25 fields + per-block bars + publish-gate readiness.
 - Manual-claim entry form (degraded-mode path; visible always): field picker, value, scope tag, optional evidence-unit link.
@@ -27,7 +29,7 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - Post-report state: claims flipped to `needs_review` (badge "auto-flagged by change agent") with re-approve path back into review.
 
 ### `/passport/{public_id}` — Buyer Passport (**public**; no auth; served for phones; media-print friendly)
-- Verified fields grouped by block with values + units + disclosure chips ("supplier-typical value", "ISO 9001 — in progress", "under review").
+- Verified fields grouped by block with values + units + disclosure chips ("supplier-typical value", "supplier-lot value", "estimated (calculated)", "ISO 9001 — in progress", "under review") and a per-field disclosure class (`verified | supplier-declared | estimated | unknown`).
 - Completeness % + block bars + "last published" timestamp + version number; "supply gap" callouts for fields known-but-unverified.
 - **Source & Gap X-Ray toggle:** reveals per-field source summaries (document name, type, page/sheet refs) only. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports.
 - QR visible in operator UI (downloadable PNG) — buyer page is the QR target.

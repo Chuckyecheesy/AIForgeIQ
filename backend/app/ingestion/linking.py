@@ -93,6 +93,7 @@ def create_claims(
     doc_type: str | None,
 ) -> list[Claim]:
     created: list[Claim] = []
+    graded: list[tuple[Claim, str]] = []
     for candidate in candidates:
         is_gap = bool(candidate.get("is_gap"))
         claim = Claim(
@@ -158,10 +159,18 @@ def create_claims(
             )
             claim.status = "needs_review"
 
+        graded.append((claim, assessment["assessment"]))
         created.append(claim)
 
     session.flush()
     detect_conflicts(session, product_id=product.id)
+    session.flush()
+
+    # Evidence reconciliation: classify each new claim against existing claims.
+    from backend.app.reconciliation import assess_new_claim
+
+    for claim, assessment in graded:
+        assess_new_claim(session, claim, assessment=assessment)
     session.flush()
     return created
 

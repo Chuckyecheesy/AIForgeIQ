@@ -96,6 +96,7 @@ def _store_version(
         storage_key="",
         mime_type=mime_type,
         ingest_status="queued",
+        original_filename=filename,
     )
     db.add(version)
     db.flush()
