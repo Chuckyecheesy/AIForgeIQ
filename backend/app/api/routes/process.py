@@ -1,8 +1,9 @@
 """POST /api/products/{id}/process — in-process background ingestion worker.
 
-Parses queued document versions into immutable evidence units, indexes them
-(BM25 + Chroma), and only then flips the version to ``complete`` so pollers
-never observe an evidence-complete version that is not yet searchable.
+Runs the P3 ingestion graph (privacy gate → parse → classify → extract → link →
+validate) for every queued version of a product, indexes the persisted evidence
+units (BM25 + Chroma), and only then flips the version to ``complete`` so
+pollers never observe an evidence-complete version that is not yet searchable.
 
 Status machine: queued → parsing → extracting → linking → complete
 (terminal alternatives: failed, unparseable, parked).
@@ -11,7 +12,6 @@ Status machine: queued → parsing → extracting → linking → complete
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi import Path as PathParam
@@ -19,81 +19,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import Document, DocumentVersion, Evidence
-from backend.app.parsing import parse_document
+from backend.app.ingestion.pipeline import TERMINAL_STATUSES, ingest_version
+from backend.app.models import Document, DocumentVersion, Evidence, Product
 
 router = APIRouter()
-
-TERMINAL_STATUSES = {"complete", "failed", "unparseable", "parked"}
-
-
-def _filename_for_version(storage_key: str, version_id: int) -> str:
-    prefix = f"{version_id}_"
-    if storage_key.startswith(prefix):
-        return storage_key[len(prefix):]
-    return storage_key
-
-
-def _process_version(
-    session: Session, version: DocumentVersion, upload_dir: str
-) -> tuple[int, str]:
-    """Parse one document version and persist its evidence units.
-
-    Returns ``(units_inserted, status)``. A ``linking`` status means the
-    evidence is persisted but not yet indexed; the caller flips it to
-    ``complete`` after indexing succeeds.
-    """
-    storage_path = Path(upload_dir) / version.storage_key
-    try:
-        content = storage_path.read_bytes()
-    except OSError as exc:
-        version.ingest_status = "failed"
-        version.ingest_error = f"storage read error: {exc}"
-        session.commit()
-        return 0, "failed"
-
-    filename = _filename_for_version(version.storage_key or "", version.id)
-
-    version.ingest_status = "parsing"
-    session.commit()
-
-    try:
-        result = parse_document(filename, content, mime_type=version.mime_type)
-    except Exception as exc:  # noqa: BLE001 - defensive: never leave a version stuck in parsing
-        version.ingest_status = "failed"
-        version.ingest_error = f"parse error: {exc}"
-        session.commit()
-        return 0, "failed"
-
-    units = result.get("units") or []
-    page_count = result.get("page_count")
-    if page_count is not None:
-        version.page_count = page_count
-
-    if not units:
-        version.ingest_status = "unparseable"
-        session.commit()
-        return 0, "unparseable"
-
-    version.ingest_status = "extracting"
-    session.commit()
-
-    for unit in units:
-        session.add(
-            Evidence(
-                document_version_id=version.id,
-                locator_type=unit["locator_type"],
-                locator=unit["locator"],
-                char_start=unit["char_start"],
-                char_end=unit["char_end"],
-                text=unit["text"],
-                text_en=unit.get("text_en"),
-                unit_hash=unit["unit_hash"],
-            )
-        )
-    version.ingest_status = "linking"
-    session.commit()
-    return len(units), "linking"
 
 
 def _load_units_for_indexing(engine, version_id: int) -> list[dict]:
@@ -132,29 +61,43 @@ def _load_units_for_indexing(engine, version_id: int) -> list[dict]:
 
 
 def _ingest_product(app, version_ids: list[int]) -> None:
-    """Background worker: parse and index all queued versions of a product."""
+    """Background worker: ingest and index all queued versions of a product."""
     engine = app.state.engine
     upload_dir = app.state.upload_dir
     lock = app.state.retrieval_lock
     bm25_index = app.state.bm25_index
     vector_index = app.state.vector_index
-
-    with Session(engine) as session:
-        versions = session.scalars(
-            select(DocumentVersion).where(DocumentVersion.id.in_(version_ids))
-        ).all()
-        by_id = {version.id: version for version in versions}
+    llm = app.state.llm_provider
+    judge = app.state.judge
 
     for version_id in version_ids:
-        version = by_id.get(version_id)
-        if version is None or version.ingest_status in TERMINAL_STATUSES:
-            continue
-
         with Session(engine) as session:
             current = session.get(DocumentVersion, version_id)
-            if current is None:
+            if current is None or current.ingest_status in TERMINAL_STATUSES:
                 continue
-            inserted, status = _process_version(session, current, upload_dir)
+            document = session.get(Document, current.document_id)
+            if document is None:
+                current.ingest_status = "failed"
+                current.ingest_error = "document missing"
+                session.commit()
+                continue
+            product = (
+                session.get(Product, document.product_id)
+                if document.product_id is not None
+                else None
+            )
+            try:
+                inserted, status = ingest_version(
+                    session, current, document, product, upload_dir, llm, judge
+                )
+            except Exception as exc:  # noqa: BLE001 - never leave a version stuck
+                session.rollback()
+                current = session.get(DocumentVersion, version_id)
+                if current is not None:
+                    current.ingest_status = "failed"
+                    current.ingest_error = f"ingestion error: {exc}"
+                    session.commit()
+                continue
 
         if status != "linking" or inserted <= 0:
             continue
@@ -192,7 +135,8 @@ def process_product(request: Request, product_id: int = PathParam(...)):
         ).all()
         # Newest uploads first: the operator's just-uploaded document leads.
         queued = sorted(
-            (v.id for v in versions if v.ingest_status == "queued"), reverse=True
+            (version.id for version in versions if version.ingest_status == "queued"),
+            reverse=True,
         )
     finally:
         session.close()

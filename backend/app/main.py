@@ -9,12 +9,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.api.routes.claims import router as claims_router
 from backend.app.api.routes.documents import router as documents_router
 from backend.app.api.routes.process import router as process_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
 from backend.app.models import Base, Evidence
+from backend.app.providers import get_judge, get_llm_provider
 from backend.app.retrieval.indexing import BM25Index, VectorIndex
 
 
@@ -65,6 +67,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.upload_dir = settings.upload_dir
+    app.state.llm_provider = get_llm_provider(settings)
+    app.state.judge = get_judge(settings)
 
     app.add_middleware(
         CORSMiddleware,
@@ -76,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents_router)
     app.include_router(process_router)
     app.include_router(search_router)
+    app.include_router(claims_router)
 
     @app.get("/api/health")
     def health():

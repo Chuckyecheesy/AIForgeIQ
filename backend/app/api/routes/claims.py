@@ -1,0 +1,111 @@
+"""Claims & evidence API (internal operator surface).
+
+``GET /api/products/{id}/claims`` lists candidate claims with their evidence
+ids, and ``GET /api/claims/{id}/evidence`` returns the linked immutable
+evidence units with provenance and the deterministic support assessment
+(``specs/api-specification.md``).
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.models import Claim, ClaimEvidence, Evidence
+
+router = APIRouter()
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _claim_payload(claim: Claim, evidence_ids: list[int]) -> dict:
+    return {
+        "id": claim.id,
+        "product_id": claim.product_id,
+        "field_key": claim.field_key,
+        "value": claim.value,
+        "unit": claim.unit,
+        "evidence_scope": claim.evidence_scope,
+        "status": claim.status,
+        "origin": claim.origin,
+        "edited_by_operator": bool(claim.edited_by_operator),
+        "extraction_meta": claim.extraction_meta or {},
+        "source_document_version_id": claim.source_document_version_id,
+        "evidence_ids": evidence_ids,
+        "created_at": _iso(claim.created_at),
+        "updated_at": _iso(claim.updated_at),
+    }
+
+
+@router.get("/api/products/{product_id}/claims")
+def list_claims(
+    request: Request,
+    product_id: int,
+    field_key: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+):
+    session: Session = request.app.state.session_factory()
+    try:
+        statement = select(Claim).where(Claim.product_id == product_id)
+        if field_key:
+            statement = statement.where(Claim.field_key == field_key)
+        if status:
+            statement = statement.where(Claim.status.in_([status]))
+        claims = session.scalars(statement.order_by(Claim.id)).all()
+
+        links = session.execute(
+            select(ClaimEvidence.claim_id, ClaimEvidence.evidence_id).order_by(
+                ClaimEvidence.id
+            )
+        ).all()
+        evidence_ids: dict[int, list[int]] = {}
+        for claim_id, evidence_id in links:
+            evidence_ids.setdefault(int(claim_id), []).append(int(evidence_id))
+
+        return {
+            "claims": [
+                _claim_payload(claim, evidence_ids.get(int(claim.id), []))
+                for claim in claims
+            ]
+        }
+    finally:
+        session.close()
+
+
+@router.get("/api/claims/{claim_id}/evidence")
+def claim_evidence(request: Request, claim_id: int):
+    session: Session = request.app.state.session_factory()
+    try:
+        claim = session.get(Claim, claim_id)
+        if claim is None:
+            return JSONResponse({"detail": "claim not found"}, status_code=404)
+
+        rows = session.execute(
+            select(ClaimEvidence, Evidence)
+            .join(Evidence, ClaimEvidence.evidence_id == Evidence.id)
+            .where(ClaimEvidence.claim_id == claim_id)
+            .order_by(ClaimEvidence.id)
+        ).all()
+
+        return {
+            "evidence": [
+                {
+                    "evidence_id": evidence.id,
+                    "locator_type": evidence.locator_type,
+                    "locator": evidence.locator or {},
+                    "verbatim_text": evidence.text or "",
+                    "text_en": evidence.text_en,
+                    "unit_hash": evidence.unit_hash,
+                    "assessment": link.assessment,
+                    "assessed_by": link.assessed_by,
+                    "assessment_meta": link.assessment_meta or {},
+                }
+                for link, evidence in rows
+            ]
+        }
+    finally:
+        session.close()

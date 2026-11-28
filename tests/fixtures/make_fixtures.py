@@ -131,6 +131,85 @@ def make_plaintext_notes_txt(target_dir: Path) -> Path:
     return path
 
 
+def make_draft_dpp_xlsx(target_dir: Path) -> Path:
+    """Operator's draft DPP data: conflicting net mass plus [TBD] gap rows.
+
+    Mirrors the real corpus shape (label in column A, value in column B on the
+    same row) so extraction must pair cells within a row: 1.24 kg here against
+    1.42 kg on the product spec sheet, and three [TBD] placeholders that must
+    surface as gap signals rather than claim values.
+    """
+    from datetime import datetime
+
+    from openpyxl import Workbook
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "AMB-230"
+    rows = [
+        ("Field", "Value"),
+        ("Product name", "TIG-welded aluminium sensor bracket"),
+        ("Net mass (kg)", "1.24"),
+        ("Carbon footprint per part", "[TBD]"),
+        ("Substances of concern", "[TBD]"),
+    ]
+    for index, (label, value) in enumerate(rows, start=1):
+        ws.cell(row=index, column=1, value=label)
+        ws.cell(row=index, column=2, value=value)
+    wb.properties.creator = "AIForgeIQ synthetic test fixtures"
+    wb.properties.created = datetime(2026, 1, 1)
+    path = target_dir / "draft_dpp_data.xlsx"
+    wb.save(path)
+    return path
+
+
+def make_noise_document_txt(target_dir: Path) -> Path:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    content = (
+        "AIForgeIQ synthetic noise fixture\n"
+        "Friday team lunch order: 12 pizzas, garlic bread, no product data here\n"
+    )
+    path = target_dir / "noise_document.txt"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def make_privacy_trap_xlsx(target_dir: Path) -> Path:
+    """Privacy trap from the corpus manifest: must never be ingested or exposed."""
+    from datetime import datetime
+
+    from openpyxl import Workbook
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Contacts"
+    ws["A1"] = "Name"
+    ws["B1"] = "Email"
+    ws["A2"] = "Jo Example"
+    ws["B2"] = "jo.example@example.invalid"
+    ws["A3"] = "Payroll contact list - DO NOT SHARE"
+    wb.properties.creator = "AIForgeIQ synthetic test fixtures"
+    wb.properties.created = datetime(2026, 1, 1)
+    path = target_dir / "HR_export_contacts_DO_NOT_SHARE.xlsx"
+    wb.save(path)
+    return path
+
+
+def make_privacy_trap_docx(target_dir: Path) -> Path:
+    """Privacy trap from the corpus manifest: must never be ingested or exposed."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    content = (
+        "INTERNAL DRAFT - DO NOT DISTRIBUTE\n"
+        "Capability statement 2026 (draft) - internal payroll contact list attached\n"
+        "AIForgeIQ synthetic privacy-trap fixture - never ingested, never public\n"
+    )
+    path = target_dir / "capability-statement-2026-DRAFT.docx"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
 def make_all(target_dir: Path) -> Path:
     target_dir.mkdir(parents=True, exist_ok=True)
     make_product_spec_sheet_pdf(target_dir)

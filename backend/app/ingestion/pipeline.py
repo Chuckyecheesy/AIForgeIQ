@@ -1,0 +1,168 @@
+"""P3 ingestion graph: privacy gate → parse → classify → extract → link → validate.
+
+Runs inside the background worker for one document version. Returns
+``(units_written, status)``; ``linking`` means evidence is persisted but not
+yet indexed — the caller flips the version to ``complete`` after indexing so
+pollers never observe an evidence-complete version that is not searchable.
+Terminal alternatives: ``parked`` (noise / privacy deny-list), ``unparseable``,
+``failed``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from backend.app.ingestion.classification import (
+    classify_document,
+    contains_internal_markers,
+    is_privacy_blocked,
+)
+from backend.app.ingestion.linking import create_claims
+from backend.app.models import Document, DocumentVersion, Evidence
+from backend.app.parsing import parse_document
+
+TERMINAL_STATUSES = {"complete", "failed", "unparseable", "parked"}
+
+
+def _filename_for_version(storage_key: str, version_id: int) -> str:
+    prefix = f"{version_id}_"
+    if storage_key.startswith(prefix):
+        return storage_key[len(prefix):]
+    return storage_key
+
+
+def _discard_stored_bytes(upload_dir: str, storage_key: str) -> None:
+    if not storage_key:
+        return
+    try:
+        (Path(upload_dir) / storage_key).unlink()
+    except FileNotFoundError:
+        return
+
+
+def _park(session: Session, version, document, relevance: str, reason: str) -> None:
+    document.relevance = relevance
+    document.parked_reason = reason
+    version.ingest_status = "parked"
+    session.commit()
+
+
+def ingest_version(
+    session: Session,
+    version: DocumentVersion,
+    document: Document,
+    product,
+    upload_dir: str,
+    llm,
+    judge,
+) -> tuple[int, str]:
+    filename = _filename_for_version(version.storage_key or "", version.id)
+
+    # Privacy deny-list runs before anything is parsed or indexed.
+    if is_privacy_blocked(document.title, filename):
+        _discard_stored_bytes(upload_dir, version.storage_key or "")
+        _park(session, version, document, "privacy_blocked", "corpus privacy deny-list")
+        return 0, "parked"
+
+    storage_path = Path(upload_dir) / (version.storage_key or "")
+    try:
+        content = storage_path.read_bytes()
+    except OSError as exc:
+        version.ingest_status = "failed"
+        version.ingest_error = f"storage read error: {exc}"
+        session.commit()
+        return 0, "failed"
+
+    version.ingest_status = "parsing"
+    session.commit()
+
+    try:
+        parsed = parse_document(filename, content, mime_type=version.mime_type)
+    except Exception as exc:  # noqa: BLE001 - never leave a version stuck in parsing
+        version.ingest_status = "failed"
+        version.ingest_error = f"parse error: {exc}"
+        session.commit()
+        return 0, "failed"
+
+    units = parsed.get("units") or []
+    page_count = parsed.get("page_count")
+    if page_count is not None:
+        version.page_count = page_count
+    if not units:
+        version.ingest_status = "unparseable"
+        session.commit()
+        return 0, "unparseable"
+
+    combined_text = "\n".join(str(unit.get("text") or "") for unit in units)
+    if contains_internal_markers(combined_text):
+        _discard_stored_bytes(upload_dir, version.storage_key or "")
+        _park(
+            session,
+            version,
+            document,
+            "privacy_blocked",
+            "internal-only markers in extracted text",
+        )
+        return 0, "parked"
+
+    classification = classify_document(document.title, units)
+    document.doc_type = classification["doc_type"]
+    document.language = classification["language"]
+    document.relevance = classification["relevance"]
+    document.parked_reason = classification["parked_reason"]
+    if classification["relevance"] != "relevant":
+        version.ingest_status = "parked"
+        session.commit()
+        return 0, "parked"
+
+    version.ingest_status = "extracting"
+    session.commit()
+
+    rows: list[Evidence] = []
+    for unit in units:
+        row = Evidence(
+            document_version_id=version.id,
+            locator_type=unit["locator_type"],
+            locator=unit["locator"],
+            char_start=unit["char_start"],
+            char_end=unit["char_end"],
+            text=unit["text"],
+            text_en=unit.get("text_en"),
+            unit_hash=unit["unit_hash"],
+        )
+        session.add(row)
+        rows.append(row)
+    session.flush()
+
+    version.ingest_status = "linking"
+    session.commit()
+
+    if product is not None and llm is not None:
+        evidence_units = [
+            {
+                "id": row.id,
+                "text": row.text or "",
+                "locator_type": row.locator_type,
+                "locator": row.locator,
+            }
+            for row in rows
+        ]
+        candidates = llm.extract_claims(
+            evidence_units,
+            part_number=product.part_number,
+            doc_type=document.doc_type,
+        )
+        if candidates:
+            create_claims(
+                session,
+                product=product,
+                version=version,
+                candidates=candidates,
+                judge=judge,
+                doc_type=document.doc_type,
+            )
+            session.commit()
+
+    return len(rows), "linking"
