@@ -18,6 +18,26 @@ function formatTime(value: string | null): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(formatValue).join(", ");
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    // Report diffs carry {value, scope, …}: show the value first, then the rest.
+    if ("value" in record) {
+      const rest = Object.entries(record)
+        .filter(([key]) => key !== "value")
+        .map(([key, entry]) => `${key}: ${formatValue(entry)}`);
+      return [formatValue(record.value), ...rest].join(" · ");
+    }
+    return Object.entries(record)
+      .map(([key, entry]) => `${key}: ${formatValue(entry)}`)
+      .join(" · ");
+  }
+  return String(value);
+}
+
 function summarize(output: unknown): string {
   if (output === null || output === undefined) return "—";
   const text = typeof output === "string" ? output : JSON.stringify(output);
@@ -112,8 +132,8 @@ function ReportCard({ report }: { report: ImpactReport }) {
               {report.changed_values.map((change) => (
                 <tr key={change.field_key} className="align-top">
                   <td className="border-b border-slate-900 py-1 pr-2 font-mono">{change.field_key}</td>
-                  <td className="border-b border-slate-900 py-1 pr-2">{String(change.old ?? "—")}</td>
-                  <td className="border-b border-slate-900 py-1 pr-2">{String(change.new ?? "—")}</td>
+                  <td className="border-b border-slate-900 py-1 pr-2">{formatValue(change.old)}</td>
+                  <td className="border-b border-slate-900 py-1 pr-2">{formatValue(change.new)}</td>
                   <td className="border-b border-slate-900 py-1">
                     <EvidenceLinks ids={change.evidence_ids} />
                   </td>
@@ -155,11 +175,9 @@ function ReportCard({ report }: { report: ImpactReport }) {
               <li key={finding.question}>
                 <span className="mr-2 rounded border border-slate-700 px-1.5 py-0.5 text-slate-300">
                   {finding.status}
-                </span>
-                {finding.question}
-                <span className="ml-2">
-                  <EvidenceLinks ids={finding.evidence_ids} />
-                </span>
+                </span>{" "}
+                <span className="text-slate-300">{finding.question}</span>{" "}
+                <EvidenceLinks ids={finding.evidence_ids} />
               </li>
             ))}
           </ul>

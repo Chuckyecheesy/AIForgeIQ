@@ -29,7 +29,14 @@ CITATION_RE = re.compile(r"\[evidence:(\d+)\]")
 
 MAX_QUESTION_CHARS = 1000
 MAX_TOP_K = 50
-EXCERPT_CHARS = 300
+#: Quote length. Short enough to read as an answer, long enough to keep the
+#: value and its qualifier ("20 % (supplier typical value)") in one piece.
+EXCERPT_CHARS = 200
+
+#: Segment boundaries: lines, sentence/colon ends, and the dash separators long
+#: extracted lines use ("HEADER - value"). A quote is one whole segment.
+#: A colon is *not* a boundary: "Recycled content: 20 %" must stay one piece.
+SEGMENT_SPLIT_RE = re.compile(r"\n+|\s+[–—-]\s+|(?<=[.;])\s+(?=[A-Z])")
 
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does",
@@ -56,8 +63,33 @@ def _tokens(text: str) -> set[str]:
     }
 
 
-def _excerpt(text: str, limit: int = EXCERPT_CHARS) -> str:
-    normalised = " ".join((text or "").split())
+def best_segment(text: str, query_tokens: set[str] | None = None) -> str:
+    """The passage segment that shares the most terms with the question.
+
+    A passage quoted from character 0 answers with the document header instead
+    of the value. Splitting on lines, sentence ends and dash separators and
+    keeping the best-matching segment quotes what was asked for — verbatim, one
+    whole segment, never a paraphrase and never a re-assembled sentence.
+    """
+    segments = [
+        segment.strip()
+        for segment in SEGMENT_SPLIT_RE.split(text or "")
+        if segment and segment.strip()
+    ]
+    if not segments:
+        return ""
+    tokens = query_tokens or set()
+    best, best_score = segments[0], -1
+    for segment in segments:
+        score = len(tokens & _tokens(segment))
+        if score > best_score:
+            best, best_score = segment, score
+    return best
+
+
+def _excerpt(text: str, query_tokens: set[str] | None = None, limit: int = EXCERPT_CHARS) -> str:
+    """The best-matching segment, whitespace-normalised and length-capped."""
+    normalised = " ".join(best_segment(text, query_tokens).split())
     if len(normalised) <= limit:
         return normalised
     clipped = normalised[:limit]
@@ -83,7 +115,7 @@ def deterministic_answer(question: str, units: list[dict]) -> dict:
     unit = best_supported_unit(question, units)
     if unit is None or unit.get("id") is None:
         return {"answer": None, "cited_evidence_ids": []}
-    excerpt = _excerpt(str(unit.get("text") or ""))
+    excerpt = _excerpt(str(unit.get("text") or ""), _tokens(question))
     if not excerpt:
         return {"answer": None, "cited_evidence_ids": []}
     evidence_id = int(unit["id"])

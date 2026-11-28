@@ -60,7 +60,22 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "status_disclosures":["supplier-typical value","estimated (calculated)","ISO 9001 in progress"],
   "disclosure_classes":{ "net_mass_kg":"verified", "recycled_content":"supplier-declared",
                           "carbon_footprint_per_part":"estimated" },
-  "gap_disclosures":["country_of_metal_cast: under review"] }
+  "gap_disclosures":["country_of_metal_cast: under review"],
+  // Source & Gap X-Ray: document name / type / locator refs per published field.
+  // Titles of internal, noise or privacy-blocked documents are never included.
+  "sources":{ "net_mass_kg":[{ "title":"AMB-230_Product_Spec_Sheet", "doc_type":"spec_sheet",
+                              "refs":["p.1"] }] } }
+// publish gate failure
+{ "detail":"publish gate: block Origin has no verified claim" }
+// GET /api/dashboard (operator landing summary; provider_status = what is active)
+{ "products":[{ "id":…, "part_number":"AMB-230", … , "completeness_pct":…, "publish_gate":{…} }],
+  "processing":{ "documents":7, "versions":8, "pending_versions":0,
+                 "by_status":{ "complete":6, "parked":1 },
+                 "failed":[{ "version_id":…, "document_id":…, "error":… }],
+                 "parked":[{ "document_id":…, "title":…, "reason":… }] },
+  "open_conflicts":1, "unpublishable_blocks":["origin"],
+  "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule",
+                       "warnings":["JEV_PROFILE=jev requested, but the Jev contract is unverified: …"] } }
 // publish gate failure
 { "detail":"publish gate: block Origin has no verified claim" }
 // POST /api/ask — request (internal operator endpoint, R16)
@@ -68,6 +83,8 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
 // POST /api/ask — response (LLM active; MockLLM keeps CI offline/deterministic)
 { "answer":"…", "result":"ok",
   "evidence":[{ "evidence_id":…, "locator":{…}, "preview":"…", "document_id":…, "version_no":… }],
+  "citations":[42],            // ids inside the selected context, and only those
+  "stripped_citations":[],     // ids the provider named outside it (removed from the answer)
   "provider":"mock|openrouter|off",
   "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule|jev" } }
 // POST /api/ask — response (LLM_PROFILE=off → search parity; evidence = retrieval results)

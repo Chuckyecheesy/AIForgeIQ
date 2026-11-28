@@ -290,6 +290,38 @@ export type ChangeEvent = {
   } | null;
 };
 
+/** The provider profiles that are actually answering (not merely requested). */
+export type ProviderStatus = {
+  llm: string;
+  jev: string;
+  warnings?: string[];
+};
+
+export type ProcessingActivity = {
+  documents: number;
+  versions: number;
+  pending_versions: number;
+  by_status: Record<string, number>;
+  failed: { version_id: number; document_id: number; error: string | null }[];
+  parked: { document_id: number; title: string; reason: string | null }[];
+};
+
+export type DashboardSummary = {
+  products: ProductSummary[];
+  processing: ProcessingActivity;
+  open_conflicts: number;
+  unpublishable_blocks: string[];
+  provider_status: ProviderStatus;
+};
+
+/** One public source summary: document name, type and locator refs — no text. */
+export type PassportSource = {
+  title: string;
+  doc_type: string | null;
+  refs: string[];
+  host?: string;
+};
+
 /** One published field in the allow-listed public projection. */
 export type PassportField = {
   value: unknown;
@@ -317,6 +349,8 @@ export type PublicPassport = {
   status_disclosures: string[];
   disclosure_classes: Record<string, string>;
   gap_disclosures: string[];
+  /** Source & Gap X-Ray: per-field document names/types/refs (never passages). */
+  sources?: Record<string, PassportSource[]>;
 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -360,6 +394,7 @@ export const api = {
       `/api/products/${PRODUCT_ID}/recalculate`,
     ),
   product: () => call<ProductSummary>(`/api/products/${PRODUCT_ID}`),
+  dashboard: () => call<DashboardSummary>("/api/dashboard"),
   documents: () => call<{ documents: DocumentRow[] }>("/api/documents"),
   ask: (question: string, docType?: string | null) =>
     post<AskResponse>("/api/ask", {

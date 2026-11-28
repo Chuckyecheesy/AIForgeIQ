@@ -784,6 +784,78 @@ def _disclosure_class(claim: Claim) -> str:
     return "verified"
 
 
+#: Document relevance values whose titles must never reach the public payload.
+_UNPUBLISHABLE_RELEVANCE = {"internal", "noise", "privacy_blocked", "irrelevant"}
+_INTERNAL_MARKERS = ("DO NOT SHARE", "INTERNAL", "DO NOT DISTRIBUTE")
+
+
+def _locator_refs(locator: dict) -> tuple[list[str], str | None]:
+    """Human-readable locator refs (``p.1``, ``sheet AMB-230``, ``row 2``) + host."""
+    refs: list[str] = []
+    host: str | None = None
+    if not isinstance(locator, dict):
+        return refs, host
+    if locator.get("page") is not None:
+        refs.append(f"p.{locator['page']}")
+    if locator.get("sheet"):
+        refs.append(f"sheet {locator['sheet']}")
+    if locator.get("row") is not None:
+        refs.append(f"row {locator['row']}")
+    if locator.get("cell"):
+        refs.append(f"cell {locator['cell']}")
+    if locator.get("chunk") is not None and not refs:
+        refs.append(f"chunk {locator['chunk']}")
+    if locator.get("url") or locator.get("host"):
+        host = locator.get("host") or None
+        if host:
+            refs.append(f"host {host}")
+    return refs, host
+
+
+def _source_summaries(session: Session, claims: list[Claim]) -> dict[int, list[dict]]:
+    """Per-claim source summaries: document name, type and locator refs **only**.
+
+    This is the public Source & Gap X-Ray. It names *where* a published value came
+    from, never what the passage said: no evidence text, and no internal, noise
+    or privacy-blocked document title can enter the payload (AT-015).
+    """
+    claim_ids = [int(claim.id) for claim in claims if claim.id is not None]
+    if not claim_ids:
+        return {}
+    rows = session.execute(
+        select(
+            ClaimEvidence.claim_id,
+            Evidence.locator,
+            Document.title,
+            Document.doc_type,
+            Document.relevance,
+            Document.parked_reason,
+        )
+        .join(Evidence, ClaimEvidence.evidence_id == Evidence.id)
+        .join(DocumentVersion, DocumentVersion.id == Evidence.document_version_id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(ClaimEvidence.claim_id.in_(claim_ids))
+        .order_by(ClaimEvidence.id)
+    ).all()
+
+    summaries: dict[int, list[dict]] = {}
+    for claim_id, locator, title, doc_type, relevance, parked_reason in rows:
+        if parked_reason or (relevance or "").lower() in _UNPUBLISHABLE_RELEVANCE:
+            continue
+        name = (title or "").strip()
+        if not name or any(marker in name.upper() for marker in _INTERNAL_MARKERS):
+            continue
+        refs, host = _locator_refs(locator if isinstance(locator, dict) else {})
+        entry: dict = {"title": name, "doc_type": doc_type, "refs": refs}
+        if host:
+            entry["host"] = host
+        bucket = summaries.setdefault(int(claim_id), [])
+        key = (entry["title"], entry["doc_type"], tuple(refs))
+        if all((item["title"], item["doc_type"], tuple(item["refs"])) != key for item in bucket):
+            bucket.append(entry)
+    return summaries
+
+
 def build_projection(session: Session, product: Product) -> dict:
     """Allow-listed projection: verified values only, no evidence text."""
     latest = _verified_by_field(session, product.id)
@@ -802,6 +874,8 @@ def build_projection(session: Session, product: Product) -> dict:
 
     blocks: dict[str, dict] = {}
     disclosure_classes: dict[str, str] = {}
+    sources_by_claim = _source_summaries(session, list(latest.values()))
+    sources: dict[str, list[dict]] = {}
     for block, fields in BLOCKS.items():
         field_payload = {}
         for field in fields:
@@ -813,6 +887,9 @@ def build_projection(session: Session, product: Product) -> dict:
                     "evidence_scope": claim.evidence_scope,
                 }
                 disclosure_classes[field] = _disclosure_class(claim)
+                field_sources = sources_by_claim.get(int(claim.id))
+                if field_sources:
+                    sources[field] = field_sources
             elif field == "carbon_footprint_per_part" and calculated is not None:
                 field_payload[field] = {
                     "value": calculated,
@@ -867,6 +944,8 @@ def build_projection(session: Session, product: Product) -> dict:
         "status_disclosures": disclosures,
         "disclosure_classes": disclosure_classes,
         "gap_disclosures": gap_disclosures,
+        # Source & Gap X-Ray: document name / type / refs per published field.
+        "sources": sources,
     }
 
 

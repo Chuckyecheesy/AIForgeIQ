@@ -39,6 +39,8 @@ PUBLIC_KEYS = {
     "status_disclosures",
     "disclosure_classes",
     "gap_disclosures",
+    # Source & Gap X-Ray: document names/types/refs per field, never passages.
+    "sources",
 }
 
 

@@ -7,6 +7,7 @@ import {
   api,
   PRODUCT_ID,
   type AskResponse,
+  type DashboardSummary,
   type DocumentRow,
   type ProductSummary,
 } from "@/lib/api";
@@ -118,6 +119,28 @@ function ProductCard({ product }: { product: ProductSummary | null }) {
         <p className="mt-2 text-xs text-slate-500">Gaps (never a value): {product.gaps.join(", ")}</p>
       ) : null}
     </section>
+  );
+}
+
+function ProviderLine({ dashboard }: { dashboard: DashboardSummary | null }) {
+  if (!dashboard) return null;
+  const { provider_status: status } = dashboard;
+  return (
+    <div className="mt-3 space-y-1 text-xs">
+      <p className="text-slate-500">
+        Active providers · llm: <span className="text-slate-300">{status.llm}</span> · judge:{" "}
+        <span className="text-slate-300">{status.jev}</span> · {dashboard.processing.pending_versions}{" "}
+        version(s) in flight
+      </p>
+      {(status.warnings ?? []).map((warning) => (
+        <p
+          key={warning}
+          className="rounded border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-amber-200"
+        >
+          {warning}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -285,9 +308,14 @@ function AskBox() {
 }
 
 export default function Home() {
-  const [product, setProduct] = useState<ProductSummary | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  const product: ProductSummary | null =
+    dashboard?.products.find((entry) => entry.id === PRODUCT_ID) ??
+    dashboard?.products[0] ??
+    null;
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -299,10 +327,10 @@ export default function Home() {
 
   useEffect(() => {
     api
-      .product()
-      .then(setProduct)
+      .dashboard()
+      .then(setDashboard)
       .catch((exc) =>
-        setError(exc instanceof Error ? exc.message : "product could not be loaded"),
+        setError(exc instanceof Error ? exc.message : "the dashboard could not be loaded"),
       );
     void refreshDocuments();
   }, [refreshDocuments]);
@@ -354,6 +382,7 @@ export default function Home() {
             queued → parsing → extracting → linking → complete | failed | unparseable | parked. A
             parked document stays visible with its reason; nothing disappears silently.
           </p>
+          <ProviderLine dashboard={dashboard} />
           <div className="mt-4 overflow-x-auto">
             <ProcessingStrip documents={documents} />
           </div>

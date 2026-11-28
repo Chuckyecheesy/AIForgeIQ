@@ -70,3 +70,5 @@ A calculation whose inputs are all verified and whose validation passes is auto-
 ## Public projection (allow-list)
 
 `GET /api/passport/{public_id}` returns only fields with status `verified` at publish time, their source *summaries* (document names/types/page refs), block/overall completeness, publication timestamp, and explicit status disclosures. Never returned: full evidence passages, internal documents, agent reports, internal-note markers, PII (tested — AT-015).
+
+Source summaries are shape `sources[field_key] = [{title, doc_type, refs: ["p.1" | "sheet <name>" | "row <n>" | "chunk <n>"], host?}]`, deduplicated per claim link. They are built at publish time from the claim's evidence links and skip any document that is parked, judged `internal`/`noise`/`privacy_blocked`, or whose title carries an internal-note marker — the X-Ray names *where* a value came from, it never quotes what the passage said.

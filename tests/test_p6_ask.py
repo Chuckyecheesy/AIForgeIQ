@@ -92,6 +92,9 @@ def test_ask_grounded_citations(isolated_env, tmp_path):
         assert "recycl" in answer.lower(), (
             "the answer must be grounded in the retrieved passages, not generic"
         )
+        # The quote is the value-carrying segment, not the document header, and a
+        # colon inside it ("content: 35 %") never splits it.
+        assert "35" in answer, answer
 
         citations = [int(value) for value in body["citations"]]
         assert citations, "a grounded answer without a citation is not grounded"

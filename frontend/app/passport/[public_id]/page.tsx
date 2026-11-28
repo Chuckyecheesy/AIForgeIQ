@@ -12,7 +12,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import type { PassportField, PublicPassport } from "@/lib/api";
+import type { PassportField, PassportSource, PublicPassport } from "@/lib/api";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000"
@@ -54,6 +54,22 @@ function formatTime(value: string | null | undefined): string {
   if (!value) return "—";
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+function SourceList({ sources }: { sources: PassportSource[] }) {
+  return (
+    <ul className="mt-1 space-y-0.5 text-xs text-slate-500">
+      {sources.map((source, index) => (
+        <li key={`${source.title}-${index}`}>
+          {source.host ? `${source.title} · ${source.host}` : source.title}
+          <span className="text-slate-600">
+            {source.doc_type ? ` · ${source.doc_type}` : ""}
+            {source.refs.length ? ` · ${source.refs.join(" · ")}` : ""}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function FieldRow({ field, entry, disclosure }: { field: string; entry: PassportField; disclosure: string | null }) {
@@ -201,14 +217,26 @@ export default function BuyerPassportPage() {
             <h2 className="text-sm font-semibold">{BLOCK_TITLES[block] ?? block}</h2>
             <div className="mt-2">
               {Object.entries(counts.fields).length ? (
-                Object.entries(counts.fields).map(([field, entry]) => (
-                  <FieldRow
-                    key={field}
-                    disclosure={passport.disclosure_classes[field] ?? null}
-                    entry={entry}
-                    field={field}
-                  />
-                ))
+                Object.entries(counts.fields).map(([field, entry]) => {
+                  const fieldSources = passport.sources?.[field] ?? [];
+                  return (
+                    <div key={field}>
+                      <FieldRow
+                        disclosure={passport.disclosure_classes[field] ?? null}
+                        entry={entry}
+                        field={field}
+                      />
+                      {xray && fieldSources.length ? <SourceList sources={fieldSources} /> : null}
+                      {xray && !fieldSources.length ? (
+                        <p className="pb-2 text-xs text-slate-600">
+                          {entry.calculated
+                            ? "estimated — calculated deterministically from verified values"
+                            : "no source document is published for this value"}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })
               ) : (
                 <p className="py-2 text-sm text-slate-500">
                   No verified value published for this block yet.
@@ -230,8 +258,10 @@ export default function BuyerPassportPage() {
             <div className="mt-3 space-y-2 text-sm text-slate-400">
               <p>
                 Each value is published with its disclosure class (verified / supplier-declared /
-                estimated). A field that is known but not verified is listed as under review rather
-                than published.
+                estimated) and, above, the document name, type and page/sheet reference it came
+                from. Passages are never published: the X-Ray names the source, not the text. A
+                field that is known but not verified is listed as under review rather than
+                published.
               </p>
               {passport.gap_disclosures.length ? (
                 <ul className="list-inside list-disc text-xs">
