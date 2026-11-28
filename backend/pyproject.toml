@@ -2,7 +2,7 @@
 name = "aiforgeiq-backend"
 version = "0.1.0"
 description = "AIForgeIQ backend - FastAPI + SQLAlchemy (V0 hackathon prototype)"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -25,3 +25,6 @@ pythonpath = [".."]
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]

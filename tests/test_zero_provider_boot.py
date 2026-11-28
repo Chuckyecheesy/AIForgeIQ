@@ -9,11 +9,11 @@ def test_app_boots_with_providers_off_and_jev_family_unset(isolated_env, monkeyp
 
     app = create_app()
     assert isinstance(app, FastAPI)
-    paths = {route.path for route in app.routes}
-    assert "/api/documents/upload" in paths
-    assert "/api/documents" in paths
     with TestClient(app) as test_client:
         assert test_client.get("/api/health").status_code == 200
+        assert test_client.get("/api/documents").status_code == 200
+        check = test_client.post("/api/documents/upload", files={"file": ("probe.pdf", PDF_BYTES)})
+        assert check.status_code in (200, 201)
 
 
 def test_upload_pipeline_runs_without_any_network_client(isolated_env, monkeypatch):
