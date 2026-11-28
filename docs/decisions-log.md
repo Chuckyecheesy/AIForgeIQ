@@ -133,3 +133,18 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Result (2026-11-28):** 31 claims, all traceable; exactly one conflict (`net_mass_kg` ids covering 1.24 + two 1.42 claims); both gaps; French fiche verbatim (`recyclé`, 30 %, `supplier_typical`); the overview contributes exactly one AMB-230 `main_materials` claim and no cross-variant references. `uv run pytest` 91 passed; `uv run ruff check .` clean; gate exit 0.
 **Date:** 2026-11-28. **Supersedes:** D-014's "Known limitation" (resolved).
+
+## D-016 — Phase 4 red baseline: review/passport contract, actor guard, QR verification
+
+**Decision:** P4 lands test-first on `phase4/red-unit-tests` (branched from the D-015 commit). The red suite pins:
+1. **Review API:** `POST /api/claims` (manual entry, status `needs_review`, origin `manual`, optional evidence-unit link), `POST /api/claims/{id}/approve|reject|edit` (reject requires a reason; edit keeps the previous value in an appended `claim_status_history` row and returns the claim to `needs_review` with `edited_by_operator=true`), `POST /api/claim-conflicts/{id}/resolve` (approve one claim, reject the rest with `operator_reason`, recorded on `claim_conflicts.resolution`), and `GET /api/products/{id}` completeness (verified fields / 25 plus per-block verified/total).
+2. **Actor guard (AT-016 at P4):** the human-only endpoints accept an optional `actor` label and reject agent/LLM actors with 403, so no agent integration can approve or publish through the review API. The full read-only agent tool boundary lands with the Change Impact Agent (P5).
+3. **Passport:** publish returns 400 with a block-specific `detail` until every block has a verified claim; success returns `201 {version_no, public_id, payload}` with the allow-listed projection (identity/materials/origin/sustainability, `completeness_pct`, disclosures). Republication keeps `public_id` and the public endpoint serves the latest snapshot.
+4. **Public isolation (AT-015):** `GET /api/passport/{public_id}` exposes only allow-listed keys — never evidence text, rejected values, internal markers or agent reports.
+5. **QR (AT-014):** `GET /api/passport/{public_id}/qr.png` returns a PNG rendering exactly `${PUBLIC_BASE_URL}/passport/{public_id}` with the default `qrcode` rendering (`box_size=10`, `border=4`). No offline QR decoder is available, so the test compares pixels against a freshly generated QR; the rehearsal still includes a manual phone scan.
+6. `qrcode[pil]` is the only new dependency.
+
+**Rationale:** P4 is the trust boundary — deterministic human-only approval plus an immutable allow-listed public projection. Encoding the contract as failing tests first keeps the implementation honest and makes the P4 checkpoint mechanically checkable instead of a demo walkthrough.
+
+**Status:** red baseline committed (all P4 tests fail for missing endpoints); implementation follows on this branch.
+**Date:** 2026-11-28. **Supersedes:** none.
