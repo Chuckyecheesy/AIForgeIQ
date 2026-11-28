@@ -7,7 +7,8 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 ### `/` — Knowledge Workspace (operator)
 - Product overview card (AMB-230/LH-SB-0230, manufacturer address, 10. upload target product selector).
 - Document library: table of documents with classifier tags (`doc_type`, `language`, `relevance`), version badge (v1/v2+), sha256 short, upload date; noise/privacy_blocked rows visible with parked reason (never silent).
-- **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline).
+- **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline); `provider_status` (active `llm`/`jev` profiles, incl. rule-fallback warnings) surfaced at the edge of this strip.
+- **Ask box (optional grounded answer, R16):** free-text question → `POST /api/ask` → answer text + evidence citation chips linking to the cited evidence units (drill into `/evidence`). With `LLM_PROFILE=off` the box renders the retrieval-only **search parity** view (evidence results, no answer). Cut-first under deadline pressure.
 - Upload panel (drag + file input + keyboard path); relevant version-confirmation modal when a potential new version of an existing document is detected ("already ingested" and "needs confirmation" flows inline).
 - Document detail drawer: version list, page/sheet counts, LLM/raw parse preview toggle, link to claims derived from that version.
 
@@ -34,7 +35,7 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 ## Behavior & guards
 
 - Polling cadence ~2s on processing strips; stop on terminal status; error toasts with `ingest_error`.
-- Degraded-mode parity: every operator action reachable with `LLM_PROFILE=off JEV_PROFILE=rule` (manual entry → approve → publish path exercised by E2E test too).
+- Degraded-mode parity: every operator action reachable with `LLM_PROFILE=off` and `JEV_PROFILE=rule` **or the `JEV_*` environment unset** (manual entry → approve → publish path exercised by E2E test too).
 - Optimistic status updates only for terminal-safe ops (approve/reject/edit); versioning and publish flows always round-trip server-side (immutability is server-owned).
 - All times UTC ISO-8601, rendered local.
 - No UI call path exists into `99_Misc` or privacy-blocked files; they appear only as "excluded (privacy)" rows without content.

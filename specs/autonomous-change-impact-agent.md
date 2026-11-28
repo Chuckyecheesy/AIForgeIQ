@@ -13,7 +13,7 @@
 
 | Tool | Signature | Notes |
 | --- | --- | --- |
-| `search_documents` | `(query, filters?) → [doc summaries + match units]` | RAG-Jev retrieval underneath (BM25+vector+RRF) |
+| `search_documents` | `(query, filters?) → [doc summaries + match units]` | Standard RAG retrieval underneath (BM25+vector+RRF+standard rerank) |
 | `get_document_versions` | `(document_id) → version list w/ meta + storage refs` | Old vs new rows incl. date/sha |
 | `search_claims` | `(field_key?, status?, product_id) → claims + dependencies` | Never returns private/internal fields |
 | `retrieve_evidence` | `(evidence_ids) → verbatim passages + provenance` | `evidence.text` returned verbatim w/ locator |
