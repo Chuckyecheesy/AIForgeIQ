@@ -8,6 +8,7 @@ import {
   PRODUCT_ID,
   type Calculation,
   type Claim,
+  type ClaimEvidenceUnit,
   type ProductSummary,
   type ReconciliationAssessment,
 } from "@/lib/api";
@@ -233,6 +234,399 @@ function AssessmentCard({
   );
 }
 
+/**
+ * Claim status in plain words.
+ *
+ * "verified" is a claim status (a person approved it) and "Verified" is a
+ * passport label (a product-level value); showing the status as "Verified"
+ * next to "Extracted" made the two axes look like a ranking
+ * (``docs/decisions-log.md`` D-039). The status is named after what happened
+ * to the claim, the passport label after what the buyer is being told.
+ */
+const CLAIM_STATUS_LABELS: Record<string, string> = {
+  extracted: "Machine-extracted",
+  needs_review: "Needs review",
+  verified: "Human-approved",
+  rejected: "Rejected",
+};
+
+const EVIDENCE_STATUS_STYLES: Record<string, string> = {
+  verified: "border-emerald-500/60 text-emerald-300",
+  needs_review: "border-amber-500/60 text-amber-300",
+  extracted: "border-sky-500/60 text-sky-300",
+  rejected: "border-rose-500/60 text-rose-200",
+};
+
+const SCOPE_LABELS: Record<string, string> = {
+  product_level: "product level",
+  supplier_lot: "supplier lot",
+  supplier_typical: "supplier typical",
+  unknown: "scope unknown",
+};
+
+const CLAIM_STATUS_MEANINGS: Record<string, string> = {
+  extracted:
+    "Machine-extracted — the pipeline read this value out of a passage. It is a candidate, not a fact: nothing is approved, nothing is published, and a candidate can be wrong (a truncated sentence, a misread row).",
+  needs_review:
+    "Needs review — flagged and waiting for a person: a competing value, weak evidence, a scope mismatch, an operator edit, or a change-impact flip.",
+  verified:
+    "Human-approved — an operator approved this value against its cited passage. Only approved claims can be published.",
+  rejected:
+    "Rejected — an operator refused this value with a reason. Kept in the audit history, never published.",
+};
+
+function claimStatusLabel(status: string): string {
+  return CLAIM_STATUS_LABELS[status] ?? status;
+}
+
+function claimStatusMeaning(status: string): string {
+  return CLAIM_STATUS_MEANINGS[status] ?? status;
+}
+
+function scopeLabel(scope: string | null | undefined): string {
+  if (!scope) return "scope unknown";
+  return SCOPE_LABELS[scope] ?? scope;
+}
+
+const ASSESSMENT_STYLES: Record<string, string> = {
+  supports: "border-emerald-500/60 text-emerald-300",
+  contradicts: "border-rose-500/60 text-rose-200",
+  insufficient: "border-amber-500/60 text-amber-300",
+};
+
+function collapse(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The claim's value as text; strings that arrived JSON-quoted are unwrapped. */
+function claimText(value: unknown): string {
+  if (typeof value === "string") {
+    let text = value.trim();
+    if (text.length > 1 && text.startsWith('"') && text.endsWith('"')) {
+      text = text
+        .slice(1, -1)
+        .replace(/\\"/g, '"')
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
+          String.fromCharCode(parseInt(hex, 16)),
+        );
+    }
+    return collapse(text);
+  }
+  if (value === null || value === undefined) return "";
+  return collapse(formatValue(value));
+}
+
+/** Where the claim's value sits inside the cited passage, if it does. */
+function matchSpan(
+  passage: string,
+  value: string,
+): { start: number; end: number; exact: boolean } | null {
+  if (!passage || !value) return null;
+  const haystack = passage.toLowerCase();
+  const needle = value.toLowerCase();
+  const exact = haystack.indexOf(needle);
+  if (exact >= 0) return { start: exact, end: exact + needle.length, exact: true };
+  // A value captured from a wrapped line often stops mid-sentence. Mark the part
+  // the passage really contains instead of marking nothing at all.
+  const trimmed = needle.replace(/[\s.,;:)\]]+$/, "");
+  if (trimmed.length >= 8) {
+    const hit = haystack.indexOf(trimmed);
+    if (hit >= 0) return { start: hit, end: hit + trimmed.length, exact: false };
+  }
+  for (const token of needle.match(/\d+(?:[.,]\d+)?/g) ?? []) {
+    const hit = haystack.indexOf(token);
+    if (hit >= 0) return { start: hit, end: hit + token.length, exact: false };
+  }
+  return null;
+}
+
+/** Characters of a long evidence unit kept on each side of the match. */
+const EXCERPT_CONTEXT = 520;
+
+/**
+ * The cited passage, verbatim, with the matched part marked.
+ *
+ * A PDF page is one evidence unit, so a unit can be a whole page of text with
+ * the sentence that matters buried at the end. A long unit is shown as a
+ * contiguous excerpt around the match (marked with ellipses, never reworded)
+ * and can be opened in full.
+ */
+function Passage({ text, value }: { text: string; value: string }) {
+  const [full, setFull] = useState(false);
+  const flat = collapse(text);
+  const span = matchSpan(flat, value);
+  const long = flat.length > EXCERPT_CONTEXT * 2;
+  const excerpt = long && !full;
+
+  let start = 0;
+  let end = flat.length;
+  if (excerpt) {
+    if (span) {
+      start = Math.max(0, span.start - Math.round(EXCERPT_CONTEXT / 2));
+      end = Math.min(
+        flat.length,
+        Math.max(span.end + EXCERPT_CONTEXT, start + EXCERPT_CONTEXT * 2),
+      );
+    } else {
+      end = Math.min(flat.length, EXCERPT_CONTEXT * 2);
+    }
+  }
+
+  const shown = flat.slice(start, end);
+  const localStart = span ? span.start - start : 0;
+  const localEnd = span ? span.end - start : 0;
+  const marked = Boolean(span) && localStart >= 0 && localEnd <= shown.length;
+
+  return (
+    <>
+      <p className="mt-2 text-sm text-slate-300">
+        {start > 0 ? "… " : ""}
+        {marked ? (
+          <>
+            {shown.slice(0, localStart)}
+            <mark className="rounded bg-emerald-500/25 px-0.5 text-emerald-100 ring-1 ring-emerald-500/40">
+              {shown.slice(localStart, localEnd)}
+            </mark>
+            {shown.slice(localEnd)}
+          </>
+        ) : (
+          shown
+        )}
+        {end < flat.length ? " …" : ""}
+      </p>
+      {span ? null : (
+        <p className="mt-1 text-xs text-amber-300/80">
+          The claim value does not appear verbatim in this passage — read it and judge the claim
+          against it; nothing here is paraphrased.
+        </p>
+      )}
+      {span && !span.exact ? (
+        <p className="mt-1 text-xs text-slate-500">
+          Marked: the part of the claim value this passage actually contains — the value itself
+          stops earlier.
+        </p>
+      ) : null}
+      {long ? (
+        <button
+          type="button"
+          onClick={() => setFull((value) => !value)}
+          className="mt-1 text-xs text-sky-300 underline decoration-sky-800"
+        >
+          {full
+            ? "Show only the cited part"
+            : `Show the whole unit (${flat.length.toLocaleString()} characters)`}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+/** Locator as visible chips: p.1 · sheet … · row … · col …, plus host or url. */
+function locatorChips(locator: Record<string, unknown>, type: string | null): string[] {
+  const chips: string[] = [];
+  if (locator.page !== undefined && locator.page !== null) chips.push(`p.${String(locator.page)}`);
+  if (locator.sheet) chips.push(`sheet ${String(locator.sheet)}`);
+  if (locator.row !== undefined && locator.row !== null) chips.push(`row ${String(locator.row)}`);
+  if (locator.col) chips.push(`col ${String(locator.col)}`);
+  if (locator.chunk !== undefined && locator.chunk !== null) {
+    chips.push(`chunk ${String(locator.chunk)}`);
+  }
+  if (locator.host) chips.push(`host ${String(locator.host)}`);
+  if (locator.url) chips.push(String(locator.url));
+  if (chips.length === 0 && type) chips.push(type);
+  return chips;
+}
+
+function EvidenceUnitCard({ unit, value }: { unit: ClaimEvidenceUnit; value: string }) {
+  const chips = locatorChips(unit.locator ?? {}, unit.locator_type);
+  const assessmentStyle =
+    ASSESSMENT_STYLES[unit.assessment ?? ""] ?? "border-slate-600 text-slate-300";
+  return (
+    <article className="mt-3 rounded border border-slate-800 bg-slate-950/60 p-3">
+      <header className="flex flex-wrap items-center gap-2 text-xs">
+        {chips.map((chip) => (
+          <span key={chip} className="rounded border border-slate-700 px-2 py-0.5 text-slate-200">
+            {chip}
+          </span>
+        ))}
+        <span className="rounded border border-sky-700/60 px-2 py-0.5 font-mono text-sky-300">
+          evidence #{unit.evidence_id}
+        </span>
+        <span
+          className="rounded border border-slate-700 px-2 py-0.5 font-mono text-slate-400"
+          title={unit.unit_hash ?? "no hash recorded"}
+        >
+          hash {(unit.unit_hash ?? "").slice(0, 12)}
+          {unit.unit_hash ? "…" : ""}
+        </span>
+        <span className={`rounded border px-2 py-0.5 uppercase tracking-wide ${assessmentStyle}`}>
+          {unit.assessment ?? "unassessed"}
+        </span>
+        {unit.assessed_by ? <span className="text-slate-500">{unit.assessed_by}</span> : null}
+      </header>
+      <p className="mt-2 text-xs text-slate-500">
+        {unit.document_title ?? "unknown document"}
+        {unit.doc_type ? ` · ${unit.doc_type}` : ""}
+        {unit.version_no ? ` · v${unit.version_no}` : ""}
+      </p>
+      <Passage text={unit.verbatim_text} value={value} />
+      {unit.text_en ? (
+        <p className="mt-2 border-l-2 border-slate-700 pl-3 text-sm italic text-slate-400">
+          {collapse(unit.text_en)}
+        </p>
+      ) : null}
+    </article>
+  );
+}
+
+/** One claim and the passages it cites: the whole point of "verified". */
+function ClaimDetail({ claim }: { claim: Claim }) {
+  const [units, setUnits] = useState<ClaimEvidenceUnit[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setUnits(null);
+    setError(null);
+    api
+      .claimEvidence(claim.id)
+      .then((response) => {
+        if (!cancelled) setUnits(response.evidence);
+      })
+      .catch((exc) => {
+        if (!cancelled) {
+          setError(exc instanceof Error ? exc.message : "the cited passage could not be loaded");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [claim.id]);
+
+  const value = claimText(claim.value);
+  const statusStyle = EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
+
+  return (
+    <div>
+      <header className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">{claim.field_key}</span>
+        <span className="text-xs text-slate-500">#{claim.id}</span>
+        <span
+          className={`rounded-full border px-2 py-0.5 text-xs uppercase tracking-wide ${statusStyle}`}
+          title={claimStatusMeaning(claim.status)}
+        >
+          {claimStatusLabel(claim.status)}
+        </span>
+        <span className="text-xs text-slate-500">{scopeLabel(claim.evidence_scope)}</span>
+        <span className="text-xs text-slate-500">source: {claim.origin}</span>
+      </header>
+      <p className="mt-2 text-lg text-slate-100">
+        {formatValue(claim.value)}
+        {claim.unit ? ` ${claim.unit}` : ""}
+      </p>
+
+      {units === null && !error ? (
+        <p className="mt-3 text-sm text-slate-400">Loading the cited passage…</p>
+      ) : null}
+      {error ? (
+        <div className="mt-3">
+          <ErrorBanner message={error} />
+        </div>
+      ) : null}
+      {units && units.length === 0 ? (
+        <p className="mt-3 rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+          No evidence unit is linked to this claim, so there is nothing to trace. A verified claim
+          with no cited passage is an operator assertion — the publish gate counts it as uncited.
+        </p>
+      ) : null}
+      {units?.map((unit) => (
+        <EvidenceUnitCard key={unit.evidence_id} unit={unit} value={value} />
+      ))}
+    </div>
+  );
+}
+
+function ClaimsExplorer({ claims, loading }: { claims: Claim[]; loading: boolean }) {
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return claims;
+    return claims.filter((claim) =>
+      [claim.field_key, claim.status, claim.evidence_scope, claimText(claim.value)]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [claims, query]);
+
+  const selected = filtered.find((claim) => claim.id === selectedId) ?? filtered[0] ?? null;
+
+  if (loading) return <p className="mt-4 text-sm text-slate-400">Loading claims…</p>;
+
+  return (
+    <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+      <div className="flex max-h-[34rem] flex-col rounded-lg border border-slate-800">
+        <div className="border-b border-slate-800 p-2">
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter by field, value, status…"
+            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600"
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            {filtered.length} claim{filtered.length === 1 ? "" : "s"}
+          </p>
+        </div>
+        <ul className="flex-1 overflow-y-auto">
+          {filtered.map((claim) => {
+            const active = selected?.id === claim.id;
+            const style =
+              EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
+            return (
+              <li key={claim.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(claim.id)}
+                  className={`block w-full border-b border-slate-900 px-3 py-2 text-left text-sm hover:bg-slate-900/60 ${
+                    active ? "bg-slate-900" : ""
+                  }`}
+                >
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{claim.field_key}</span>
+                    <span className="text-xs text-slate-500">#{claim.id}</span>
+                    <span
+                      className={`rounded-full border px-1.5 text-[10px] uppercase ${style}`}
+                      title={claimStatusMeaning(claim.status)}
+                    >
+                      {claimStatusLabel(claim.status)}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-slate-400">
+                    {claimText(claim.value) || "—"}
+                    {claim.unit ? ` ${claim.unit}` : ""}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+          {filtered.length === 0 ? (
+            <li className="px-3 py-4 text-sm text-slate-400">No claim matches that filter.</li>
+          ) : null}
+        </ul>
+      </div>
+      <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+        {selected ? (
+          <ClaimDetail claim={selected} />
+        ) : (
+          <p className="text-sm text-slate-400">No claims yet — upload a document or enter one.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function EvidencePage() {
   const [claims, setClaims] = useState<Claim[]>([]);
   const [assessments, setAssessments] = useState<ReconciliationAssessment[]>([]);
@@ -400,6 +794,47 @@ export default function EvidencePage() {
             </div>
           </>
         )}
+      </section>
+
+      <section className="mt-10 max-w-5xl">
+        <h2 className="text-xl font-semibold">Claims &amp; cited passages</h2>
+        <p className="mt-1 max-w-3xl text-sm text-slate-500">
+          Pick a claim to read the passage it was drawn from — verbatim from storage, with the
+          matched part marked — plus the locator (page, or sheet and row and column), the evidence
+          id and the unit hash. This is what approval has to mean: the number and the sentence that
+          states it, together. Passages never reach the buyer passport; only each field&apos;s source
+          name and position does.
+        </p>
+        <dl className="mt-3 grid max-w-4xl gap-2 text-xs text-slate-400 sm:grid-cols-2">
+          {(
+            [
+              ["extracted", "Machine-extracted"],
+              ["needs_review", "Needs review"],
+              ["verified", "Human-approved"],
+              ["rejected", "Rejected"],
+            ] as const
+          ).map(([status, label]) => (
+            <div key={status} className="rounded border border-slate-800 bg-slate-900/40 p-2">
+              <dt>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${
+                    EVIDENCE_STATUS_STYLES[status] ?? "border-slate-600 text-slate-300"
+                  }`}
+                >
+                  {label}
+                </span>
+              </dt>
+              <dd className="mt-1">{CLAIM_STATUS_MEANINGS[status]}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-2 max-w-3xl text-xs text-slate-500">
+          The status says what happened to the claim; it is not the passport&apos;s label. A
+          human-approved claim prints on the passport as <em>Verified</em> or{" "}
+          <em>Supplier-declared</em>, depending on whether it speaks for the product or only for the
+          supplier&apos;s material — a machine-extracted claim appears nowhere on it.
+        </p>
+        <ClaimsExplorer claims={claims} loading={loading} />
       </section>
 
       <section className="mt-10 max-w-5xl">

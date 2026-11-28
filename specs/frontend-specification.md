@@ -13,7 +13,8 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - Document detail drawer: version list, page/sheet counts, LLM/raw parse preview toggle, link to claims derived from that version.
 
 ### `/evidence` — Evidence Intelligence (operator)
-- Claims table: field_key, value, scope tag (colored: product_level / supplier_lot / supplier_typical / unknown), status, source summary; filters by block/status/scope/origin.
+- Claims table: field_key, value, scope tag (colored: product_level / supplier_lot / supplier_typical / unknown), status, source summary; filters by block/status/scope/origin. Status prints in plain words — `Machine-extracted`, `Needs review`, `Human-approved`, `Rejected` — never `verified`/`extracted`, so a claim status cannot be read as a passport label (D-039); a four-card key above the claims explains each one.
+
 - Claim detail: verbatim evidence passages (French shown alongside English when `text_en` exists), locator chips (page/sheet/row/cell + unit_hash), support/contradict/insufficient badges with `assessed_by`.
 - Conflicts panel (competing claims for one `field_key`, e.g. mass 1.24 vs 1.42): approve-one/reject-others flow with required reason; both sides linked to history.
 - **Reconciliation panel (D-026):** new-claim-vs-existing classifications (`new | correction | typo | duplicate | superseding | contradiction | insufficient`) from `GET /api/reconciliation-assessments`, each with the AI explanation, previous vs proposed value, and links to the source documents; the reviewer acts via the 5-action approval (accept / override / reject / request evidence / defer), each producing an audit record.
@@ -38,10 +39,12 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - Post-report state: claims flipped to `needs_review` (badge "auto-flagged by change agent") with re-approve path back into review.
 
 ### `/passport/{public_id}` — Buyer Passport (**public**; no auth; served for phones; media-print friendly)
-- Verified fields grouped by block with values + units + disclosure chips ("supplier-typical value", "supplier-lot value", "estimated (calculated)", "ISO 9001 — in progress", "under review") and a per-field disclosure class (`verified | supplier-declared | estimated | unknown`).
+- Verified fields grouped by block with values + units + **one disclosure label per field, in one vocabulary** (D-039): `Verified`, `Supplier-declared · typical`, `Supplier-declared · lot`, `Estimated`, and `Under review` for a field the corpus knows but the snapshot does not publish. The summary at the top of the page (`Disclosures`) and the printed key (`How to read the labels`) use exactly the same words; the payload's `status_disclosures` strings (`supplier-typical value`, `supplier-lot value`, `estimated (calculated)`) are translated into them and never printed raw, and `ISO 9001 — in progress` keeps its own status note because a certification state is not a class of evidence.
 - Completeness % + block bars + "last published" timestamp + version number; "supply gap" callouts for fields known-but-unverified.
-- **Source & Gap X-Ray toggle:** reveals the published payload's `sources` per field — document name, type and page/sheet/row refs, deduplicated — only. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports. The page must not fetch an internal endpoint to enrich this view: what the projection omits stays omitted.
-- QR visible in operator UI (downloadable PNG) — buyer page is the QR target.
+- **Source line under every published value (always visible):** the payload's `sources` per field — document name, type and page/sheet/row refs, deduplicated — rendered directly under the value it supports, so a disclosure chip never travels without its provenance. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports. The page must not fetch an internal endpoint to enrich this view: what the projection omits stays omitted.
+- **Under-review toggle:** expands the projection's `blocks[*].under_review` — fields the corpus knows but this snapshot does not publish — **grouped under the same four cards as the values** (Identity, Materials, Origin & manufacturing, Sustainability), so an open sustainability field reads with sustainability rather than in one alphabetical run (D-041). The flat `gap_disclosures` strings remain the fallback for snapshots published before the grouping. The toggle is not the gate on provenance.
+- QR visible in the operator UI (downloadable PNG) — the buyer page is the QR target.
+- The buyer page also renders that same QR (its `public_id` endpoint) with a download action, because a buyer prints or saves the page and hands it on; the code still encodes the stable `public_id`, so the printed page never pins an old version.
 
 ## UI flow (story)
 

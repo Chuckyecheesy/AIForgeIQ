@@ -2,7 +2,7 @@
 
 The operator story from `specs/overview.md` (Storyline) as a runbook: exact upload order, the operator path screen by screen, the publish gate, the buyer beat, and the change-impact beat.
 
-**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`). The Next.js app has a landing skeleton at `/` and the operator **`/evidence`** page with the Reconciliation and Calculation panels (claim-vs-claim classifications, the five approval actions, the calculation table, `Recalculate` and a human `Accept`). `/change` and `/passport/{public_id}` do not exist yet, so the change and buyer beats remain API-only. Every "click" below therefore has **two columns**: the screen it will be (per `specs/frontend-specification.md`) and the call that performs it **today**.
+**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`) and the Next.js app covers all four experiences: `/` (product card, processing strip, Ask box, the published passport's QR), `/evidence` (the Reconciliation and Calculation panels — claim-vs-claim classifications, the five approval actions, the calculation table, `Recalculate` and a human `Accept`), `/change`, `/research`, and the public buyer page `/passport/{public_id}` (verified values, X-Ray, its own QR for printing and handing on). The one operator action still missing is a publish button — §11 item 1. Every "click" below therefore has **two columns**: the screen it will be (per `specs/frontend-specification.md`) and the call that performs it **today**.
 
 Everything is written to run from the **repository root** so that `DATABASE_PATH=data/db.sqlite` resolves to the same file for the seed, the server and the ad-hoc snippets.
 
@@ -160,7 +160,7 @@ Show that an agent actor is refused (`{"actor":"agent"}` → 403): approval and 
 
 ## 6. Act 4 — Buyer passport (5:00–5:45)
 
-The QR encodes `${PUBLIC_BASE_URL}/passport/{public_id}`. The Next.js `/passport/:id` page does not exist yet, so for a working phone scan today set `PUBLIC_BASE_URL=http://<LAN-IP>:8000/api` and restart the backend — the QR then resolves to the public JSON projection. When the passport page lands, revert to `http://<LAN-IP>:3000` (that value also drives CORS for the frontend).
+The QR encodes `${PUBLIC_BASE_URL}/passport/{public_id}`, which is the Next.js buyer page. Set `PUBLIC_BASE_URL=http://<LAN-IP>:3000` **before** the demo and restart the backend — the backend prefers `PUBLIC_BASE_URL` from its own environment, and the same value drives CORS for the frontend. Do not point it at `:8000/api`: that serves the JSON projection, not the page, and a phone cannot resolve `localhost`. The QR is rendered on demand, so a later change to `PUBLIC_BASE_URL` re-issues it rather than leaving a stale code.
 
 ```bash
 curl -s localhost:8000/api/passport/<public_id> | python3 -m json.tool
@@ -308,7 +308,7 @@ Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives wit
 | Publish still refused after approvals | one block has zero verified claims | `GET /api/products/1` → look at `blocks` and approve a claim in the empty block |
 | Flip prints `[]` | the report's target claim was never verified | approve the carbon claim in Act 3, re-run §7.2 |
 | Change event stays `report_ready` | an affected claim is still `needs_review` | approve/reject every id in `affected_claim_ids` |
-| QR scans to a 404 | `PUBLIC_BASE_URL` points at the not-yet-built `/passport` page | use `http://<LAN-IP>:8000/api` for the phone beat (§6) |
+| QR scans to a 404 | `PUBLIC_BASE_URL` is still `http://localhost:3000` (a phone cannot resolve `localhost`) or points at the API (`…:8000/api`) | set `PUBLIC_BASE_URL=http://<LAN-IP>:3000`, restart the backend, re-open `/passport/<public_id>` (§6) |
 | Documents list empty / wrong counts | seed ran in a different working directory than the server | run every command from the repo root (§2) |
 
 ## 11. Known gaps at the time of writing

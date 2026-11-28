@@ -139,27 +139,44 @@ def claim_evidence(request: Request, claim_id: int):
             return JSONResponse({"detail": "claim not found"}, status_code=404)
 
         rows = session.execute(
-            select(ClaimEvidence, Evidence)
+            select(ClaimEvidence, Evidence, Document, DocumentVersion)
             .join(Evidence, ClaimEvidence.evidence_id == Evidence.id)
+            .join(DocumentVersion, DocumentVersion.id == Evidence.document_version_id)
+            .join(Document, Document.id == DocumentVersion.document_id)
             .where(ClaimEvidence.claim_id == claim_id)
             .order_by(ClaimEvidence.id)
         ).all()
 
+        # The review surface has to say *which* document, version and position a
+        # passage came from, not only its text: a verified value is traceable or
+        # it is an assertion (``docs/decisions-log.md`` D-038).
         return {
+            "claim_id": claim.id,
+            "field_key": claim.field_key,
+            "value": claim.value,
+            "unit": claim.unit,
+            "status": claim.status,
             "evidence": [
                 {
                     "evidence_id": evidence.id,
                     "locator_type": evidence.locator_type,
                     "locator": evidence.locator or {},
+                    "char_start": evidence.char_start,
+                    "char_end": evidence.char_end,
                     "verbatim_text": evidence.text or "",
                     "text_en": evidence.text_en,
                     "unit_hash": evidence.unit_hash,
+                    "document_version_id": evidence.document_version_id,
+                    "version_no": version.version_no,
+                    "document_id": document.id,
+                    "document_title": document.title,
+                    "doc_type": document.doc_type,
                     "assessment": link.assessment,
                     "assessed_by": link.assessed_by,
                     "assessment_meta": link.assessment_meta or {},
                 }
-                for link, evidence in rows
-            ]
+                for link, evidence, document, version in rows
+            ],
         }
     finally:
         session.close()

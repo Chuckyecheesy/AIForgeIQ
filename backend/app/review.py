@@ -927,6 +927,14 @@ def build_projection(session: Session, product: Product) -> dict:
     published_fields = {field for block in blocks.values() for field in block["fields"]}
     under_review = sorted({claim.field_key for claim in all_active} - published_fields)
     gap_disclosures = [f"{field}: under review" for field in under_review]
+    # The same list, filed under the four cards the passport prints: a reader
+    # looking at "Sustainability" wants sustainability's open fields, not one
+    # alphabetical run across every block.
+    under_review_set = set(under_review)
+    for block_name, block_fields in BLOCKS.items():
+        blocks[block_name]["under_review"] = [
+            field for field in block_fields if field in under_review_set
+        ]
 
     return {
         "public_id": product.public_id,

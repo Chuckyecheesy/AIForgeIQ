@@ -1,1 +1,65 @@
 @import "tailwindcss";
+
+/*
+ * The buyer passport is printed and handed on, so print must be ink on paper.
+ * The screen theme is dark, and its explicit colour utilities (text-slate-100
+ * values, slate-800 borders) do not flip with the page background: without
+ * this block a printed passport shows white values on white paper. The rules
+ * are scoped to `.passport-print` so the operator screens are untouched.
+ */
+@media print {
+  .passport-print,
+  .passport-print * {
+    background-color: transparent !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+    color: #0f172a !important;
+  }
+
+  .passport-print {
+    background: #ffffff !important;
+    min-height: 0 !important;
+    padding: 12px 20px 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Paper is tighter than the screen. Without this the last card filled the
+   * sheet and the two-line footer was pushed onto a page of its own. */
+  .passport-print > div > * + * {
+    margin-top: 12px !important;
+  }
+
+  .passport-print footer {
+    margin-top: 10px !important;
+    padding-bottom: 0 !important;
+  }
+
+  /* Labels stay a shade lighter than the values they name. */
+  .passport-print [data-print="label"] {
+    color: #475569 !important;
+  }
+
+  /* The QR needs its quiet zone even when the printer keeps backgrounds. */
+  .passport-print [data-print="qr-plate"] {
+    background-color: #ffffff !important;
+  }
+
+  .passport-print [data-print="bar-track"] {
+    background-color: #e2e8f0 !important;
+  }
+
+  .passport-print [data-print="bar-fill"] {
+    background-color: #047857 !important;
+  }
+
+  /* A toggle or a download control does nothing on paper. */
+  .passport-print [data-print="interactive"] {
+    display: none !important;
+  }
+
+  .passport-print section {
+    break-inside: avoid;
+    padding: 12px 16px !important;
+  }
+}

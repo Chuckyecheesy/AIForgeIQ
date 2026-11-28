@@ -5,12 +5,14 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 
 import {
   api,
+  passportQrUrl,
   PRODUCT_ID,
   type AskResponse,
   type DashboardSummary,
   type DocumentRow,
   type ProductSummary,
 } from "@/lib/api";
+import { downloadPassportQr } from "@/lib/qr";
 
 /** Polling cadence for the processing strip (stop on every-terminal status). */
 const POLL_MS = 2000;
@@ -118,6 +120,52 @@ function ProductCard({ product }: { product: ProductSummary | null }) {
       {product.gaps.length ? (
         <p className="mt-2 text-xs text-slate-500">Gaps (never a value): {product.gaps.join(", ")}</p>
       ) : null}
+    </section>
+  );
+}
+
+/**
+ * The published passport's QR (spec: "QR visible in operator UI (downloadable
+ * PNG) — buyer page is the QR target"). It only exists once a version is
+ * published, so the card is absent until then.
+ */
+function PassportQrCard({ publicId }: { publicId: string }) {
+  const qrUrl = passportQrUrl(publicId);
+
+  return (
+    <section className="rounded-lg border border-slate-800 p-5">
+      <h2 className="text-lg font-semibold">Published passport · QR</h2>
+      <p className="mt-1 max-w-2xl text-xs text-slate-500">
+        The QR encodes <span className="font-mono">/passport/{publicId}</span>, always the latest
+        published snapshot. The <span className="font-mono">public_id</span> is stable across
+        versions, so a code printed today still resolves after a re-publish.
+      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-5">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          alt={`QR code for the public passport ${publicId}`}
+          className="h-40 w-40 rounded border border-slate-800 bg-white p-2"
+          height={160}
+          src={qrUrl}
+          width={160}
+        />
+        <div className="space-y-2 text-sm">
+          <Link className="block text-emerald-300" href={`/passport/${publicId}`}>
+            Open the buyer passport
+          </Link>
+          <button
+            className="block text-left text-slate-300 underline"
+            onClick={() => void downloadPassportQr(publicId)}
+            type="button"
+          >
+            Download QR PNG
+          </button>
+          <p className="text-xs text-slate-500">
+            The buyer page carries the same code, so a printed copy can be handed on and still
+            opens the latest published version.
+          </p>
+        </div>
+      </div>
     </section>
   );
 }
@@ -370,6 +418,7 @@ export default function Home() {
       <div className="mx-auto mt-8 max-w-5xl space-y-6">
         {error ? <ErrorBanner message={error} /> : null}
         <ProductCard product={product} />
+        {product?.public_id ? <PassportQrCard publicId={product.public_id} /> : null}
 
         <section className="rounded-lg border border-slate-800 p-5">
           <div className="flex items-baseline justify-between">

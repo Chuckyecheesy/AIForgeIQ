@@ -321,6 +321,46 @@ def main() -> int:
                     "6061-T6" in value and "stainless" not in value.lower(),
                     "overview material claim is the AMB-230 6061-T6 description",
                 )
+                # The PDF wraps this sentence after "for": the claim keeps both
+                # lines, so a published material never ends mid-phrase
+                # (D-040).
+                gate.check(
+                    "lightweight stiffness" in value and value.rstrip().endswith("corrosion resistance."),
+                    f"overview material claim is the whole wrapped sentence (got {value!r})",
+                )
+
+            print("\n== draft DPP applicability (D-040) ==")
+            draft = [
+                item
+                for item in claims
+                if str(title_by_version.get(item["source_document_version_id"], "")).startswith(
+                    "DPP_Data_Draft"
+                )
+            ]
+            for item in draft:
+                if item["field_key"] in {
+                    "recycled_content",
+                    "carbon_footprint_per_kg",
+                    "main_materials",
+                }:
+                    print(
+                        f"{item['field_key']:27s} {str(item['value'])[:40]:40s} "
+                        f"{item['evidence_scope']}"
+                    )
+            for field_key in ("recycled_content", "carbon_footprint_per_kg"):
+                scopes = {
+                    item["evidence_scope"] for item in draft if item["field_key"] == field_key
+                }
+                gate.check(
+                    scopes == {"supplier_typical"},
+                    f"draft DPP {field_key} is the supplier's typical figure "
+                    f"(got {sorted(scopes)})",
+                )
+            draft_materials = [item for item in draft if item["field_key"] == "main_materials"]
+            gate.check(
+                all(item["evidence_scope"] == "product_level" for item in draft_materials),
+                "draft DPP main material stays product_level",
+            )
             gate.check(
                 not any(
                     marker in str(item["value"])

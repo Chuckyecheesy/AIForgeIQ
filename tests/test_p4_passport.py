@@ -163,3 +163,27 @@ def test_degraded_mode_manual_entry_to_publish_end_to_end(isolated_env, monkeypa
         public = client.get(f"/api/passport/{response.json()['public_id']}")
         assert public.status_code == 200
         assert public.json()["version"] == 1
+
+
+def test_under_review_fields_are_filed_under_their_block(isolated_env):
+    """The under-review list is grouped by the four passport cards."""
+    with make_client() as client:
+        product_id = create_product()
+        _verify_baseline(client, product_id)
+        # Known to the corpus, not published: one field in two other blocks.
+        manual_claim(client, product_id, "product_identifier", "LH-SB-0230")
+        manual_claim(client, product_id, "carbon_footprint_per_kg", "2.1")
+
+        response = publish(client, product_id)
+        assert response.status_code == 201, response.text
+        payload = response.json()["payload"]
+
+        filed = {
+            field for block in payload["blocks"].values() for field in block["under_review"]
+        }
+        assert filed == {entry.split(":")[0] for entry in payload["gap_disclosures"]}
+        assert payload["blocks"]["identity"]["under_review"] == ["product_identifier"]
+        assert payload["blocks"]["sustainability"]["under_review"] == [
+            "carbon_footprint_per_kg"
+        ]
+        assert payload["blocks"]["materials"]["under_review"] == []

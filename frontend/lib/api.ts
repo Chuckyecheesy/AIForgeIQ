@@ -38,6 +38,35 @@ export type Claim = {
   updated_at: string | null;
 };
 
+/** One cited evidence unit for a claim (`GET /api/claims/{id}/evidence`). */
+export type ClaimEvidenceUnit = {
+  evidence_id: number;
+  locator_type: string | null;
+  locator: Record<string, unknown>;
+  char_start: number | null;
+  char_end: number | null;
+  verbatim_text: string;
+  text_en: string | null;
+  unit_hash: string | null;
+  document_id: number | null;
+  document_version_id: number | null;
+  version_no: number | null;
+  document_title: string | null;
+  doc_type: string | null;
+  assessment: string | null;
+  assessed_by: string | null;
+  assessment_meta: Record<string, unknown>;
+};
+
+export type ClaimEvidenceResponse = {
+  claim_id: number;
+  field_key: string;
+  value: unknown;
+  unit: string | null;
+  status: string;
+  evidence: ClaimEvidenceUnit[];
+};
+
 export type ReconciliationAssessment = {
   id: number;
   product_id: number;
@@ -343,7 +372,13 @@ export type PublicPassport = {
   };
   blocks: Record<
     string,
-    { fields: Record<string, PassportField>; verified: number; total: number }
+    {
+      fields: Record<string, PassportField>;
+      verified: number;
+      total: number;
+      /** Fields the corpus knows but this snapshot does not publish, by block. */
+      under_review?: string[];
+    }
   >;
   completeness_pct: number;
   status_disclosures: string[];
@@ -352,6 +387,16 @@ export type PublicPassport = {
   /** Source & Gap X-Ray: per-field document names/types/refs (never passages). */
   sources?: Record<string, PassportSource[]>;
 };
+
+/**
+ * QR PNG for the stable public passport id (`GET /api/passport/{public_id}/qr.png`).
+ *
+ * The image is a pure function of the stable id, so a printed code keeps
+ * resolving after a re-publish. Public endpoint — no auth.
+ */
+export function passportQrUrl(publicId: string): string {
+  return `${API_BASE}/api/passport/${encodeURIComponent(publicId)}/qr.png`;
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
@@ -381,6 +426,8 @@ function post<T>(path: string, body?: unknown): Promise<T> {
 export const api = {
   claims: () =>
     call<{ claims: Claim[] }>(`/api/products/${PRODUCT_ID}/claims`),
+  claimEvidence: (claimId: number) =>
+    call<ClaimEvidenceResponse>(`/api/claims/${claimId}/evidence`),
   assessments: () =>
     call<{ reconciliation_assessments: ReconciliationAssessment[] }>(
       `/api/reconciliation-assessments?product_id=${PRODUCT_ID}`,
