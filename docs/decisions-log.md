@@ -218,3 +218,42 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Result (2026-11-28):** `cd backend && uv run pytest` → **130 passed**; `uv run ruff check .` → clean; `scripts/verify_real_corpus.py` → **GATE: PASS**.
 **Date:** 2026-11-28. **Supersedes:** the "seed itself is unchanged" note in D-019 and the P1 seed-documents clause of the build plan.
+
+## D-021 — `LLM_PROFILE=openrouter` is wired to real structured extraction
+
+**Decision:** The generative provider is no longer a stub. `backend/app/providers/llm.py:OpenRouterLLM` implements the existing `LLMProvider.extract_claims(units, part_number, doc_type)` contract against OpenRouter `/chat/completions` with `response_format: {type: json_schema, strict: true}` over the 25-field DPP set, `temperature: 0`, and `provider.require_parameters: true` so a host that ignores the schema fails the call instead of answering loosely.
+
+1. **Provenance is enforced outside the model.** Each returned claim must cite an `evidence_unit_id` from the units supplied in that request; candidates naming an unknown field or an unsupplied unit are dropped with a warning. The model can propose a value for a passage, never invent a source, and the claim still lands as `extracted`/`needs_review` — approval stays human-only (D-017).
+2. **Gaps stay gaps.** `value: null` is coerced to a gap signal (`is_gap=true`), never a claim value.
+3. **Outage degrades, it does not stop ingestion.** HTTP/parse failure logs `last_error`, sets `degraded=true`, and falls back to the deterministic extractor for that document (D-004 ladder). `mock` and `off` are untouched; `openrouter` without `OPENROUTER_API_KEY` resolves to `OffLLM` with a warning, never a fabricated client.
+4. **Model default:** `qwen/qwen3.8-27b` (`OPENROUTER_MODEL` overrides; owner-selected 2026-11-28 — it advertises structured outputs, so it takes the guarded first attempt with no routing retry). The comparison that informed the choice: Chosen from a measured 2026-10 comparison of cheap models on strict-schema extraction: GPT-6 Luna at `reasoning.effort: none` reached 99.4–99.7% fully-correct records at ~$0.12 per 1,000 documents; Claude Haiku 5.5 was equally accurate at ~$0.24 and is the fallback recommendation when French prose extraction quality matters more than cost; Gemini 3.8 Flash made no errors in that test at roughly 10–20× the price. Wrong values remain the real risk, which is why the deterministic fallback and the human gate stay in place.
+5. **Covered by tests** (`tests/test_openrouter_provider.py`): request shape (strict schema, field enum, temperature, require_parameters, units as data), provenance binding, unknown-field/foreign-unit rejection, gap coercion, 5xx and non-JSON fallback, candidate-shape parity with `MockLLM`, glossary parity with `review.FIELD_BLOCKS`, settings resolution, and one end-to-end ingestion through the real pipeline with a mocked transport.
+
+**Rationale:** AGENTS.md requires provider boundaries and no fabricated claims; the demo needed actual model-driven extraction rather than only AI-shaped seams, and the trust boundary must not move. **Supersedes:** D-013 item 1 ("`LLM_PROFILE=openrouter` is not wired in P3").
+**Date:** 2026-11-28.
+
+**D-021 addendum (owner-selected model, 2026-11-28):** the default extraction model is **`qwen/qwen3.8-27b`** (`OPENROUTER_MODEL` overrides) and `reasoning` is requested **off** (`OPENROUTER_REASONING_ENABLED=true` to turn it on). Measured on the AMB-230 sample through this provider: reasoning on cost $0.0169 for two evidence units and dropped the `supplier_lot` 0 % / 8.6 kg CO2e row; reasoning off cost $0.0016 and returned the typical *and* lot values with correct scopes. The demo's central beat depends on the per-lot rows, so the cheaper setting is also the more complete one here. The comparison table above is retained because it explains why this model was chosen over Luna/Haiku, not because those measured better.
+
+## D-022 — UI flow story diagram added to the frontend spec
+
+**Decision:** `specs/frontend-specification.md` gains a **UI flow (story)** section: two Mermaid diagrams (the operator/buyer story across `/`, `/evidence`, publish, `/change`, `/passport/{public_id}`, and the publish/re-publish versioning path) plus an eight-step prose walkthrough. The section restates only behaviour already specified in the routes, `specs/overview.md` beat sheet and `docs/decisions-log.md`; it adds no route, endpoint or rule.
+**Rationale:** The four route descriptions read as parallel feature lists, so the end-to-end operator story (upload → review → gated publish → buyer → change → re-publish) and the human-only decision points were only recoverable by reading the beat sheet beside the spec. One diagram makes the ownership boundary visible: the agent arrow ends at a report, and the flip/publication arrows are deterministic or human.
+**Note (unresolved naming):** `specs/overview.md` beat 3 calls `/evidence` the "Review Center"; the diagram uses the route's spec name (**Evidence Intelligence**, where review actions live) and does not introduce a third name. If the owner prefers "Review Center" as the user-facing label, the frontend spec should adopt it in one place rather than both.
+**Date:** 2026-11-28. **Supersedes:** none (documentation only).
+
+## D-023 — Storyline diagram added to the overview beat sheet
+
+**Decision:** `specs/overview.md` gains a **Storyline (visual)** section between the demo beat sheet and the acceptance trace: a role table (operator / buyer / supplier / Change Impact Agent — wants vs. obstacle), a Mermaid `timeline` of the six acts, and a six-line story spine (`flowchart LR`). It restates the beat sheet's beats and the facts already established by D-007/D-020 (1.24 vs 1.42 kg, supplier-typical 30 %, rev2026-05 per-lot rule, lot 26-0611 at 0 % / 8.6 kg CO2e per kg, UAE-cast billet per CU-26-0611).
+**Rationale:** The beat sheet is a shot list; it does not say what the story is *about* or where it turns. The arc names the conflict (a draft value with no other document behind it, then an applicability change) and keeps the ownership boundary visible — the agent's line ends at a report, and the flip/publication are deterministic or human.
+**Constraint honoured:** roles only, no invented people, names, quotes or evidence; every value in the diagram appears in an existing spec or audit entry.
+**Date:** 2026-11-28. **Supersedes:** none (documentation only).
+
+## D-022 — Recycled content is normalized to percent on every extraction path
+
+**Date:** 2026-11-28. **Supersedes:** nothing; completes D-021.
+
+**Decision:** `recycled_content` is normalized by deterministic code, not by the model. `normalize_recycled_content` in `ingestion/extraction.py` (a bare fraction ≤ 1 with no `%` in its source text is a proportion, so `0.3` → `30`) is now called by both the rule extractor and `OpenRouterLLM._candidates`, which also forces `unit = "%"`.
+
+**Rationale:** the LLM path bypassed the rule extractor's normalization, so the DPP draft's `0.3` became a claim of `0.3 %` and raised a conflict against the fiche's `30 %`. Percent semantics are deterministic validation, which policy §7 keeps out of the LLM.
+
+**Measured (six real AMB-230 documents, `qwen/qwen3.8-27b`, reasoning off, $0.0166 total):** before the fix the model run produced 5 conflict rows; after it, `recycled_content` no longer conflicts and both sources agree on `30`. Five conflict rows remain on `manufacturer`, `filler_metal`, `hs_code`, `manufacturing_site` and `supplier_site` — all cross-document representation variants (`ER4043` vs `TIG rod ER4043`, `7616.99` vs `7616.99 (suggested)`, `Stratford, ON` vs `Stratford, Ontario`, `Québec` vs `Canada (Québec)`, plus `Alumarel inc.` mis-read as the product manufacturer). Only `net_mass_kg` is a real disagreement; the others are cosmetic and would be removed by canonicalizing one claim per field before conflict detection, which is **not** implemented and needs an owner decision because it changes what the review queue shows.

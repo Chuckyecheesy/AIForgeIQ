@@ -10,6 +10,18 @@ yields RuleGrader with no remote client constructed.
 from __future__ import annotations
 
 from backend.app.providers.judge import RuleGrader, get_judge
-from backend.app.providers.llm import MockLLM, OffLLM, get_llm_provider
+from backend.app.providers.llm import (
+    MockLLM,
+    OffLLM,
+    OpenRouterLLM,
+    get_llm_provider,
+)
 
-__all__ = ["MockLLM", "OffLLM", "RuleGrader", "get_judge", "get_llm_provider"]
+__all__ = [
+    "MockLLM",
+    "OffLLM",
+    "OpenRouterLLM",
+    "RuleGrader",
+    "get_judge",
+    "get_llm_provider",
+]

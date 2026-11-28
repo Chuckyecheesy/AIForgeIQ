@@ -378,6 +378,22 @@ def _clean_text_value(raw: str) -> str | None:
     return joined or None
 
 
+def normalize_recycled_content(value, raw: str):
+    """Normalize recycled content to whole percent (``0.3`` -> ``30``).
+
+    A bare fraction (<= 1) with no percent sign in its source text is a
+    proportion, not a percentage. Every extraction path must apply this rule:
+    when the LLM path skipped it, the DPP draft's ``0.3`` competed with the
+    supplier's ``30 %`` and raised a false conflict (``docs/decisions-log.md``
+    D-021 addendum). Non-numeric values pass through untouched.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return value
+    if "%" not in (raw or "") and value <= 1:
+        return round(float(value) * 100, 4)
+    return value
+
+
 def _build_candidate(rule, raw: str, evidence_unit: dict):
     field_key, kind, unit_hint = rule
     raw = (raw or "").strip()
@@ -403,8 +419,7 @@ def _build_candidate(rule, raw: str, evidence_unit: dict):
         if value is None:
             return None
         if field_key == "recycled_content":
-            if "%" not in raw and value <= 1:
-                value = round(value * 100, 4)
+            value = normalize_recycled_content(value, raw)
             unit_name = "%"
         else:
             unit_name = unit_hint
