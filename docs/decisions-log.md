@@ -179,3 +179,11 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Status:** red baseline committed; implementation follows on this branch as D-019.
 **Date:** 2026-11-28. **Supersedes:** none (extends D-016's actor guard to the tool boundary).
+
+## D-020 — Origin/tariff evidence stated explicitly, with the determination boundary
+
+**Decision:** `docs/origin-and-tariff-evidence.md` records how the existing mechanism answers the North American material-origin question (seven origin fields; per-claim `evidence_scope` product_level/supplier_lot/supplier_typical/unknown; version-pinned verbatim provenance; conflicts and gaps as first-class outputs; human-only verification; gated immutable publication; deterministic change-impact flip), and states the boundary in one place: no rules-of-origin or regional-value-content calculation, no HTS classification determination, no certificate-of-origin generation/signature/filing, no duty computation, no broker or customs integration. `README.md` links the document and carries the one-sentence framing. Numbered D-020 because D-019 is reserved by the Phase 5 implementation entry above.
+
+**Rationale:** the corpus is built around exactly this failure — `AMB_Series_Product_Overview.pdf` advertises a "100% North American supply chain" while mill cert CU-26-0611 records UAE-cast billet for the May-2026 lot, and the origin tracker's melt/cast column is empty — yet no document connected that evidence chain to the tariff question. The mechanism was invisible, and the out-of-scope line read as an absence rather than a deliberate liability boundary. Documentation only: no spec text changed, no code changed, and the recommended origin beat in `specs/overview.md` is left for the spec owner to approve.
+
+**Date:** 2026-11-28. **Supersedes:** none.
