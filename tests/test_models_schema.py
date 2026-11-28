@@ -32,6 +32,7 @@ EXPECTED_COLUMNS = {
         "topic",
         "profile",
         "provider",
+        "requested_provider",
         "status",
         "result_count",
         "created_documents",

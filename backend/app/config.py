@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # (NIMBLE_API_KEY et al.) stay in the environment web_router reads itself —
     # they are never settings here and never logged.
     web_research_profile: Literal["off", "webrouter"] = "off"
+    # Which WebRouter backend serves the run. ``auto`` follows WebRouter's
+    # benchmark order and can rotate between keyless backends, so pinning this
+    # (e.g. "nimble") is what makes a run's recorded provider reproducible.
+    web_research_provider: str = "auto"
     web_research_max_results: int = 5
     web_research_timeout_seconds: float = 20.0
     web_research_chunk_chars: int = 4000

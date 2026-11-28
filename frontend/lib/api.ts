@@ -67,6 +67,70 @@ export type Calculation = {
   inputs: CalculationInput[];
 };
 
+export type ResearchSource = {
+  url: string;
+  title: string;
+  host: string;
+  provider: string;
+  published_date: string | null;
+  content_format: string;
+  content_source: "extract" | "search";
+  sha256: string;
+  document_id: number;
+  version_id: number;
+  evidence_ids: number[];
+  unit_count: number;
+  retrieved_at: string;
+  reused: boolean;
+};
+
+export type ResearchFailure = {
+  url: string | null;
+  error: string;
+  kind: string | null;
+};
+
+export type ResearchResult = {
+  result: "ok" | "no_results" | "provider_off" | "provider_error";
+  research_run_id: number;
+  query: string;
+  topic: string;
+  profile: string;
+  provider: string;
+  requested_provider: string | null;
+  retrieved_at: string;
+  sources: ResearchSource[];
+  failures?: ResearchFailure[];
+  skipped?: { url: string; reason: string }[];
+  created_documents?: number;
+  reused_documents?: number;
+  error?: string | null;
+};
+
+export type ResearchRunRecord = {
+  id: number;
+  product_id: number | null;
+  query: string;
+  topic: string | null;
+  profile: string | null;
+  provider: string | null;
+  requested_provider: string | null;
+  status: string | null;
+  result_count: number | null;
+  created_documents: number | null;
+  document_version_ids: number[];
+  error: string | null;
+  created_at: string | null;
+};
+
+export type ResearchListing = {
+  runs: ResearchRunRecord[];
+  topics: string[];
+  profile: string;
+  provider: string;
+  backends: string[];
+};
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -114,4 +178,12 @@ export const api = {
       actor: "operator",
       human_name: "operator",
     }),
+  research: () => call<ResearchListing>("/api/research"),
+  runResearch: (body: {
+    query: string;
+    product_id?: number;
+    topic?: string;
+    max_results?: number;
+    provider?: string;
+  }) => post<ResearchResult>("/api/research", body),
 };

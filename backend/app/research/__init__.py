@@ -22,6 +22,7 @@ from backend.app.research.providers import (
     WebResearchProvider,
     WebRouterResearchProvider,
     get_web_research_provider,
+    selectable_backends,
 )
 from backend.app.research.service import (
     MAX_RESULTS_LIMIT,
@@ -48,4 +49,5 @@ __all__ = [
     "build_index_units",
     "get_web_research_provider",
     "iter_chunks",
+    "selectable_backends",
 ]

@@ -97,12 +97,16 @@ class WebResearchService:
         max_results: int = 5,
         timeout: float = 20.0,
         chunk_chars: int = 4000,
+        backends: tuple[str, ...] = (),
     ) -> None:
         self.provider = provider
         self.upload_dir = upload_dir
         self.max_results = max_results
         self.timeout = timeout
         self.chunk_chars = chunk_chars
+        # Selectable backends come from the provider package (search ∩ extract);
+        # empty under the off profile, where nothing may be pinned.
+        self.backends = tuple(backends)
 
     # ------------------------------------------------------------------ run
 
@@ -114,12 +118,14 @@ class WebResearchService:
         product_id: int | None = None,
         topic: str = "other",
         max_results: int | None = None,
+        provider: str | None = None,
     ) -> dict:
         normalized_query = " ".join((query or "").split())
         if not normalized_query:
             raise ValueError("query is required")
         if topic not in TOPICS:
             raise ValueError(f"topic must be one of {list(TOPICS)}")
+        pin = (provider or "").strip().lower() or None
         limit = int(max_results or self.max_results)
         limit = max(1, min(limit, MAX_RESULTS_LIMIT))
 
@@ -129,6 +135,7 @@ class WebResearchService:
             topic=topic,
             profile=self.provider.name,
             provider=self.provider.name,
+            requested_provider=pin or "auto",
             status="running",
             result_count=0,
             created_documents=0,
@@ -139,7 +146,7 @@ class WebResearchService:
 
         try:
             hits = self.provider.search(
-                normalized_query, max_results=limit, timeout=self.timeout
+                normalized_query, max_results=limit, timeout=self.timeout, provider=pin
             )
         except ResearchProviderError as exc:
             return self._finish_error(db, run, str(exc))
@@ -165,7 +172,7 @@ class WebResearchService:
         failures: list[dict] = []
         if urls:
             try:
-                outcome = self.provider.extract(urls, timeout=self.timeout)
+                outcome = self.provider.extract(urls, timeout=self.timeout, provider=pin)
             except ResearchProviderError as exc:
                 # Search snippets are the backend's own verbatim output, so the
                 # run can still yield evidence; the failure is reported, not hidden.
@@ -411,6 +418,7 @@ class WebResearchService:
             "topic": run.topic,
             "profile": run.profile,
             "provider": run.provider,
+            "requested_provider": run.requested_provider,
             "retrieved_at": retrieved_at,
             "sources": sources,
         }

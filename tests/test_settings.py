@@ -11,6 +11,21 @@ def test_defaults(isolated_env):
     assert settings.public_base_url == "http://localhost:3000"
 
 
+def test_cors_origins_alias_loopback_spellings_only():
+    from backend.app.main import cors_origins
+
+    # The dashboard is opened as either loopback spelling in practice; both must
+    # pass preflight, because a browser treats them as different origins.
+    assert cors_origins("http://localhost:3000") == [
+        "http://127.0.0.1:3000",
+        "http://[::1]:3000",
+        "http://localhost:3000",
+    ]
+    assert cors_origins("http://127.0.0.1:3000/") == cors_origins("http://localhost:3000")
+    # A deployed origin is allowed exactly as configured, never widened.
+    assert cors_origins("https://passports.example.com") == ["https://passports.example.com"]
+
+
 def test_env_provided_paths_are_used(isolated_env):
     from backend.app.config import Settings
 

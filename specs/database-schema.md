@@ -58,7 +58,7 @@ Publish action inserts a row; latest row for `public_id` is what the public endp
 `id` PK · `product_id` FK · `activity` · `actor` · `human_name` · `decision` ∈ `accept|override|reject|request_evidence|defer` (plus `edit` for the legacy edit path) · `previous_value` JSON · `proposed_value` JSON · `final_value` JSON · `reason` · `evidence_ids` JSON · `calculation_ids` JSON · `claim_id` FK nullable · `reconciliation_assessment_id` FK nullable · `at`.
 
 ### research_runs (D-027, append-only)
-`id` PK · `product_id` FK nullable · `query` · `topic` ∈ `origin|tariff|environmental|dpp|other` · `profile` (`off|webrouter`) · `provider` (who answered, or `off`) · `status` ∈ `running|ok|no_results|provider_off|provider_error` · `result_count` · `created_documents` · `document_version_ids` JSON (the `document_versions` acquired or reused) · `error` nullable · `created_at`.
+`id` PK · `product_id` FK nullable · `query` · `topic` ∈ `origin|tariff|environmental|dpp|other` · `profile` (`off|webrouter`) · `provider` (who answered, or `off`) · `requested_provider` (`auto` or the pinned slug; equal to `provider` when the pin held) · `status` ∈ `running|ok|no_results|provider_off|provider_error` · `result_count` · `created_documents` · `document_version_ids` JSON (the `document_versions` acquired or reused) · `error` nullable · `created_at`.
 One row per external research run. It records what was asked and what came back; acquired pages themselves live in `documents` (`doc_type="web_research"`), `document_versions` and `evidence` (`locator_type="web"`), so they keep the same immutable provenance as the corpus. A run never writes a claim (`specs/web-research.md`).
 
 ### Column additions (D-026)

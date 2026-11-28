@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import threading
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,8 +24,33 @@ from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
 from backend.app.models import Base, Evidence
 from backend.app.providers import get_judge, get_llm_provider
-from backend.app.research import WebResearchService, get_web_research_provider
+from backend.app.research import (
+    WebResearchService,
+    get_web_research_provider,
+    selectable_backends,
+)
 from backend.app.retrieval.indexing import BM25Index, VectorIndex
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def cors_origins(public_base_url: str) -> list[str]:
+    """Allowed browser origins for the operator dashboard.
+
+    ``PUBLIC_BASE_URL`` names one spelling of the local dashboard, but
+    ``localhost`` and ``127.0.0.1`` are different origins to a browser: opening
+    the panel on the other spelling used to fail its preflight and render
+    "Failed to fetch". Loopback spellings are therefore aliased; any other host
+    is allowed exactly as configured and nothing wider.
+    """
+    base = (public_base_url or "").rstrip("/")
+    origins = {base} if base else set()
+    parsed = urlparse(base)
+    if (parsed.hostname or "").lower() in LOOPBACK_HOSTS:
+        for alias in ("localhost", "127.0.0.1", "[::1]"):
+            netloc = f"{alias}:{parsed.port}" if parsed.port else alias
+            origins.add(f"{parsed.scheme}://{netloc}")
+    return sorted(origins)
 
 
 def _rebuild_bm25(db: Session) -> BM25Index:
@@ -89,11 +115,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_results=settings.web_research_max_results,
         timeout=settings.web_research_timeout_seconds,
         chunk_chars=settings.web_research_chunk_chars,
+        backends=selectable_backends(settings),
     )
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.public_base_url],
+        allow_origins=cors_origins(settings.public_base_url),
         allow_methods=["*"],
         allow_headers=["*"],
     )

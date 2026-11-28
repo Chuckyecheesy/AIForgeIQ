@@ -50,6 +50,24 @@ Only these surfaces are used (checked against `webrouter` 0.16.0):
 | `off` (default) | `OffWebResearchProvider`: `web_router` is **never imported**, no HTTP client is constructed, no remote call is attempted. `POST /api/research` returns `result="provider_off"`. |
 | `webrouter` | Live adapter. If the package is missing or `WebRouter` cannot be constructed, the factory logs a warning and returns the off provider — the API never fails to boot because of research. |
 
+## Backend selection (deterministic provenance)
+
+With `auto`, WebRouter walks its benchmark order and falls back to whichever keyless tier answers, so two identical runs can legitimately be served by different backends (observed live: Jina on one run, Nimble on the next). The layer therefore separates the two facts:
+
+- **`requested_provider`** — what the run asked for: `auto` (default, from `WEB_RESEARCH_PROVIDER`) or a pinned slug.
+- **`provider`** — who actually answered, taken from the response.
+
+Pinning the backend (env `WEB_RESEARCH_PROVIDER` or the per-run `provider` field) makes those two equal and the run reproducible.
+
+The selectable set is **derived from the installed package, never hardcoded**, and a pin must satisfy two conditions:
+
+1. **Both legs.** `available_providers() ∩ available_extract_providers()` — a search-only backend (e.g. `brave`) would fail its own fetch step, and an extract-only backend (e.g. `jina`) cannot search at all.
+2. **Configured.** `configured_providers()` ∩ `configured_extract_providers()` — naming a backend WebRouter holds no key for raises `ConfigurationError` ("No API key for provider 'nimble'"). WebRouter's **keyless tiers are reachable only through `auto`**, never by name, so offering an unconfigured backend in a picker would be a trap.
+
+`auto` is always offered; it is the only route to the keyless backends. On a machine with no provider keys the list is therefore just `['auto']`, and once `NIMBLE_API_KEY` is present it becomes `['auto', 'nimble']` (verified live). Under the off profile the list is empty and nothing can be pinned. A provider outside the list is rejected with `400` **before** any call is made, and an env pin that has no usable credentials logs a startup warning naming the selectable set.
+
+Live behaviour observed on `webrouter` 0.16.0 (no keys): `auto` runs answered by `nimble` and by `jina` on different runs (which is exactly why the pin exists), while a run pinned to the unconfigured `nimble` failed with `provider_error` recording `requested_provider="nimble"`, `provider="webrouter"`, zero sources and the exact `NIMBLE_API_KEY` remedy — no fabricated result.
+
 Per-run degradation inside `webrouter`:
 
 - **Extract fails, search succeeded** → the search snippet/`content` per result is used (`content_source="search"`), the failure is listed in `failures`; nothing is invented.
@@ -77,10 +95,12 @@ Each acquired page becomes an ordinary corpus record, so every existing mechanis
 
 ```jsonc
 // request
-{ "query": "CBAM embedded emissions aluminium", "product_id": 1, "topic": "environmental", "max_results": 5 }
+{ "query": "CBAM embedded emissions aluminium", "product_id": 1, "topic": "environmental",
+  "max_results": 5, "provider": "nimble" }   // provider omitted → WEB_RESEARCH_PROVIDER
 // response (success)
 { "result": "ok", "research_run_id": 3, "query": "…", "topic": "environmental",
-  "profile": "webrouter", "provider": "nimble", "retrieved_at": "2026-11-28T12:00:00+00:00",
+  "profile": "webrouter", "provider": "nimble", "requested_provider": "nimble",
+  "retrieved_at": "2026-11-28T12:00:00+00:00",
   "sources": [ { "url": "https://…", "title": "…", "host": "…", "provider": "nimble",
                  "published_date": null, "content_format": "markdown", "content_source": "extract",
                  "sha256": "…", "document_id": 12, "version_id": 12, "evidence_ids": [88, 89],
@@ -91,20 +111,33 @@ Each acquired page becomes an ordinary corpus record, so every existing mechanis
 { "result": "provider_off" | "no_results" | "provider_error", "error": "…", "sources": [], … }
 ```
 
-`topic` ∈ `origin | tariff | environmental | dpp | other` (labels provenance only; the query is never rewritten). `max_results` is clamped to `1..20`. Blank query or unknown topic → `400 {detail}`.
+`topic` ∈ `origin | tariff | environmental | dpp | other` (labels provenance only; the query is never rewritten). `max_results` is clamped to `1..20`. `provider` pins the backend for this run (case-insensitive slug from the listing's `backends`). Blank query, unknown topic, or an unpinnable provider → `400 {detail}`.
 
-`GET /api/research?product_id=&topic=` — run history (status, provider, counts, acquired version ids, error) plus `topics` and the active `profile`.
+`GET /api/research?product_id=&topic=` — run history (status, `provider` that answered, `requested_provider`, counts, acquired version ids, error) plus `topics`, the active `profile`, the default `provider` and the selectable `backends`.
 
 ## Configuration
 
 | Var | Default | Meaning |
 | --- | --- | --- |
 | `WEB_RESEARCH_PROFILE` | `off` | `off` \| `webrouter` |
+| `WEB_RESEARCH_PROVIDER` | `auto` | Default backend for a run; pin a configured slug so `provider` is reproducible. A pin with no key fails loudly (ApiError → `provider_error`), it does not silently fall back |
 | `WEB_RESEARCH_MAX_RESULTS` | `5` | Default result count (clamped 1–20) |
 | `WEB_RESEARCH_TIMEOUT_SECONDS` | `20` | Per-call timeout passed to WebRouter |
 | `WEB_RESEARCH_CHUNK_CHARS` | `4000` | Evidence unit size for acquired pages |
 | `NIMBLE_API_KEY` | unset | Read **by the `webrouter` package itself**, never by this app or its settings. Optional: WebRouter's base install searches and extracts on its keyless tiers. Never logged, never committed. |
 
+## Operator UI — `/research` (D-028)
+
+`frontend/app/research/page.tsx` is the operator panel over these endpoints; the endpoints stay the only surface (the page holds no rules of its own):
+
+- **Run form:** query, topic (from the listing), backend (from `backends`, defaulting to the active `WEB_RESEARCH_PROVIDER`; `auto` is labelled as WebRouter order), max results (1–20). The run posts `product_id` = the demo product so acquired evidence is scoped like the corpus.
+- **Result:** status badge (`ok | no_results | provider_off | provider_error`), the backend that answered with `(requested …)` when it differs from the pin, run id and retrieval timestamp, and a plain-language note per status — including "nothing was invented in its place" for a provider failure.
+- **Source cards:** title linking to the URL, host, retrieval timestamp, `content_source` + format, evidence-unit count, document/version ids, truncated content SHA-256 (full value in the link title), evidence ids, and a `reused` badge for identical content already ingested.
+- **Failures / skips:** per-URL fetch failures and empty pages are listed, never hidden.
+- **Recent runs table:** query, topic, status, `provider` (with requested when different), source counts, timestamp — the audit trail an operator needs to know what was fetched and by whom.
+
+The panel states the boundary in the page itself: research never creates or approves a claim; the operator reads the source and enters a claim by hand against the evidence unit. It is internal-operator UI only and is not linked from the public passport.
+
 ## Tests (`tests/test_web_research.py`, offline, deterministic)
 
-`test_off_profile_imports_no_web_router`, `test_research_acquires_pages_as_evidence_never_claims` (provenance, storage, indexing, zero claims/passports), `test_identical_pages_are_reused_not_duplicated`, `test_provider_failure_is_recorded_not_papered_over`, `test_off_profile_reports_provider_off_without_side_effects`, `test_research_rejects_blank_query_and_unknown_topic`, `test_search_snippet_is_used_when_extraction_fails`, `test_chunks_keep_verbatim_offsets_and_respect_boundaries`, `test_webrouter_adapter_maps_the_verified_contract` (fake `web_router` module: call kwargs `max_results`/`timeout`/`data_apis=False`, `format="markdown"`, response mapping, failure mapping), `test_webrouter_failure_degrades_to_off`, `test_max_results_is_clamped`.
+`test_off_profile_imports_no_web_router`, `test_research_acquires_pages_as_evidence_never_claims` (provenance, storage, indexing, zero claims/passports), `test_identical_pages_are_reused_not_duplicated`, `test_provider_failure_is_recorded_not_papered_over`, `test_off_profile_reports_provider_off_without_side_effects`, `test_research_rejects_blank_query_and_unknown_topic`, `test_search_snippet_is_used_when_extraction_fails`, `test_chunks_keep_verbatim_offsets_and_respect_boundaries`, `test_webrouter_adapter_maps_the_verified_contract` (fake `web_router` module: call kwargs `provider`/`max_results`/`timeout`/`data_apis=False`, `format="markdown"`, response mapping, failure mapping, per-call pin override), `test_webrouter_failure_degrades_to_off`, `test_max_results_is_clamped`, `test_answering_backend_is_recorded_not_the_adapter_name`, `test_pinned_provider_is_sent_on_both_legs_and_recorded`, `test_unpinnable_provider_is_rejected_before_any_call`, `test_selectable_backends_come_from_the_installed_package` (off → empty; no configured key → only `auto`; configured `nimble` on both legs → offered; extract-only `jina` never offered), `test_research_listing_exposes_backends_and_default_provider`.

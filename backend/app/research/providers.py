@@ -71,14 +71,28 @@ class ExtractOutcome:
 
 @runtime_checkable
 class WebResearchProvider(Protocol):
-    """Search + fetch seam implemented by WebRouter and by the offline stand-in."""
+    """Search + fetch seam implemented by WebRouter and by the offline stand-in.
+
+    ``provider`` pins the backend for this call (``None`` = the provider's own
+    default). That is what makes a run's recorded provider stable: without a
+    pin, WebRouter's ``auto`` order picks whichever backend answers first.
+    """
 
     name: str
 
-    def search(self, query: str, *, max_results: int, timeout: float) -> list[SearchHit]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_results: int,
+        timeout: float,
+        provider: str | None = None,
+    ) -> list[SearchHit]:
         ...
 
-    def extract(self, urls: list[str], *, timeout: float) -> ExtractOutcome:
+    def extract(
+        self, urls: list[str], *, timeout: float, provider: str | None = None
+    ) -> ExtractOutcome:
         ...
 
 
@@ -91,10 +105,19 @@ class OffWebResearchProvider:
 
     name = "off"
 
-    def search(self, query: str, *, max_results: int, timeout: float) -> list[SearchHit]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_results: int,
+        timeout: float,
+        provider: str | None = None,
+    ) -> list[SearchHit]:
         return []
 
-    def extract(self, urls: list[str], *, timeout: float) -> ExtractOutcome:
+    def extract(
+        self, urls: list[str], *, timeout: float, provider: str | None = None
+    ) -> ExtractOutcome:
         return ExtractOutcome(provider=self.name)
 
     def close(self) -> None:  # parity with the live provider's lifecycle
@@ -115,6 +138,7 @@ class WebRouterResearchProvider:
     name = "webrouter"
 
     def __init__(self, *, provider: str = "auto") -> None:
+        self.default_provider = provider or "auto"
         try:
             from web_router import WebRouter, WebRouterError
         except ImportError as exc:  # pragma: no cover - exercised by the off profile
@@ -129,10 +153,18 @@ class WebRouterResearchProvider:
                 f"WebRouter could not be initialized: {exc}"
             ) from exc
 
-    def search(self, query: str, *, max_results: int, timeout: float) -> list[SearchHit]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_results: int,
+        timeout: float,
+        provider: str | None = None,
+    ) -> list[SearchHit]:
         try:
             response = self._router.search(
                 query,
+                provider=provider or self.default_provider,
                 max_results=max_results,
                 timeout=timeout,
                 data_apis=False,
@@ -150,13 +182,16 @@ class WebRouterResearchProvider:
             for result in response.results
         ]
 
-    def extract(self, urls: list[str], *, timeout: float) -> ExtractOutcome:
+    def extract(
+        self, urls: list[str], *, timeout: float, provider: str | None = None
+    ) -> ExtractOutcome:
         targets = [url for url in urls if url]
         if not targets:
             return ExtractOutcome(provider=self.name)
         try:
             response = self._router.extract(
                 targets,
+                provider=provider or self.default_provider,
                 format="markdown",
                 timeout=timeout,
                 data_apis=False,
@@ -188,13 +223,54 @@ class WebRouterResearchProvider:
             closer()
 
 
+def selectable_backends(settings) -> tuple[str, ...]:
+    """Backends this deployment can actually pin, straight from WebRouter.
+
+    A pin must (a) be able to serve **both** legs — a search-only backend would
+    fail its own fetch step — and (b) be **configured**, i.e. its key is present.
+    Naming a backend WebRouter holds no key for raises ``ConfigurationError``
+    (Nimble's keyless tier is reachable only through ``auto``), so offering it in
+    a picker would be a trap. ``configured_providers()`` is therefore intersected
+    with the available search/extract sets instead of being hardcoded.
+
+    Empty under the off profile, which also keeps that profile free of any
+    ``web_router`` import.
+    """
+    if getattr(settings, "web_research_profile", "off") != "webrouter":
+        return ()
+    try:
+        from web_router import (
+            available_extract_providers,
+            available_providers,
+            configured_extract_providers,
+            configured_providers,
+        )
+    except ImportError:  # pragma: no cover - the factory degrades instead
+        return ()
+    can_search = set(available_providers()) & set(configured_providers())
+    can_extract = set(available_extract_providers()) & set(configured_extract_providers())
+    pinnable = can_search & can_extract
+    # ``auto`` is always selectable: it is the only route to the keyless tiers.
+    pinnable.add("auto")
+    return tuple(sorted(pinnable))
+
+
 def get_web_research_provider(settings) -> WebResearchProvider:
     """Resolve the provider from ``WEB_RESEARCH_PROFILE`` (default ``off``)."""
     profile = getattr(settings, "web_research_profile", "off")
     if profile != "webrouter":
         return OffWebResearchProvider()
+    pinned = getattr(settings, "web_research_provider", "auto") or "auto"
+    selectable = selectable_backends(settings)
+    if pinned != "auto" and selectable and pinned not in selectable:
+        logger.warning(
+            "WEB_RESEARCH_PROVIDER=%s has no usable credentials for both research legs; "
+            "runs pinned to it will fail. Selectable: %s",
+            pinned,
+            list(selectable),
+        )
     try:
-        return WebRouterResearchProvider()
+        return WebRouterResearchProvider(provider=pinned)
     except ResearchProviderError as exc:
         logger.warning(
             "WEB_RESEARCH_PROFILE=webrouter unavailable (%s); falling back to off", exc
@@ -212,4 +288,5 @@ __all__ = [
     "WebResearchProvider",
     "WebRouterResearchProvider",
     "get_web_research_provider",
+    "selectable_backends",
 ]

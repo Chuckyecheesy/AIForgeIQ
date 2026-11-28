@@ -4,6 +4,7 @@ export default function Home() {
   const experiences = [
     { route: "/", name: "Knowledge Workspace", note: "documents, uploads, versions" },
     { route: "/evidence", name: "Evidence Intelligence", note: "claims, provenance, conflicts" },
+    { route: "/research", name: "External Research", note: "regulation, origin, tariff sources" },
     { route: "/change", name: "Change Impact Center", note: "agent investigations" },
     { route: "/passport/:public_id", name: "Buyer Passport", note: "public allow-listed view" },
   ];
@@ -29,12 +30,18 @@ export default function Home() {
           </div>
         ))}
       </section>
-      <div className="mt-8 max-w-3xl">
+      <div className="mt-8 flex max-w-3xl flex-wrap gap-3">
         <Link
           href="/evidence"
           className="inline-block rounded border border-emerald-600/60 px-4 py-2 text-sm text-emerald-300"
         >
           Open evidence reconciliation and calculations
+        </Link>
+        <Link
+          href="/research"
+          className="inline-block rounded border border-sky-600/60 px-4 py-2 text-sm text-sky-300"
+        >
+          Open external web research
         </Link>
       </div>
     </main>

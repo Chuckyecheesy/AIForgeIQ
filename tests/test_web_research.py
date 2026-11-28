@@ -62,14 +62,18 @@ class FakeProvider:
         self.failures = tuple(failures)
         self.search_error = search_error
         self.calls: list[dict] = []
+        self.extract_calls: list[dict] = []
 
-    def search(self, query, *, max_results, timeout):
-        self.calls.append({"query": query, "max_results": max_results, "timeout": timeout})
+    def search(self, query, *, max_results, timeout, provider=None):
+        self.calls.append(
+            {"query": query, "max_results": max_results, "timeout": timeout, "provider": provider}
+        )
         if self.search_error is not None:
             raise self.search_error
         return self.hits
 
-    def extract(self, urls, *, timeout):
+    def extract(self, urls, *, timeout, provider=None):
+        self.extract_calls.append({"urls": list(urls), "timeout": timeout, "provider": provider})
         return ExtractOutcome(
             documents=tuple(self.documents), failures=self.failures, provider=self.name
         )
@@ -85,7 +89,7 @@ def _page(url, title, content):
     return ResearchDocument(url=url, title=title, content=content, provider="fake")
 
 
-def _app_with(provider, **overrides):
+def _app_with(provider, backends=(), **overrides):
     settings = Settings(_env_file=None, **overrides)
     app = create_app(settings)
     app.state.web_research = WebResearchService(
@@ -94,6 +98,7 @@ def _app_with(provider, **overrides):
         max_results=settings.web_research_max_results,
         timeout=settings.web_research_timeout_seconds,
         chunk_chars=settings.web_research_chunk_chars,
+        backends=backends,
     )
     return app
 
@@ -359,14 +364,31 @@ def test_webrouter_adapter_maps_the_verified_contract(monkeypatch):
     provider = WebRouterResearchProvider()
     hits = provider.search("aluminium tariff", max_results=3, timeout=7.5)
     outcome = provider.extract(["https://example.org/a", "https://example.org/b"], timeout=7.5)
+    # A per-call pin overrides the default backend on both legs.
+    provider.search("pinned", max_results=1, timeout=2.0, provider="nimble")
+    provider.extract(["https://example.org/a"], timeout=2.0, provider="nimble")
     provider.close()
 
     assert calls[0] == ("init", "auto")
-    assert ("search", "aluminium tariff", {"max_results": 3, "timeout": 7.5, "data_apis": False}) in calls
+    assert (
+        "search",
+        "aluminium tariff",
+        {"provider": "auto", "max_results": 3, "timeout": 7.5, "data_apis": False},
+    ) in calls
     assert (
         "extract",
         ["https://example.org/a", "https://example.org/b"],
-        {"format": "markdown", "timeout": 7.5, "data_apis": False},
+        {"provider": "auto", "format": "markdown", "timeout": 7.5, "data_apis": False},
+    ) in calls
+    assert (
+        "search",
+        "pinned",
+        {"provider": "nimble", "max_results": 1, "timeout": 2.0, "data_apis": False},
+    ) in calls
+    assert (
+        "extract",
+        ["https://example.org/a"],
+        {"provider": "nimble", "format": "markdown", "timeout": 2.0, "data_apis": False},
     ) in calls
     assert ("close",) in calls
     assert hits == [
@@ -394,6 +416,75 @@ def test_webrouter_failure_degrades_to_off(monkeypatch):
         Settings(_env_file=None, web_research_profile="webrouter")
     )
     assert isinstance(provider, OffWebResearchProvider)
+
+
+def test_pinned_provider_is_sent_on_both_legs_and_recorded():
+    provider = FakeProvider(
+        hits=[SearchHit("https://example.org/p", "P", "d", "c", provider="nimble")],
+        documents=[ResearchDocument("https://example.org/p", "P", "body", provider="nimble")],
+    )
+    app = _app_with(provider, backends=("auto", "nimble", "tavily"))
+    with TestClient(app) as client:
+        body = client.post(
+            "/api/research", json={"query": "tariff classification", "provider": "NIMBLE"}
+        ).json()
+        assert body["result"] == "ok"
+        assert body["provider"] == "nimble"
+        assert body["requested_provider"] == "nimble"
+        assert provider.calls[0]["provider"] == "nimble"
+        assert provider.extract_calls[0]["provider"] == "nimble"
+        run = client.get("/api/research").json()["runs"][0]
+        assert run["provider"] == "nimble"
+        assert run["requested_provider"] == "nimble"
+
+
+def test_unpinnable_provider_is_rejected_before_any_call():
+    provider = FakeProvider()
+    app = _app_with(provider, backends=("auto", "nimble"))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/research", json={"query": "origin rules", "provider": "brave"}
+        )
+        assert response.status_code == 400
+        assert "nimble" in response.json()["detail"]
+        assert provider.calls == []
+        assert client.get("/api/research").json()["runs"] == []
+
+
+def test_selectable_backends_come_from_the_installed_package(monkeypatch):
+    import web_router
+
+    from backend.app.research import selectable_backends
+
+    assert selectable_backends(Settings(_env_file=None, web_research_profile="off")) == ()
+
+    # No keys configured: only ``auto`` can serve both legs (keyless tiers are
+    # reachable through auto, never by name), so only auto is pinnable.
+    monkeypatch.setattr(web_router, "configured_providers", lambda: ["auto", "you-mcp"])
+    monkeypatch.setattr(web_router, "configured_extract_providers", lambda: ["auto", "jina"])
+    assert selectable_backends(
+        Settings(_env_file=None, web_research_profile="webrouter")
+    ) == ("auto",)
+
+    # A backend becomes pinnable only once its key is present on both legs.
+    monkeypatch.setattr(
+        web_router, "configured_providers", lambda: ["auto", "nimble", "you-mcp"]
+    )
+    monkeypatch.setattr(
+        web_router, "configured_extract_providers", lambda: ["auto", "jina", "nimble"]
+    )
+    live = selectable_backends(Settings(_env_file=None, web_research_profile="webrouter"))
+    assert live == ("auto", "nimble")
+    # jina extracts but cannot search, so it is never offered as a research pin.
+    assert "jina" not in live
+
+
+def test_research_listing_exposes_backends_and_default_provider():
+    app = _app_with(FakeProvider(), backends=("auto", "nimble"), web_research_provider="nimble")
+    with TestClient(app) as client:
+        listing = client.get("/api/research").json()
+        assert listing["backends"] == ["auto", "nimble"]
+        assert listing["provider"] == "nimble"
 
 
 def test_answering_backend_is_recorded_not_the_adapter_name():

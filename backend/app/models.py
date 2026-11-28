@@ -277,6 +277,9 @@ class ResearchRun(Base):
     topic: Mapped[str | None] = mapped_column(String, nullable=True)
     profile: Mapped[str | None] = mapped_column(String, nullable=True)
     provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The backend the run asked for ("auto" or a pinned slug); ``provider`` is
+    # who actually answered, so the two are recorded separately.
+    requested_provider: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str | None] = mapped_column(String, nullable=True)
     result_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_documents: Mapped[int | None] = mapped_column(Integer, nullable=True)

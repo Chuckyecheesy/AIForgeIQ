@@ -27,6 +27,10 @@ class ResearchRequest(BaseModel):
     product_id: int | None = None
     topic: str = "other"
     max_results: int | None = None
+    # Pin the backend for this run (any slug from GET /api/research "backends");
+    # omitted = WEB_RESEARCH_PROVIDER, whose default "auto" may rotate between
+    # keyless backends and therefore records whichever one answered.
+    provider: str | None = None
 
 
 def _iso(value):
@@ -41,6 +45,7 @@ def _run_payload(run: ResearchRun) -> dict:
         "topic": run.topic,
         "profile": run.profile,
         "provider": run.provider,
+        "requested_provider": run.requested_provider,
         "status": run.status,
         "result_count": run.result_count,
         "created_documents": run.created_documents,
@@ -68,6 +73,21 @@ def _index_new_evidence(request: Request, db: Session, sources: list[dict]) -> N
 @router.post("/api/research")
 def run_research(request: Request, payload: ResearchRequest):
     service: WebResearchService = request.app.state.web_research
+    settings = request.app.state.settings
+    provider = (
+        payload.provider or settings.web_research_provider or "auto"
+    ).strip().lower()
+    allowed = set(service.backends)
+    if allowed and provider not in allowed:
+        return JSONResponse(
+            {
+                "detail": (
+                    f"unsupported research provider '{provider}'; "
+                    f"choose one of {sorted(allowed)}"
+                )
+            },
+            status_code=400,
+        )
     db: Session = request.app.state.session_factory()
     try:
         try:
@@ -77,6 +97,7 @@ def run_research(request: Request, payload: ResearchRequest):
                 product_id=payload.product_id,
                 topic=payload.topic,
                 max_results=payload.max_results,
+                provider=provider,
             )
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
@@ -105,6 +126,8 @@ def list_research_runs(
                 "runs": [_run_payload(run) for run in runs],
                 "topics": list(TOPICS),
                 "profile": request.app.state.settings.web_research_profile,
+                "provider": request.app.state.settings.web_research_provider,
+                "backends": list(request.app.state.web_research.backends),
             }
         )
     finally:

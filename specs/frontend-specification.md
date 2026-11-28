@@ -22,6 +22,13 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - Completeness widget (dashboard + here): % verified of 25 fields + per-block bars + publish-gate readiness.
 - Manual-claim entry form (degraded-mode path; visible always): field picker, value, scope tag, optional evidence-unit link.
 
+### `/research` — External Research (operator, D-027/D-028)
+- Run form: query, topic (`origin | tariff | environmental | dpp | other`), backend selector (from `GET /api/research` `backends`; `auto` labelled as WebRouter order), max results 1–20. Posts `POST /api/research` with the demo `product_id`.
+- Result banner: `ok | no_results | provider_off | provider_error`, the backend that answered (with the requested pin when different), run id, retrieval timestamp, and a per-status note. `provider_error` reads "nothing was invented in its place".
+- Source cards: linked title, host, retrieval timestamp, `content_source`/format, evidence-unit count, document/version ids, truncated content SHA-256 (full value on hover), evidence ids, `reused` badge for identical content. The title is display-only and falls back to the host when the extracted title is unreadable (some backends return a PDF's title in a broken charset); the stored title is never rewritten.
+- Failures and skipped pages listed, never hidden; recent-runs table (query, topic, status, provider, counts, timestamp).
+- The page states the boundary inline: research never creates or approves a claim — the operator reads the source and enters a claim by hand against the evidence unit. Internal operator route only; never linked from the public passport.
+
 ### `/change` — Change Impact Center (operator)
 - Change event list (document, versions, status `pending_confirmation|investigating|report_ready|resolved`, timestamps); version-confirmation action for `pending_confirmation` events.
 - Investigation trace view: iteration-by-iteration tool calls (name → input → result summary) rendered from `agent_runs.trace` — the agent's thinking made visible (differentiator beat).
