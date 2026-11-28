@@ -9,7 +9,7 @@
 #     publish gate, approve one claim per block, resolve the mass conflict,
 #     enter purchase line items, run the deterministic calculations, publish,
 #     and verify the public projection + reconciliation/5-action audit.
-#   * degraded story (LLM_PROFILE=off, JEV_* unset): a document is uploaded and
+#   * degraded story (LLM_PROFILE=off): a document is uploaded and
 #     parsed but yields no claims; manual entry -> approve -> publish and the
 #     calculation engine still work.
 #
@@ -32,8 +32,6 @@ export DATABASE_PATH="$WORKDIR/db.sqlite"
 export UPLOAD_DIR="$WORKDIR/uploads"
 export PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://localhost:3000}"
 export LLM_PROFILE="${LLM_PROFILE:-mock}"
-# Standard RAG default: the optional Jev enhancement is never configured here.
-unset JEV_API_URL JEV_API_KEY JEV_PROFILE || true
 
 echo "== AIForgeIQ demo rehearsal =="
 echo "   LLM_PROFILE=$LLM_PROFILE  DB=$DATABASE_PATH"
@@ -407,11 +405,6 @@ def main() -> int:
     from backend.app.config import Settings
     from backend.app.main import create_app
     from backend.seed import run_seed
-
-    if any(name.startswith("JEV_") for name in os.environ):
-        check(False, "the JEV_* family must be unset for the demo")
-    print("PASS  no JEV_* configuration present (Standard RAG only)")
-    print()
 
     settings = Settings()
     run_seed(settings)

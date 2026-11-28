@@ -3,11 +3,6 @@
 A convenience composition of surfaces the workspace already renders one by one:
 per-product completeness/publish gate, processing activity counted from document
 versions, open conflicts, and the provider profiles that are **actually active**.
-
-The last part is the point. ``provider_status`` reports what answered, not what
-was requested: Jev is never constructed while its contract is unverified, so a
-requested ``JEV_PROFILE=jev`` is reported as the rule fallback *with a warning*
-rather than a profile that is silently not in effect (D-010, D-013).
 """
 
 from __future__ import annotations
@@ -24,11 +19,6 @@ from backend.app.models import Document, DocumentVersion, Product
 router = APIRouter()
 
 TERMINAL_INGEST = {"complete", "failed", "unparseable", "parked"}
-
-JEV_FALLBACK_WARNING = (
-    "JEV_PROFILE=jev requested, but the Jev contract is unverified: the deterministic "
-    "RuleGrader is active and no Jev client was constructed."
-)
 
 
 def _product_payload(session: Session, product: Product) -> dict:
@@ -71,10 +61,7 @@ def dashboard(request: Request):
         }
 
         status = provider_status(request.app.state.llm_provider, request.app.state.judge)
-        warnings: list[str] = []
-        if getattr(request.app.state.settings, "jev_profile", "rule") == "jev":
-            warnings.append(JEV_FALLBACK_WARNING)
-        status["warnings"] = warnings
+        status["warnings"] = []
 
         return JSONResponse(
             {

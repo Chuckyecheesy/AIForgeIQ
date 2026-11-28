@@ -131,7 +131,6 @@ def run_profile(profile: str) -> dict:
     settings = Settings(_env_file=REPO_ROOT / ".env").model_copy(
         update={
             "llm_profile": profile,
-            "jev_profile": "rule",
             "database_path": str(db_path),
             "upload_dir": str(temp_dir / "uploads"),
         }

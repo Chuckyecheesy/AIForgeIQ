@@ -1,7 +1,7 @@
 PDF_BYTES = b"%PDF-1.4\n%-offline boot bytes\n%%EOF\n"
 
 
-def test_app_boots_with_providers_off_and_jev_family_unset(isolated_env, monkeypatch):
+def test_app_boots_with_providers_off(isolated_env, monkeypatch):
     monkeypatch.setenv("LLM_PROFILE", "off")
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

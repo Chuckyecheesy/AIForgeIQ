@@ -80,8 +80,7 @@ def test_ask_grounded_citations(isolated_env, tmp_path):
         assert body["result"] == "ok"
         assert body["provider"] == "mock"
         assert body["provider_status"]["llm"] == "mock"
-        # The JEV_* family is unset in this fixture, so the judge is RuleGrader.
-        assert body["provider_status"]["jev"] == "rule"
+        assert body["provider_status"]["judge"] == "rulegrader"
 
         evidence = body["evidence"]
         assert evidence, "a grounded answer must return the context it answered from"
