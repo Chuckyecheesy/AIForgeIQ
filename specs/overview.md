@@ -8,7 +8,7 @@ Three intelligences: **Document** (structure scattered information), **Evidence*
 
 ## V0 scope (local-first hackathon prototype; brief §3–4)
 
-- **In scope:** one manufacturer tenant (Avonbrook Precision Works (Example) Inc.), one product (AMB-230), document upload/versioning (PDF/XLSX/webpage/plain-text), classification, structured extraction with provenance, RAG-Jev retrieval (BM25 + semantic + rule/Jev gating), claim lifecycle with human-only approval, deterministic completeness, immutable passport versions with public allow-list projection + QR, autonomous change-impact agent (read-only, recommends only).
+- **In scope:** one manufacturer tenant (Avonbrook Precision Works (Example) Inc.), one product (AMB-230), document upload/versioning (PDF/XLSX/webpage/plain-text), classification, structured extraction with provenance, Standard RAG retrieval (BM25 + semantic + RRF + standard reranking) with optional RAG-Jev enhancement, claim lifecycle with human-only approval, deterministic completeness, immutable passport versions with public allow-list projection + QR, autonomous change-impact agent (read-only, recommends only).
 - **Out of scope (brief §4):** multi-tenant production service, ERP integrations, supplier portal, online procurement, automated CUSMA/tariff/regulatory determinations, autonomous approval/publication, AWS Lambda/S3 implementation, OCR (image-only documents park as unparseable).
 - **Excluded hard privacy rule:** `99_Misc/HR_export_contacts_DO_NOT_SHARE.xlsx`, `01_Company/Profile/capability-statement-2026-DRAFT.docx`, internal ISO memos with PII. Never ingested, never public; seed-manifest allow-list enforced, tested.
 
@@ -31,7 +31,7 @@ Three intelligences: **Document** (structure scattered information), **Evidence*
 
 6. **Human decides:** operator reads the investigation trace + impact report, approves the corrected lot-level statement → **re-publish** creates passport v2. QR (same `public_id`) now serves v2 — buyers holding old prints are never stranded.
 
-**Degraded-mode fallback beat:** run the same flow with `LLM_PROFILE=off JEV_PROFILE=rule` — manual claim entry → approve → publish still works (rehearsed both ways). ATs use the synthetic 35%→20% fixture pair; this beat sheet uses the real corpus (see `docs/documentation-audit.md`).
+**Degraded-mode fallback beat:** run the same flow with `LLM_PROFILE=off` — once with `JEV_PROFILE=rule` and once with the **entire `JEV_*` env family unset** — manual claim entry → approve → publish still works (rehearsed all ways). ATs use the synthetic 35%→20% fixture pair; this beat sheet uses the real corpus (see `docs/documentation-audit.md`).
 
 ## Trace to acceptance
 

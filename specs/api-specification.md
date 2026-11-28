@@ -13,7 +13,8 @@ FastAPI on `:8000` (interactive docs `/docs`). Multipart uploads; JSON elsewhere
 | `POST /api/products/{id}/process` | Enqueue in-process background ingestion worker for all queued versions. Returns `{queued_versions:[…]}` immediately (no graph run in-request). |
 | `GET /api/products/{id}` | Product metadata + dashboard summary (completeness %, blocks verified/missing, open conflicts/gaps). |
 | `GET /api/products/{id}/claims` | Claims list with field_key, value, scope, status, origin, evidence ids, source_version; filter by `field_key` and `status`. |
-| `GET /api/search` | RAG-Jev retrieval: `?q=&product_id=&doc_type=` → fused (RRF) evidence units with provenance previews. |
+| `GET /api/search` | Standard RAG retrieval: `?q=&product_id=&doc_type=` → hybrid BM25+vector → RRF fusion → standard rerank → reranked evidence units with provenance previews. |
+| `POST /api/ask` | **Internal operator grounded-answer endpoint (R16; late-phase, cut-first; never public):** `{product_id, question, doc_type?, top_k?}` → Standard RAG retrieval → rerank → token-budget context selection → LLM answer with evidence citations; search-parity payload when `LLM_PROFILE=off`. |
 | `GET /api/claims/{id}/evidence` | Linked evidence units for a claim, each as `{evidence_id, locator, verbatim_text, text_en, assessment, assessed_by, unit_hash}`. |
 | `POST /api/claims` | Manual entry (degraded-mode path): `{product_id, field_key, value, evidence_scope, evidence_id?}` → claim with status `needs_review`. |
 | `POST /api/claims/{id}/approve` | Human approval → `verified`. Appends status history row. |
@@ -25,7 +26,7 @@ FastAPI on `:8000` (interactive docs `/docs`). Multipart uploads; JSON elsewhere
 | `GET /api/passport/{public_id}/qr.png` | QR PNG encoding `${PUBLIC_BASE_URL}/passport/{public_id}` (image/png, no auth, served from stable public_id; always targets the latest version). |
 | `GET /api/change-events` | List change events for a product (status, versions, timestamps). |
 | `GET /api/change-events/{id}` | Change-event detail: impact_report + agent_run trace stub (iteration summaries; full trace via `agent_runs.id` if needed for the Change Impact Center UI). |
-| `GET /api/dashboard` | Operator landing summary (products, processing activity, open conflicts/gaps, unpublishable blocks) — convenience composition of the above. |
+| `GET /api/dashboard` | Operator landing summary (products, processing activity, open conflicts/gaps, unpublishable blocks) + `provider_status` block reporting the active profiles (`{llm, jev}` — including a rule-fallback warning when `JEV_PROFILE=jev` was requested but keys/verification were missing) — convenience composition of the above. |
 
 The list is V0-complete; a mock LLM profile exists so every endpoint is testable offline. CORS: Next.js origin allowed.
 
@@ -49,6 +50,17 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "gap_disclosures":["country_of_metal_cast: under review"] }
 // publish gate failure
 { "detail":"publish gate: block Origin has no verified claim" }
+// POST /api/ask — request (internal operator endpoint, R16)
+{ "product_id":…, "question":"…", "doc_type":null, "top_k":20 }
+// POST /api/ask — response (LLM active; MockLLM keeps CI offline/deterministic)
+{ "answer":"…", "result":"ok",
+  "evidence":[{ "evidence_id":…, "locator":{…}, "preview":"…", "document_id":…, "version_no":… }],
+  "provider":"mock|openrouter|off",
+  "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule|jev" } }
+// POST /api/ask — response (LLM_PROFILE=off → search parity; evidence = retrieval results)
+{ "answer":null, "result":"provider_off",
+  "evidence":[…same shape as /api/search results…],
+  "provider":"off", "provider_status":{ "llm":"off", "jev":"rule|jev" } }
 ```
 
 ## Response conventions
@@ -56,9 +68,10 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
 - `already_ingested`, `needs_confirmation` flows use explicit result fields, not status codes, for operator-visible outcomes.
 - `approved/rejected/edited` store operator marker + timestamp, visible in claim history.
 - `POST /process` does not block: status only moves via the background worker.
+- `/api/ask` evidence text enters the LLM prompt as **data blocks**, never as instructions (same prompt-injection defense as everywhere else). The server-side **citation guard is deterministic**: any cited evidence ID outside the selected context set is stripped/reported — never passed through (no fabricated citations).
 
 ## Public vs internal separation (the security boundary)
 
 - Public (no auth, URL space `/api/passport/…`): `GET /api/passport/{public_id}`, `GET /api/passport/{public_id}/qr.png`.
-- Internal (dashboard; no auth in V0, but structure lives under `/api/*` distinct from public): everything else.
+- Internal (dashboard; no auth in V0, but structure lives under `/api/*` distinct from public): everything else — **including `POST /api/ask`, an internal operator endpoint that must never appear in the public passport URL space (R16)**.
 - Tests assert public responses never contain evidence text, internal doc markers ("DO NOT SHARE", "INTERNAL"), or agent reports (AT-015).

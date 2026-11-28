@@ -35,13 +35,14 @@ Copy `.env.example` to `.env`. Key switches:
 | Var | Purpose |
 | --- | --- |
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Generative LLM provider (structured claim extraction, agent reasoning) |
-| `JEV_API_URL`, `JEV_API_KEY` | Jev classification-model provider (RAG-Jev gate). Verify against official TypeSafe AI docs before use — the rule fallback is default |
+| `JEV_API_URL`, `JEV_API_KEY` | **Optional** Jev enhancement provider (RAG-Jev mode). Verify against official TypeSafe AI docs before use; unset means Standard RAG only (default, RuleGrader judge + StandardReranker) |
 | `LLM_PROFILE` | `mock` \| `openrouter` \| `off` — deterministic MockLLM for tests; `off` = degraded mode |
-| `JEV_PROFILE` | `rule` \| `jev` — RuleGrader fallback is deterministic and API-free |
+| `JEV_PROFILE` | `rule` (default; also when unset) \| `jev` — RuleGrader fallback is deterministic and API-free |
+| `RAG_CONTEXT_TOKEN_BUDGET` | **Optional** — token budget for whole-unit context selection (default `6000`) |
 | `PUBLIC_BASE_URL` | Base URL encoded into passport QR codes |
 | `DATABASE_PATH`, `UPLOAD_DIR` | SQLite DB path, upload root (both under gitignored `data/`) |
 
-Degraded ladder: Jev off → rule grading; OpenRouter off → manual claim entry; both off → ingestion + search + evidence inspection + manual verify/publish still work end-to-end.
+Degraded ladder: Standard RAG is the default and runs with the entire `JEV_*` family unset; OpenRouter off → manual claim entry; all providers off → ingestion + Standard RAG search (+ `/api/ask` search parity) + evidence inspection + manual verify/publish still work end-to-end.
 
 ## Ports
 

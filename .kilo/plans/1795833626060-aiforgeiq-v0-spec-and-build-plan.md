@@ -47,6 +47,7 @@ Repo state before this plan: empty git repo (no commits), `AIForgeIQ_Project_Bri
    - **Fallback:** deterministic rule-based evidence grading implementing the **same interface**; demo must never fail solely because Jev is down.
    - **OpenRouter** is the separate generative provider (structured DPP claim extraction, agent reasoning).
    - **Degraded mode:** with Jev AND OpenRouter unavailable, the app still supports ingestion, local retrieval, evidence inspection, and manual claim creation/verification.
+   - **Amendment (2026-11-28, D-010 — see `.kilo/plans/1795839299956-standard-rag-default-refactor-plan.md`):** the **candidate pool above is the "Standard RAG" default pipeline** (BM25+vector+RRF k=60+StandardReranker+ContextSelector); **Jev is demoted to an optional enhancement** (rerank scores + judge) behind the `Reranker`/`JevProvider` JSIs, never initialized when disabled and never required by the default path. "RAG-Jev" now names only the Jev-enhanced configuration. The original owner-confirmed definition text in this item is retained as the historical record describing that enhancement mode.
 4. **OpenRouter:** owner has key+credits; model id env-configured (`OPENROUTER_MODEL`), default chosen at build time from the current catalog (JSON-capable mid-tier); deterministic **MockLLM profile** for tests/rehearsal.
 5. **Timeline:** hard cutoff Nov 29 12:00; follow the brief's ordered build sequence (skeleton → parsing/versioning → extraction/evidence → review/passport → change agent → frontend integration → tests/rehearsal), checkpoint-gated, vertical slice front-loaded.
 6. **Spec corpus:** lean terse set (~14 docs, Part C Phase 0) as implementation source of truth; full PDF tree deferred.
@@ -80,17 +81,17 @@ Produce, terse (1–3 pp each), nothing source-code:
 
 ### Phase 1 — Skeleton & data spine
 - Monorepo: `backend/` (FastAPI, uv, ruff, pytest), `frontend/` (Next.js + TS + Tailwind), `seed/` (corpus manifest, mock webpage, AT fixtures), `data/` (gitignored: SQLite + uploads + Chroma), `scripts/`.
-- `.env.example`: `OPENROUTER_API_KEY, OPENROUTER_MODEL, JEV_API_URL, JEV_API_KEY, PUBLIC_BASE_URL=http://localhost:3000, DATABASE_PATH, UPLOAD_DIR, LLM_PROFILE=mock|openrouter|off, JEV_PROFILE=rule|jev`. (Env vars configure the **Jev model provider**; the retrieval architecture is always named **RAG-Jev** per Part B.3.)
+- `.env.example`: `OPENROUTER_API_KEY, OPENROUTER_MODEL, JEV_API_URL, JEV_API_KEY, PUBLIC_BASE_URL=http://localhost:3000, DATABASE_PATH, UPLOAD_DIR, LLM_PROFILE=mock|openrouter|off, JEV_PROFILE=rule|jev` — plus **`RAG_CONTEXT_TOKEN_BUDGET` (optional, default 6000)**. The `JEV_*` vars are **optional** (Jev enhancement only; unset = Standard RAG only; **no `TYPESAFE_API_KEY` ever**). (Amended per D-010: env vars configure the *optional Jev enhancement provider*; the default retrieval architecture is **Standard RAG**.)
 - SQLAlchemy models per `specs/database-schema.md` + `create_all` + seed script (`python -m backend.seed`) creating 1 manufacturer (Avonbrook), 1 product (AMB-230), fixture documents.
 - `POST /api/documents/upload` → immutable `document_versions` (sha256, stored bytes outside DB), `GET /api/documents`. Next.js runs, FastAPI runs, CORS wired. **Checkpoint: app runs locally.**
 - **Phase 1 truth-verification task (do early, results → audit-doc addendum):** PyMuPDF text-extract: `AMB-230_Product_Spec_Sheet.pdf`, both fiche PDFs, `CU-25-0187.pdf`, `CU-26-0611.pdf`, `AMB-230-D01_RevA.pdf`, `Quality_Policy_signed_2025.pdf`, `Certificat_ISO9001_Alumarel.pdf`, `AMB_Series_Product_Overview.pdf` (plus, opportunistically, `KDubHacks2026_Manufacturing_AI_Participant_FAQ.pdf` for submission/demo logistics only). Record actual values (mass, recycled %, carbon, cast country, cert IDs) in `seed/demo_data_manifest.md`. **Select the real change-trigger pair:** (a) fiche rev2025 → rev2026-05 if values differ; else (b) fiche-typical vs CU-26-0611 lot values; else (c) synthetic `supplier_declaration_v2` fixture (labeled DEMO FIXTURE) for the live demo. Automated ATs use synthetic v1/v2 (35%→20%) per Part B.1 regardless.
 
 ### Phase 2 — Parsing & local retrieval
 - Extractors: PDF (page-level text blocks), XLSX (sheet/row/cell provenance), webpage (httpx against mock page `seed/mock-site/amb-230.html` served statically), plaintext fallback (EML etc. optional).
-- Chunk → evidence-unit records (provenance + hash); Chroma collection + BM25 index over corpus; RRF search API (works with zero providers — degraded mode alive early). **Checkpoint: documents stored, versioned, full-text searchable.**
+- Chunk → evidence-unit records (provenance + hash); Chroma collection + BM25 index over corpus; RRF search API + **standard reranker + ContextSelector (token budget)** — zero-Jev operation (works with the entire `JEV_*` family unset). **Checkpoint: documents stored, versioned, full-text searchable.**
 
 ### Phase 3 — Extraction & evidence intelligence
-- LangGraph `ingestion_graph`: parse → classify (doc_type; irrelevant/noise → park with reason; PII-deny list enforced before indexing) → extract candidate claims per doc_type prompt (Pydantic structured output; French input → English value + original-text provenance) → RAG-Jev retrieve (BM25/vector → RRF → **Jev gate** with Choice/Score/Noul or rule fallback) → link evidence with support/contradict/insufficient assessment → validation pass (conflicts across claims — e.g., 1.24 vs 1.42 kg; gaps — `[TBD]`, missing lot evidence; applicability tags: supplier-typical vs product-level).
+- LangGraph `ingestion_graph`: parse → classify (doc_type; irrelevant/noise → park with reason; PII-deny list enforced before indexing) → extract candidate claims per doc_type prompt (Pydantic structured output; French input → English value + original-text provenance) → Standard RAG retrieve (BM25/vector → RRF → standard rerank) → link evidence with support assessment via `JevProvider.judge` (RuleGrader default, optional Jev) → validation pass (conflicts across claims — e.g., 1.24 vs 1.42 kg; gaps — `[TBD]`, missing lot evidence; applicability tags: supplier-typical vs product-level).
 - Processing model (architect decision): `POST /api/products/{id}/process` **does not run the graph in-request**; it queues an in-process background worker thread and returns immediately. Status lives on `document_versions.ingest_status` (`queued|parsing|extracting|linking|complete|failed` + error string); UI/API polls `GET /api/documents` and `GET /api/products/{id}/claims` for progress. Single-user local demo — no external queue. **Checkpoint: AMB-230 corpus extract yields claims tracing to real passages, conflicts/gaps flagged.**
 
 ### Phase 4 — Review, passport, QR
@@ -99,10 +100,11 @@ Produce, terse (1–3 pp each), nothing source-code:
 - Buyer passport: allow-listed projection only (`GET /api/passport/{public_id}`); approved summary view + **Source & Gap X-Ray toggle** (evidence names/types/page refs — never raw private files or snippets of internal/PII docs); QR PNG (qrcode lib) encoding `${PUBLIC_BASE_URL}/passport/{public_id}` (README documents LAN-IP for phone scanning). **Checkpoint: human approval updates passport; AT-013/015/016 hold.**
 
 ### Phase 5 — Autonomous Change Impact Agent
-- Version-detection on upload (same logical doc → new version; confirm in UI). LangGraph agent per `specs/autonomous-change-impact-agent.md`: compare versions, find dependent claims, RAG-Jev-retrieve old/new evidence, investigate applicability (supplier % ≠ product %; lot vs typical; effective period), emit structured impact report (evidence IDs, uncertainty, recommended actions), deterministic service then flips affected claims `verified→needs_review` and drops them from public projection until re-approval. **Checkpoint: revised declaration (per Phase-1 verified pair) finds the dependent recycled-content claim end-to-end.**
+- Version-detection on upload (same logical doc → new version; confirm in UI). LangGraph agent per `specs/autonomous-change-impact-agent.md`: compare versions, find dependent claims, Standard RAG-retrieve old/new evidence, investigate applicability (supplier % ≠ product %; lot vs typical; effective period), emit structured impact report (evidence IDs, uncertainty, recommended actions), deterministic service then flips affected claims `verified→needs_review` and drops them from public projection until re-approval. **Checkpoint: revised declaration (per Phase-1 verified pair) finds the dependent recycled-content claim end-to-end.**
 
 ### Phase 6 — Frontend integration
 - Four experiences wired end-to-end; processing-activity view; investigation trace UI; conflict/gap surfacing; completeness widget. Keyboard-degradable, minimal-but-clean Tailwind. **Checkpoint: full workflow usable from browser.**
+- **Late optional item (cut-first; R16/D-012):** `POST /api/ask` grounded answers + Knowledge-Workspace **Ask box** (answer + evidence citation chips; search-parity view when `LLM_PROFILE=off`). Lands after the P4 vertical slice; internal operator endpoint only; never a dependency of the passport flow.
 
 ### Phase 7 — Tests, acceptance, rehearsal
 
@@ -134,7 +136,7 @@ Produce, terse (1–3 pp each), nothing source-code:
 7. **Privacy guardrail:** PII/internal-only docs (HR export, internal drafts) are blocked from the demo corpus by manifest allow-list; a test asserts public API responses never contain corpus-internal markers ("DO NOT SHARE", "INTERNAL").
 8. **Agent budget exhaustion:** if after 6 iterations questions remain, the report ends with explicit `unresolved_questions` → needs-review, never a guess.
 9. **Old-version claims:** a new version never mutates or deletes prior claims/evidence; the deterministic flip to `needs_review` is recorded as history.
-10. **Degraded-mode parity:** every UI action reachable without providers must also be exercised by at least one test with `LLM_PROFILE=off JEV_PROFILE=rule` (manual entry → approve → publish path).
+10. **Degraded-mode parity:** every UI action reachable without providers must also be exercised by at least one test with `LLM_PROFILE=off` and `JEV_PROFILE=rule` **or the `JEV_*` environment unset** (manual entry → approve → publish path).
 11. **Operator edit semantics:** editing a claim stores the new value flagged `edited_by_operator=true` while the original extracted value, evidence links, and prior decisions remain in history; an edited claim is set (back) to `needs_review` and requires an explicit approve to become `verified` — LLM output can never masquerade as an operator edit.
 
 **DPP field set (V0):**
@@ -145,9 +147,9 @@ Produce, terse (1–3 pp each), nothing source-code:
 
 **Statuses/ownership:** deterministic code owns approvals, status transitions, versioning, completeness, publication; LLM/agent never do. Public passport = explicit allow-list projection of `verified` claims only; needs_review auto-drop is deterministic. Every claim carries evidence IDs + source version + review timestamp.
 
-**Provider JSIs (one interface, env-switched):** `LLMProvider.generate_structured(prompt, schema)` → OpenRouter|MockLLM; `JevProvider.judge(...)` → Jev(Typesafe AI; verify docs first)|RuleGrader (same output shape, calibrated-probability-compatible semantics).
+**Provider JSIs (one interface, env-switched):** `LLMProvider.generate_structured(prompt, schema)` → OpenRouter|MockLLM; `JevProvider.judge(...)` → Jev(Typesafe AI; verify docs first)|RuleGrader (same output shape, calibrated-probability-compatible semantics); **`Reranker.rerank(query, units)` → StandardReranker (deterministic default — D-011; future cross-encoder drop-in) | JevReranker (`JEV_PROFILE=jev`, lazy init, never initialized when disabled)**. **ContextSelector** (vocabulary): deterministic whole-unit token-budget context assembly — `RAG_CONTEXT_TOKEN_BUDGET` (default 6000), estimator `ceil(chars/4)+30`, reranked order, whole units only, top-1 clamp, unit cap ≈40.
 
-**Degraded ladder:** Jev off → rule grading; OpenRouter off → skip auto-extraction (manual claim entry); both off → ingestion + search + evidence inspection + manual verify/publish still work. Demo must survive profile combos; rehearse with `LLM_PROFILE=openrouter JEV_PROFILE=jev` and with fallbacks.
+**Degraded ladder (amended per D-010):** (1) `LLM=openrouter` + optional `JEV=jev` (enhanced mode, docs-verified first); (2) `JEV=rule` — default — Standard RAG fully active (RuleGrader judge + StandardReranker); (3) `LLM=off` → skip auto-extraction (manual claim entry); (4) everything off and the **entire `JEV_*` family unset** → ingestion + Standard RAG search + `/api/ask` search-parity + evidence inspection + manual verify/publish still work. Demo must survive profile combos; rehearse with `LLM_PROFILE=openrouter` (+ `JEV_PROFILE=jev` iff docs verified) and with all providers off and `JEV_*` unset.
 
 **V0 exclusions (brief §4 + owner):** no auth (URL-space separation only), no multi-tenant, no ERP/EDI ingest, no AWS, no CUSMA/regulatory determinations, no file-format list beyond PDF/XLSX/webpage(+optional plaintext), image OCR out of scope.
 
@@ -157,10 +159,10 @@ Produce, terse (1–3 pp each), nothing source-code:
 - Privacy assertions: HR export + internal drafts never in demo corpus; public API responses scanned for PII/internal-note markers in tests.
 
 ## Part F — Risks & cut-order
-1. Jev API unverifiable/absent at build time → ship RuleGrader (interface-identical); wire Jev last, if at all.
+1. Jev API unverifiable/absent at build time → **never wired; Standard RAG fully covers V0** (RuleGrader stays in the same interface position as the deterministic judge; `StandardReranker` is the default rerank).
 2. Real fiche editions may not differ → Phase-1 fallback chain (b)/(c) keeps the demo story intact.
 3. OpenRouter flakiness mid-demo → mock-profile rehearsal script + cached demo DB snapshot before showtime.
-4. Time crunch (hard Nov 29 12:00): cut in reverse priority — (1) Chroma semantic → BM25-only; (2) agent iterations 6→2; (3) UI polish; **never cut**: approval gate, allow-list projection, provenance, versioning, QR.
+4. Time crunch (hard Nov 29 12:00): cut in reverse priority — **(0) `/api/ask` + Ask box feature, then** (1) Chroma semantic → BM25-only; (2) agent iterations 6→2; (3) UI polish; **never cut**: approval gate, allow-list projection, provenance, versioning, QR.
 5. Untrusted-document prompt injection (brief §7): parse-after-classify, doc content never enters system prompts as instructions; validated tool outputs only.
 
 **Out of scope (V1, docs only):** AWS Lambda/S3, Postgres, auth/roles, multi-tenant isolation, background jobs, persistent tenant RAG — all captured in `specs/v1/production-architecture.md` per brief §5–6 constraints (no AWS services beyond Lambda+S3 without documented need + owner approval).
