@@ -32,6 +32,110 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 - **Source & Gap X-Ray toggle:** reveals per-field source summaries (document name, type, page/sheet refs) only. Never evidence verbatim text, never internal file names beyond allow-listed source titles, never agent reports.
 - QR visible in operator UI (downloadable PNG) — buyer page is the QR target.
 
+## UI flow (story)
+
+One operator story and one buyer story, drawn from the four routes above. Every arrow below is a real user action or a server-owned transition; no arrow is agent-driven except where marked (and then it only produces a report).
+
+### Story maps
+
+```mermaid
+flowchart TD
+    subgraph WS["Knowledge Workspace — / (operator)"]
+        W1["Open workspace<br/>AMB-230 · manufacturer · completeness"] --> W2["Upload documents<br/>drag · file input · keyboard path"]
+        W2 --> W3{"Same title,<br/>different bytes?"}
+        W3 -- "no" --> W4["Version 1 created<br/>sha256 recorded"]
+        W3 -- "yes" --> W5["Confirm: new version<br/>of the same document?"]
+        W5 -- "cancel" --> W2
+        W5 -- "confirm" --> W6["version_no + 1<br/>change event: pending_confirmation"]
+        W4 --> W7["Processing strip polls ~2s<br/>queued to parsing to extracting to linking"]
+        W6 --> W7
+        W7 --> W8{"Terminal status?"}
+        W8 -- "complete" --> W9["Claims + evidence units stored<br/>nothing is auto-verified"]
+        W8 -- "failed / unparseable" --> W10["Inline error badge<br/>document listed, not indexed"]
+        W8 -- "privacy_blocked / parked" --> W11["'excluded (privacy)' row<br/>no content ever rendered"]
+        W9 --> W12["Ask box (optional)<br/>grounded answer + citation chips"]
+    end
+
+    subgraph EV["Evidence Intelligence — /evidence (operator)"]
+        E1["Claims table<br/>field · value · scope tag · status"] --> E2["Claim detail<br/>verbatim passages + locator chips"]
+        E2 --> E3{"What does the field look like?"}
+        E3 -- "one candidate" --> E4["Support / contradict / insufficient<br/>assessment shown with assessed_by"]
+        E3 -- "competing values" --> E5["Conflict panel<br/>approve one, reject others with reason"]
+        E3 -- "empty / TBD / weak" --> E6["Gaps panel<br/>gap stays a gap, never a value"]
+        E4 --> E7{"Satisfies the buyer's 12 points?"}
+        E5 --> E7
+        E6 --> E8["Manual claim entry<br/>degraded-mode path, always visible"]
+        E8 --> E7
+        E7 -- "reject" --> E9["Rejected with reason<br/>kept in history"]
+        E7 -- "approve" --> E10["Verified claim<br/>operator marker in history"]
+    end
+
+    subgraph PUB["Publish (review gate)"]
+        P1{"Every DPP block<br/>has a verified claim?"}
+        P1 -- "no" --> P2["Publish disabled<br/>completeness widget shows the gap"]
+        P2 --> E1
+        P1 -- "yes" --> P3["Operator presses Publish"]
+        P3 --> P4["Immutable passport version<br/>+ QR (operator can download PNG)"]
+    end
+
+    subgraph CH["Change Impact Center — /change (operator)"]
+        C1["Change event list<br/>pending_confirmation · investigating · report_ready · resolved"] --> C2["Confirm the version pairing"]
+        C2 --> C3["Agent investigates, read-only, max 6 iterations"]
+        C3 --> C4["Investigation trace<br/>tool call to input to result, per iteration"]
+        C4 --> C5["Impact report<br/>changed values · affected claims · uncertainties · recommendations"]
+        C5 --> C6["Deterministic service flips affected claims to needs_review"]
+        C6 --> C7["Operator re-decides in /evidence"]
+        C7 --> P1
+        C7 --> C8["Every affected claim settled<br/>change event resolved"]
+    end
+
+    subgraph BP["Buyer Passport — /passport/{public_id} (public)"]
+        B1["Scan QR on phone"] --> B2["Verified fields only<br/>values · units · disclosure chips"]
+        B2 --> B3["Completeness % + block bars<br/>last published · version number"]
+        B3 --> B4["Source and Gap X-Ray toggle<br/>source titles + page refs only"]
+    end
+
+    W12 --> E1
+    W10 --> E1
+    W11 --> E1
+    W6 --> C1
+    E10 --> P1
+    P4 --> B1
+```
+
+### The story in words
+
+1. **Operator arrives** at `/` with product AMB-230 selected, sees the document library and how complete the passport currently is.
+2. **Uploads a batch.** Each file becomes an immutable version; the processing strip narrates classification, extraction and evidence-linking. Noise parks itself with a visible reason; nothing disappears silently.
+3. **Investigates** in `/evidence`: reads verbatim passages with page/sheet locators, sees scope (`product_level` / `supplier_lot` / `supplier_typical` / `unknown`), resolves the mass conflict (1.42 kg approved from the spec sheet, 1.24 kg rejected with a reason — both kept in history), recognizes that supplier-typical recycled content is not the product's recycled content, and leaves the `[TBD]` gaps as gaps.
+4. **Publishes** only when every block has at least one verified claim. The gate is a deterministic server check, not a UI preference; publication is the operator's button, and the snapshot is immutable.
+5. **A buyer scans the QR** and sees a projection: verified values, disclosures, completeness, and source titles with page refs behind the X-Ray toggle. Never evidence text, never internal file names, never agent output.
+6. **A revised supplier document arrives.** The upload is recognized as a *possible* new version and asks the operator to confirm before anything is created. Confirmation creates the new version and a change event; the agent then reads (documents, versions, claims, evidence), writes one report, and stops.
+7. **The report changes nothing by itself.** A deterministic service flips the affected verified claims to `needs_review`; the passport keeps serving the last published snapshot until the operator re-approves and re-publishes, at which point the same `public_id` serves the new version.
+8. **Degraded mode is the same story.** With `LLM_PROFILE=off` the upload and processing beats show no auto-extracted claims, so the operator types claims in the manual-entry form (field, value, scope, optional evidence link), then approves, publishes and re-publishes exactly as above. With the `JEV_*` family unset the retrieval, review and publish paths are unchanged — Standard RAG is the default, not a fallback.
+
+### Publish and re-publish (passport versioning)
+
+```mermaid
+flowchart LR
+    V["Verified claims<br/>in every block"] --> G{"Publish gate<br/>server-side, deterministic"}
+    G -- "block missing" --> G1["400: block X has no verified claim<br/>UI keeps Publish disabled"]
+    G -- "all blocks covered" --> P["Operator presses Publish"]
+    P --> V1["passport_versions v1<br/>immutable"]
+    V1 --> S["/passport/{public_id}<br/>allow-listed projection"]
+    S --> Q["QR encodes the same public_id"]
+    N["New document version<br/>confirmed by operator"] --> AG["Agent report<br/>recommends only"]
+    AG --> F["Deterministic flip<br/>verified to needs_review"]
+    F --> R["Public projection drops the field<br/>discloses it as under review"]
+    R --> P2["Operator re-approves the corrected claim"]
+    P2 --> P
+    P --> V2["passport_versions v2<br/>immutable"]
+    V2 --> S
+    Q --> S
+```
+
+The stable `public_id` in the middle is the point of the story: printed QR codes never break, and a buyer is never stranded on a stale passport.
+
 ## Behavior & guards
 
 - Polling cadence ~2s on processing strips; stop on terminal status; error toasts with `ingest_error`.

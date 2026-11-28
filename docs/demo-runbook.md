@@ -1,0 +1,277 @@
+# Demo runbook — AMB-230, one product, eight minutes
+
+The operator story from `specs/overview.md` (Storyline) as a runbook: exact upload order, the operator path screen by screen, the publish gate, the buyer beat, and the change-impact beat.
+
+**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`); the Next.js app is still the skeleton page (`frontend/app/page.tsx` lists the four experiences, only `/` exists, no API client). Every "click" below therefore has **two columns**: the screen it will be (per `specs/frontend-specification.md`) and the call that performs it **today**. The runbook is executable end-to-end through the API; the click path becomes literal when Phase 6 lands.
+
+Everything is written to run from the **repository root** so that `DATABASE_PATH=data/db.sqlite` resolves to the same file for the seed, the server and the ad-hoc snippets.
+
+---
+
+## 1. The story, in acts
+
+| Act | Clock | Screen (spec) | Beat |
+| --- | --- | --- | --- |
+| 0 | −0:30 | `/` | Product AMB-230 loaded, completeness 0 % |
+| 1 | 0:00–1:30 | `/` | Seven documents uploaded, processing strip narrates classify → extract → link; one noise file parks itself |
+| 2 | 1:30–3:30 | `/evidence` | 33 claims with verbatim provenance; a mass conflict, a cast-origin conflict, two `[TBD]` gaps, French typical value |
+| 3 | 3:30–5:00 | `/evidence` → publish | Four approvals clear the gate; publish v1 + QR |
+| 4 | 5:00–5:45 | `/passport/{public_id}` | Buyer sees verified values, disclosure chips, source titles |
+| 5 | 5:45–7:15 | `/change` | Revised fiche paired as v2; agent investigates read-only; impact report |
+| 6 | 7:15–8:00 | `/evidence` → publish | Deterministic flip; re-approve; publish v2+ behind the same `public_id` |
+
+## 2. Pre-flight (T-30 minutes)
+
+```bash
+cd /Applications/AIForgeIQ
+```
+
+**2.1 Corpus check** — all seven documents plus the noise file must exist (this is the list the storyline counts):
+
+```bash
+for f in \
+  04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf \
+  04_Engineering/Drawings/AMB-230-D01_RevA.pdf \
+  04_Engineering/BOMs/AMB_Series_Engineering_BOMs_2026.xlsx \
+  03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2025.pdf \
+  03_Purchasing/Alumarel_FR/Certificat_usine_CU-25-0187.pdf \
+  05_Trade/EU_DPP/DPP_Data_Draft_AMB-230_Paul.xlsx \
+  04_Engineering/Specs/AMB_Series_Product_Overview.pdf \
+  99_Misc/Fantasy_Hockey_Pool_2025-26.xlsx \
+  03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2026-05.pdf ; do
+  [ -f "Avonbrook/$f" ] && echo "OK   $f" || echo "MISS $f"
+done
+```
+
+There are **seven** ingestible documents. The eighth upload in earlier drafts (a mock product webpage) has no file in the corpus; do not promise it on stage.
+
+**2.2 Environment.** `.env` at the repo root (copy from `.env.example`):
+
+- `LLM_PROFILE=mock` — deterministic extraction; do not rehearse with `openrouter` unless you have the key and 60 s to spare per document.
+- Leave the whole `JEV_*` family unset. Standard RAG is the default; nothing Jev-related is constructed.
+- `PUBLIC_BASE_URL` — see §6 for the two values and why they differ.
+- Never upload `99_Misc/HR_export_contacts_DO_NOT_SHARE.xlsx`, `01_Company/Profile/capability-statement-2026-DRAFT.docx`, ISO memos, or any other privacy trap. They are excluded by policy, not by luck (`AGENTS.md`).
+
+**2.3 Fresh database.** Only do this while nothing is running; `data/` is local demo state.
+
+```bash
+rm -rf data/db.sqlite data/uploads data/chroma
+uv run --project backend python -m backend.seed
+```
+
+The seed creates the manufacturer and the product and **no documents** (D-020), so every corpus file becomes version 1 of its own document.
+
+**2.4 Start and verify.**
+
+```bash
+scripts/dev.sh          # FastAPI :8000 + Next.js :3000
+curl -s localhost:8000/api/health
+curl -s localhost:8000/api/products/1
+```
+
+`GET /api/products/1` gives `public_id` (random per database — never hardcode it) and `completeness_pct: 0.0`. On a fresh database the product id is `1`; the seven uploads below will be document ids `1`–`7` in order.
+
+---
+
+## 3. Act 1 — Upload and watch (0:00–1:30)
+
+| # | File (under `Avonbrook/`) | Screen | API call today |
+| --- | --- | --- | --- |
+| 1 | `04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf` | drag onto the upload panel | `curl -sS -X POST localhost:8000/api/documents/upload -F "file=@Avonbrook/04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf" -F "product_id=1"` |
+| 2 | `04_Engineering/Drawings/AMB-230-D01_RevA.pdf` | same | same, second path |
+| 3 | `04_Engineering/BOMs/AMB_Series_Engineering_BOMs_2026.xlsx` | same | same |
+| 4 | `03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2025.pdf` | same | same |
+| 5 | `03_Purchasing/Alumarel_FR/Certificat_usine_CU-25-0187.pdf` | same | same |
+| 6 | `05_Trade/EU_DPP/DPP_Data_Draft_AMB-230_Paul.xlsx` | same | same |
+| 7 | `04_Engineering/Specs/AMB_Series_Product_Overview.pdf` | same | same |
+| 8 | `99_Misc/Fantasy_Hockey_Pool_2025-26.xlsx` | same | same — deliberate noise |
+
+Each returns `201 {document_id, version_id}`. Then start processing and poll:
+
+```bash
+curl -sS -X POST localhost:8000/api/products/1/process
+curl -s localhost:8000/api/documents | python3 -c "import json,sys; [print(d['id'], d['title'][:44], d['relevance'], [(v['version_no'], v['ingest_status']) for v in d['versions']]) for d in json.load(sys.stdin)['documents']]"
+```
+
+Expected when finished: seven documents `complete`; the pool spreadsheet `noise` / `parked` with reason `no product-relevant content detected`; the classification tags are `product_spec`, `technical_datasheet`, `unknown` (drawing, mill cert) and language `en`/`fr`.
+
+Narration: versions are immutable, the parked row is visible with its reason (nothing disappears silently), and no claim exists yet that anyone has approved.
+
+## 4. Act 2 — Evidence Intelligence (1:30–3:30)
+
+```bash
+curl -s localhost:8000/api/products/1/claims | python3 -c "import json,sys; [print(c['id'], c['field_key'], str(c['value'])[:34], c['evidence_scope'], c['status']) for c in json.load(sys.stdin)['claims']]"
+curl -s localhost:8000/api/products/1      # completeness_pct, open_conflicts, gaps, blocks
+```
+
+Expected: **33 claims**, none verified, `open_conflicts: 2`, `gaps: ["carbon_footprint_per_part", "substances_of_concern"]`.
+
+Four beats to show, in this order:
+
+1. **Mass conflict.** `net_mass_kg` appears three times: `1.24` (the draft `DPP_Data_Draft_AMB-230_Paul.xlsx`) against `1.42` twice (spec sheet, drawing). Everyone is `needs_review`.
+2. **Cast-origin conflict.** `country_of_metal_cast` appears twice: `Québec, Canada` (mill cert CU-25-0187) and `Canada (Québec) Client`, both `needs_review` — the origin uncertainty D-020 describes. Note this one only appears because CU-25-0187 is in the upload list; the six-document gate script does not see it.
+3. **Applicability, not value.** Open the `recycled_content` claim from the fiche: value 30, scope `supplier_typical`, evidence verbatim `Contenu recyclé / typique / 30 %`. Say plainly: this is the supplier's typical value, not this lot's composition.
+4. **Gaps stay gaps.** `carbon_footprint_per_part` and `substances_of_concern` are `value: null`, `needs_review` — a gap signal, never a number.
+
+```bash
+curl -s localhost:8000/api/claims/<claim_id>/evidence | python3 -m json.tool   # verbatim text + locator + assessment
+```
+
+## 5. Act 3 — Review and publish (3:30–5:00)
+
+**5.1 The gate refuses first.** With nothing verified:
+
+```bash
+curl -sS -X POST localhost:8000/api/products/1/passport/publish -H 'content-type: application/json' -d '{"actor":"operator"}'
+# 400 {"detail":"publish gate: block Identity has no verified claim"}
+```
+
+**5.2 Approve one claim per block** (ids are database-specific; find them with the §4 listing). Approve, then verify:
+
+- identity — `product_name` (`TIG-welded aluminium sensor bracket`)
+- materials — `main_materials` (the AMB-230 6061-T6 description, **not** the series blurb)
+- origin — `country_of_manufacture` (`Canada`)
+- sustainability — `recycled_content`, scope `supplier_typical`, value 30
+- sustainability — `carbon_footprint_per_kg`, scope `supplier_typical`, value 2.1 — **required for Act 5**: the deterministic flip only moves `verified` claims, so an unverified target makes the flip a silent no-op
+
+```bash
+curl -sS -X POST localhost:8000/api/claims/<id>/approve -H 'content-type: application/json' -d '{"actor":"operator"}'
+```
+
+Completeness after the four block approvals: **16 %** (1/5, 1/6, 1/7, 1/7); **20 %** once the carbon claim is verified too. Every block has ≥ 1 verified claim, so the gate opens.
+
+Leave the mass conflict open or resolve it on stage — either is honest; resolving it demonstrates the required-reason flow:
+
+```bash
+curl -sS -X POST localhost:8000/api/claim-conflicts/<conflict_id>/resolve -H 'content-type: application/json' \
+  -d '{"approved_claim_id":<1.42 id>,"rejected_claim_ids":[<1.24 id>],"operator_reason":"spec sheet p.1 states 1.42 kg","actor":"operator"}'
+```
+
+**5.3 Publish.**
+
+```bash
+curl -sS -X POST localhost:8000/api/products/1/passport/publish -H 'content-type: application/json' -d '{"actor":"operator"}'
+# 201 {"version_no":1,"public_id":"…","published_by":"operator","payload":{…}}
+```
+
+Show that an agent actor is refused (`{"actor":"agent"}` → 403): approval and publication are human-only.
+
+## 6. Act 4 — Buyer passport (5:00–5:45)
+
+The QR encodes `${PUBLIC_BASE_URL}/passport/{public_id}`. The Next.js `/passport/:id` page does not exist yet, so for a working phone scan today set `PUBLIC_BASE_URL=http://<LAN-IP>:8000/api` and restart the backend — the QR then resolves to the public JSON projection. When the passport page lands, revert to `http://<LAN-IP>:3000` (that value also drives CORS for the frontend).
+
+```bash
+curl -s localhost:8000/api/passport/<public_id> | python3 -m json.tool
+curl -sS -o /tmp/qr.png localhost:8000/api/passport/<public_id>/qr.png
+```
+
+Show: verified fields only, `completeness_pct`, `status_disclosures` (`supplier-typical value`, and `ISO 9001 — in progress` once that claim is verified), and that **1.24 kg is absent**, no evidence text is present, and no agent report is reachable from this URL.
+
+## 7. Act 5 — Change Impact Center (5:45–7:15)
+
+**7.1 Why the pairing is explicit.** Logical identity keys on the normalized document title (`Path(filename).stem`), and the real revision's file name is `Fiche_technique_6061-T6_rev2026-05.pdf` — a *different* stem from `…_rev2025`. Uploading it plainly creates a **new document** with no change event. Pass the pairing explicitly (the operator confirms it, nothing merges silently):
+
+```bash
+curl -sS -X POST localhost:8000/api/documents/upload \
+  -F "file=@Avonbrook/03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2026-05.pdf" \
+  -F "product_id=1" -F "same_logical_document_id=4" -F "confirm_as_new_version=true"
+# 201 {"document_id":4,"version_id":9,"version_no":2,"change_event_id":1}
+```
+
+`4` is the rev2025 document id on a fresh database. If the operator instead uploads a file whose *title* matches an existing document, the probe answers `{"result":"needs_confirmation","matched_documents":[…]}` and creates nothing — that is the modal path in the spec.
+
+```bash
+curl -sS -X POST localhost:8000/api/products/1/process
+curl -s "localhost:8000/api/change-events?product_id=1"
+```
+
+**7.2 Run the agent.** There is no HTTP route for this yet, so run it in a second shell (read-only tools, budget 4 of a maximum 6):
+
+```bash
+cd /Applications/AIForgeIQ
+DATABASE_PATH=data/db.sqlite UPLOAD_DIR=data/uploads uv run --project backend python - <<'PY'
+from backend.app.agent.graph import run_investigation
+from backend.app.change_impact import apply_impact_report
+from backend.app.config import Settings
+from backend.app.db import make_engine, make_session_factory
+
+EVENT_ID = 1                       # change_event_id from the pairing response
+sessions = make_session_factory(make_engine(Settings(_env_file=None).database_path))
+
+session = sessions()
+try:
+    run = run_investigation(session, EVENT_ID)   # agent: reads + one report write
+    print("investigation:", run.iterations_used, run.outcome)
+finally:
+    session.close()
+
+session = sessions()
+try:
+    print("flipped:", apply_impact_report(session, EVENT_ID))   # deterministic service, not the agent
+finally:
+    session.close()
+PY
+```
+
+**7.3 What the report actually says today.** Read it before narrating:
+
+```bash
+curl -s localhost:8000/api/change-events/1 | python3 -m json.tool
+```
+
+- `agent_run.iterations`: `get_document_versions` → `search_claims` → `retrieve_evidence` → `generate_impact_report` (4 of 6).
+- `changed_values`: `carbon_footprint_per_kg` "2.1 → **26**". The `26` is a mis-read: the revised fiche's flat lot table (`26-0204 | 30 %`, `26-0611 | 0 % | 8,6`, `26-0877 | 35 % | 1,9`) is collapsed by the deterministic extractor and the lot number `26-0611` becomes a value. **Do not tell the audience the agent discovered 26 kg CO2e/kg.** Say instead: the value diff is unreliable here, and show what *is* trustworthy.
+- `applicability_findings`: the real beat — an unresolved question about whether a supplier-typical declaration supports a product-level claim at all.
+- `unresolved_questions`: which lot supplies the released order and what recycled content it carries.
+- `recommended_actions`: `flip_to_needs_review` targeting the verified carbon claim (severity `high`).
+
+The lot-level evidence itself is genuinely present and verbatim inside the fiche's evidence unit — `0 %` and `8,6 kg CO2e/kg` for lot `26-0611` — it is extraction, not the source, that fails. Show the passage from the claim detail if you want the 0 % on screen; present it as a document fact awaiting a human claim, never as an extracted claim.
+
+**7.4 The flip.** If the target claim was verified in Act 3, `apply_impact_report` prints `[<claim_id>]`; if it prints `[]`, the target was not verified and nothing flips (this is by design — the service moves `verified` claims only).
+
+```bash
+curl -s localhost:8000/api/products/1 | python3 -m json.tool      # blocks.sustainability drops to 1/7
+curl -s localhost:8000/api/products/1/passport | python3 -m json.tool
+# pending.would_leave: ["carbon_footprint_per_kg"]  → next publish omits it and discloses it under review
+```
+
+## 8. Act 6 — Human decision (7:15–8:00)
+
+```bash
+curl -s localhost:8000/api/change-events/1 | python3 -c "import json,sys; print(json.load(sys.stdin)['affected_claim_ids'])"
+curl -sS -X POST localhost:8000/api/claims/<affected id>/approve -H 'content-type: application/json' -d '{"actor":"operator"}'
+curl -s localhost:8000/api/change-events/1 | python3 -c "import json,sys; print(json.load(sys.stdin)['status'])"   # resolved
+curl -sS -X POST localhost:8000/api/products/1/passport/publish -H 'content-type: application/json' -d '{"actor":"operator"}'
+```
+
+Re-approving the affected claim is what resolves the event; no agent call can (D-019). Publication increments `version_no`, keeps the same `public_id`, and the public URL now serves the new snapshot — the buyer's old print is never stranded.
+
+## 9. Degraded-mode beat (optional, 60 s)
+
+`LLM_PROFILE=off` with the `JEV_*` family unset is the rehearsed bottom rung:
+
+1. Upload a document; it parses and indexes, but no claims are extracted.
+2. `POST /api/claims` with `{"product_id":1,"field_key":"net_mass_kg","value":"1.42","evidence_scope":"product_level"}` — manual entry, status `needs_review`.
+3. Approve it, publish. Same gate, same allow-listed projection, same QR.
+
+Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives with every provider off.
+
+## 10. If something goes wrong
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Upload answers `needs_confirmation` on a first upload | an earlier file shares its normalized title | confirm the pairing explicitly, or reset `data/` and re-upload in order |
+| Upload answers `already_ingested` | identical bytes already stored (sha256) | reuse the existing version; for the change beat never probe with the same file first |
+| Publish still refused after approvals | one block has zero verified claims | `GET /api/products/1` → look at `blocks` and approve a claim in the empty block |
+| Flip prints `[]` | the report's target claim was never verified | approve the carbon claim in Act 3, re-run §7.2 |
+| Change event stays `report_ready` | an affected claim is still `needs_review` | approve/reject every id in `affected_claim_ids` |
+| QR scans to a 404 | `PUBLIC_BASE_URL` points at the not-yet-built `/passport` page | use `http://<LAN-IP>:8000/api` for the phone beat (§6) |
+| Documents list empty / wrong counts | seed ran in a different working directory than the server | run every command from the repo root (§2) |
+
+## 11. Known gaps at the time of writing
+
+1. **Operator UI is not built.** `/evidence`, `/change` and `/passport/{id}` do not exist; `frontend/app/page.tsx` is a skeleton with no API client. This runbook is executable through the API only.
+2. **No HTTP trigger for the agent or the flip.** `run_investigation` / `apply_impact_report` are Python-only (§7.2). A `POST /api/change-events/{id}/investigate` belongs in the API before the demo is driven from the UI.
+3. **The revised fiche's lot table is not extracted.** Lot numbers leak into numbers (`26`), and no `supplier_lot` recycled-content claim exists, so the storyline's "lot 26-0611 is 0 %" is a **document fact**, not a claim the platform produced.
+4. **`gap_disclosures` is too broad.** The public projection lists every active field as `under review` (17 entries after the change beat), which reads as noise on the buyer page.
+5. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).

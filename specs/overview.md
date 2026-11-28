@@ -16,7 +16,7 @@ Three intelligences: **Document** (structure scattered information), **Evidence*
 
 **Act 0 — Setup (pre-loaded):** product AMB-230; manufacturer Avonbrook Precision Works (Example) Inc.
 
-1. **Upload & watch** (Knowledge Workspace): upload engineering BOM xlsx, product overview PDF, product spec sheet PDF, drawing PDF, fiche technique rev2025, CU-25-0187 mill cert, mock product webpage, and Paul's DPP draft xlsx. Each creates an immutable versioned document; background processing shows classification + extraction + evidence-linking activity. Noise shielding: demo includes one irrelevant file (e.g. `99_Misc` flyer) → auto-parked with reason.
+1. **Upload & watch** (Knowledge Workspace): upload the **seven** corpus documents that exist on disk — `04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf`, `04_Engineering/Drawings/AMB-230-D01_RevA.pdf`, `04_Engineering/BOMs/AMB_Series_Engineering_BOMs_2026.xlsx`, `03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2025.pdf`, `03_Purchasing/Alumarel_FR/Certificat_usine_CU-25-0187.pdf`, `05_Trade/EU_DPP/DPP_Data_Draft_AMB-230_Paul.xlsx`, `04_Engineering/Specs/AMB_Series_Product_Overview.pdf`. Each creates an immutable versioned document; background processing shows classification + extraction + evidence-linking activity. Noise shielding: one irrelevant file — `99_Misc/Fantasy_Hockey_Pool_2025-26.xlsx` (or `99_Misc/Holiday_Party_2025.eml`) → auto-parked as `noise`, reason "no product-relevant content detected". Note: the mock product webpage named in earlier drafts (`seed/mock-site/amb-230.html`) does not exist in the corpus yet; when it lands it becomes the eighth upload (`docs/decisions-log.md` D-024).
 
 2. **Evidence Intelligence:** extracted claims trace to real passages with page refs. Surfaced conflicts/gaps drop out automatically:
    - **Conflict:** net mass — draft says 1.24 kg vs 1.42 kg on spec sheet, drawing, overview, BOM.
@@ -32,6 +32,72 @@ Three intelligences: **Document** (structure scattered information), **Evidence*
 6. **Human decides:** operator reads the investigation trace + impact report, approves the corrected lot-level statement → **re-publish** creates passport v2. QR (same `public_id`) now serves v2 — buyers holding old prints are never stranded.
 
 **Degraded-mode fallback beat:** run the same flow with `LLM_PROFILE=off` — once with `JEV_PROFILE=rule` and once with the **entire `JEV_*` env family unset** — manual claim entry → approve → publish still works (rehearsed all ways). ATs use the synthetic 35%→20% fixture pair; this beat sheet uses the real corpus (see `docs/documentation-audit.md`).
+
+## Storyline (visual)
+
+Same story as the beat sheet above, drawn as an arc: one product, one operator, one buyer holding an old print, and one revised supplier document that changes what may be said.
+
+### Who is in the story
+
+| Role | Wants | What stands in the way |
+| --- | --- | --- |
+| **Operator** (implicit single manufacturer user) | To answer a buyer's questions without guessing, and to stop answering the same questions by hand | Values scattered across engineering, supplier and marketing documents, one of them a draft that cites a mass nobody else states |
+| **Buyer** (public visitor with the QR) | A number they can defend in their own file | Numbers with no source, and a printed passport that quietly goes stale |
+| **Supplier** (fiche author, mill cert) | To state typical values, and to attach conditions to when they apply | Revision 2026-05 adds a per-lot rule and a lot table the buyer never sees |
+| **Change Impact Agent** | To investigate what the new version changes — read-only | It may recommend, never decide; the flip and the publish are not its to make |
+
+### The arc
+
+```mermaid
+timeline
+    title AIForgeIQ storyline - one product, eight minutes
+    section Act 0 - Setup
+        Pre-loaded : AMB-230 selected
+                   : Manufacturer Avonbrook Precision Works (Example) Inc.
+    section Act 1 - Knowledge
+        Upload : Seven corpus documents become seven immutable versions
+               : One noise file parks itself with a visible reason
+        Processing : Strip narrates classify, extract and evidence-link per version
+    section Act 2 - Evidence
+        Tension : Net mass splits 1.24 kg in the draft against 1.42 kg in four documents
+                : Recycled 30 percent is supplier-typical, not this product's value
+                : Gaps stay gaps - welding cert, substances, per-part carbon
+    section Act 3 - Trust
+        Decision : Operator approves 1.42 kg from the spec sheet
+                 : Rejects 1.24 kg with a reason, both kept in history
+        Publish : Every block holds a verified claim, so the gate opens
+                : v1 snapshot plus QR, immutable from this moment
+    section Act 4 - Buyer
+        Proof : Buyer scans the QR on a phone
+              : Verified fields only, with disclosure chips and completeness
+              : X-Ray reveals source titles and page refs, never internals
+    section Act 5 - Change
+        Arrival : Revised fiche arrives, operator confirms it as a new version
+                : Agent investigates read-only, at most six iterations
+        Reveal : Typical values unchanged, but a per-lot applicability rule appeared
+               : Lot 26-0611 reads 0 percent recycled and 8.6 kg CO2e per kg
+               : Mill cert CU-26-0611 records UAE-cast billet
+    section Act 6 - Decision
+        Consequence : Deterministic service flips the claim to needs_review
+                    : Passport drops the value and discloses it as under review
+        Resolution : Operator approves the lot-level statement
+                   : Publication v2 behind the same public_id
+                   : The buyer's old print now resolves to the corrected passport
+```
+
+### Story spine
+
+```mermaid
+flowchart LR
+    S1["Once upon a time<br/>a bracket's truth lived in seven documents<br/>and a draft nobody could verify"] --> S2["Every day<br/>the operator answered buyers by hand<br/>and guessed which document won"]
+    S2 --> S3["Until one day<br/>a revised fiche landed silently<br/>changing who the 30 percent applied to"]
+    S3 --> S4["Because of that<br/>the platform paired the versions and the agent<br/>found the per-lot rule and the lot table"]
+    S4 --> S5["Because of that<br/>deterministic code pulled the stale claim<br/>out of the public projection"]
+    S5 --> S6["Because of that<br/>the buyer scanning the same QR<br/>never read a number that was no longer true"]
+    S6 --> S7["Until finally<br/>the operator approved the lot-level statement<br/>and v2 went live behind the same public_id"]
+```
+
+The arc turns once, at Act 5: the story is not "the AI wrote the passport", it is "new information changed what could be claimed, and the answer still had a source."
 
 ## Trace to acceptance
 
