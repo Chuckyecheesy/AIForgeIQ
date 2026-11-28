@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.models import Evidence, Product
@@ -130,27 +130,49 @@ def _row_contexts(session: Session, results: list[dict]) -> dict[int, str]:
     if not cell_ids:
         return {}
     anchors = session.scalars(select(Evidence).where(Evidence.id.in_(cell_ids))).all()
-    versions = {anchor.document_version_id for anchor in anchors}
-    if not versions:
+    matched: set[tuple[int, str, int]] = set()
+    for anchor in anchors:
+        locator = anchor.locator if isinstance(anchor.locator, dict) else {}
+        if not locator.get("sheet"):
+            continue
+        try:
+            matched.add((int(anchor.document_version_id), str(locator["sheet"]), int(locator["row"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not matched:
         return {}
 
-    rows: dict[tuple, list[Evidence]] = {}
-    cells = session.scalars(
-        select(Evidence).where(
-            Evidence.document_version_id.in_(versions),
-            Evidence.locator_type == "cell",
+    # Only the matched sheet and row: a large workbook must never be pulled into
+    # the answer context cell by cell on every ask.
+    scope = or_(
+        *(
+            and_(
+                Evidence.document_version_id == version_id,
+                Evidence.locator["sheet"].as_string() == sheet,
+                Evidence.locator["row"].as_integer() == row,
+            )
+            for version_id, sheet, row in sorted(matched)
         )
     )
+    cells = session.scalars(select(Evidence).where(Evidence.locator_type == "cell", scope))
+    rows: dict[tuple[int, str, int], list[Evidence]] = {}
     for cell in cells:
         locator = cell.locator if isinstance(cell.locator, dict) else {}
-        rows.setdefault(
-            (cell.document_version_id, locator.get("sheet"), locator.get("row")), []
-        ).append(cell)
+        try:
+            key = (int(cell.document_version_id), str(locator["sheet"]), int(locator["row"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        rows.setdefault(key, []).append(cell)
 
     contexts: dict[int, str] = {}
     for anchor in anchors:
         locator = anchor.locator if isinstance(anchor.locator, dict) else {}
-        peers = rows.get((anchor.document_version_id, locator.get("sheet"), locator.get("row")), [])
+        try:
+            peers = rows.get(
+                (int(anchor.document_version_id), str(locator["sheet"]), int(locator["row"])), []
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
         ordered = sorted(peers, key=lambda cell: _column_index((cell.locator or {}).get("col")))
         # Read from the matched cell onward: the columns before it hold the row's
         # key (a field number, an id), which is not part of the answer.
