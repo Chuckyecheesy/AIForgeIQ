@@ -3,9 +3,7 @@
 Both were recorded as deliberate gaps in D-033; this suite pins them:
 
 * ``GET /api/dashboard`` reports the provider profiles that are **actually**
-  active (a requested-but-unverified Jev profile is a RuleGrader fallback with a
-  warning, never a profile that reads as enabled but is not), plus processing
-  activity and the blocks that would block a publish;
+  active, plus processing activity and the blocks that would block a publish;
 * the published projection carries per-field source summaries — document name,
   type and locator refs — and never the evidence passage it came from (AT-015).
 """
@@ -32,7 +30,7 @@ def test_dashboard_reports_the_active_provider_profiles(isolated_env):
         body = response.json()
 
         assert body["provider_status"]["llm"] == "mock"
-        assert body["provider_status"]["jev"] == "rule"
+        assert body["provider_status"]["judge"] == "rulegrader"
         assert body["provider_status"]["warnings"] == []
 
         assert any(item["id"] == product_id for item in body["products"])
@@ -50,17 +48,6 @@ def test_dashboard_reports_the_active_provider_profiles(isolated_env):
             "origin",
             "sustainability",
         }
-
-
-def test_dashboard_warns_that_a_requested_jev_profile_is_a_rule_fallback(isolated_env, monkeypatch):
-    monkeypatch.setenv("JEV_PROFILE", "jev")
-    with make_client() as client:
-        body = client.get("/api/dashboard").json()
-
-        assert body["provider_status"]["jev"] == "rule"
-        warnings = body["provider_status"]["warnings"]
-        assert warnings, "a requested-but-unwired Jev profile must be reported"
-        assert "unverified" in warnings[0].lower()
 
 
 def test_passport_xray_names_the_source_document_without_its_evidence_text(isolated_env, tmp_path):

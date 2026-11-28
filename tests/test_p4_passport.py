@@ -4,7 +4,7 @@ Acceptance: AT-013 (publishing is a human action gated on every block having a
 verified claim; republication keeps ``public_id`` and serves the latest
 snapshot), AT-015 (the public projection exposes no evidence text, internal
 markers or agent reports), and the degraded-mode end-to-end path
-(``LLM_PROFILE=off`` with the ``JEV_*`` family unset).
+(``LLM_PROFILE=off``).
 """
 
 from __future__ import annotations
@@ -151,8 +151,6 @@ def test_at015_public_projection_exposes_no_internal_content(isolated_env):
 
 def test_degraded_mode_manual_entry_to_publish_end_to_end(isolated_env, monkeypatch):
     monkeypatch.setenv("LLM_PROFILE", "off")
-    for key in ("JEV_PROFILE", "JEV_API_URL", "JEV_API_KEY"):
-        monkeypatch.delenv(key, raising=False)
 
     with make_client() as client:
         product_id = create_product()

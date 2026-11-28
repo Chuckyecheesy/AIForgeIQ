@@ -15,7 +15,7 @@ official docs (``docs.webrouter.net``) — do not extend these calls from memory
   published_date}`` and ``failures[].{url,error,kind}``.
 * Every vendor/configuration failure derives from ``WebRouterError``.
 
-Profile gate (mirrors the Jev rule): under ``WEB_RESEARCH_PROFILE=off`` (the
+Profile gate (mirrors the LLM provider gate): under ``WEB_RESEARCH_PROFILE=off`` (the
 default) ``web_router`` is never imported, no HTTP client is ever constructed
 and no remote call is attempted.
 """

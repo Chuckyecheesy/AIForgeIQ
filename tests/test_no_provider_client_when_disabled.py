@@ -1,31 +1,22 @@
 import time
-from pathlib import Path
 
 import pytest
 
 TERMINAL = {"complete", "failed", "unparseable", "parked"}
 
 
-@pytest.mark.parametrize("mode", ["rule", "unset"])
-def test_no_jev_init_when_disabled(tmp_path, monkeypatch, mode):
+def test_no_network_client_when_providers_disabled(isolated_env, monkeypatch, tmp_path):
     import os
 
+    monkeypatch.setenv("LLM_PROFILE", "off")
     os.environ["LLM_PROFILE"] = "off"
-    monkeypatch.delenv("JEV_API_URL", raising=False)
-    monkeypatch.delenv("JEV_API_KEY", raising=False)
-    if mode == "rule":
-        monkeypatch.setenv("JEV_PROFILE", "rule")
-        monkeypatch.setenv("JEV_API_URL", "http://localhost:9/jev")
-        monkeypatch.setenv("JEV_API_KEY", "dummy-key")
-    else:
-        monkeypatch.delenv("JEV_PROFILE", raising=False)
 
     from backend.app.config import Settings
 
     settings = Settings(_env_file=None)
 
     def _forbidden(*args, **kwargs):
-        raise AssertionError("network/jev client constructed while disabled")
+        raise AssertionError("network client constructed while providers are off")
 
     import httpx
     import socket

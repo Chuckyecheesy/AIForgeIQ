@@ -6,7 +6,6 @@ def test_defaults(isolated_env):
 
     settings = Settings()
     assert settings.llm_profile == "mock"
-    assert settings.jev_profile == "rule"
     assert settings.rag_context_token_budget == 6000
     assert settings.public_base_url == "http://localhost:3000"
 
@@ -49,14 +48,6 @@ def test_token_budget_is_env_overridable(isolated_env, monkeypatch):
     from backend.app.config import Settings
 
     assert Settings().rag_context_token_budget == 1234
-
-
-def test_settings_load_with_entire_jev_family_absent(isolated_env):
-    from backend.app.config import Settings
-
-    settings = Settings()
-    assert settings.jev_profile == "rule"
-    assert not any("typesafe" in name.lower() for name in Settings.model_fields)
 
 
 def test_llm_profile_off_is_loadable(isolated_env, monkeypatch):

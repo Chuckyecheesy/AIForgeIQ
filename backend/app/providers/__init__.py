@@ -1,10 +1,8 @@
 """Provider JSIs (env-switched): the LLM provider and the judge.
 
-Jev sits behind the same ``judge`` interface but is never initialized here:
-the TypeSafe AI contract is unverified, so ``JEV_PROFILE=jev`` degrades to the
-deterministic RuleGrader (``specs/rag-pipeline.md``, ``docs/decisions-log.md``
-D-010/D-013). ``JEV_PROFILE=rule`` or the whole ``JEV_*`` family unset always
-yields RuleGrader with no remote client constructed.
+The judge is always the deterministic RuleGrader — network-free support
+assessment, no remote client (``specs/rag-pipeline.md``). The generative
+provider is selected by ``LLM_PROFILE``.
 """
 
 from __future__ import annotations

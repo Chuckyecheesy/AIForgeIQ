@@ -1,10 +1,9 @@
-"""RuleGrader — deterministic judge in the ``JevProvider`` position.
+"""RuleGrader — the deterministic, network-free judge.
 
 Implements the support assessment of ``specs/rag-pipeline.md`` (§RuleGrader):
-a pure, network-free scoring of a candidate claim value against an evidence
-passage, mapped onto ``supports | contradicts | insufficient`` by fixed cut
-lines. It is the default judge; the optional Jev provider would return the same
-shape (Choice/Score/Noul semantics) once its contract is verified.
+a pure scoring of a candidate claim value against an evidence passage, mapped
+onto ``supports | contradicts | insufficient`` by fixed cut lines. It is the
+only judge; no remote model is consulted.
 """
 
 from __future__ import annotations
@@ -90,17 +89,6 @@ class RuleGrader:
         }
 
 
-def get_judge(settings) -> RuleGrader:
-    """Resolve the judge for the active profile.
-
-    Jev is never constructed: its contract is unverified, so a requested Jev
-    profile logs a warning and falls back to RuleGrader instead of fabricating
-    an endpoint/response schema.
-    """
-    profile = getattr(settings, "jev_profile", "rule")
-    if profile == "jev":
-        logger.warning(
-            "JEV_PROFILE=jev requested but the Jev contract is not verified; "
-            "using the deterministic RuleGrader"
-        )
+def get_judge() -> RuleGrader:
+    """The judge is always the deterministic RuleGrader."""
     return RuleGrader()

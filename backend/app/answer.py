@@ -242,14 +242,11 @@ def citation_guard(produced: dict | None, results: list[dict]) -> dict:
 
 
 def provider_status(provider, judge) -> dict:
-    """The profiles actually active for this answer (not merely requested).
-
-    Jev is never constructed (its contract is unverified), so the judge is the
-    deterministic RuleGrader and the status says ``rule`` — the same wording the
-    degraded ladder uses.
-    """
-    jev = "rule" if getattr(judge, "name", "") == "rulegrader" else getattr(judge, "name", "rule")
-    return {"llm": getattr(provider, "name", "off"), "jev": jev}
+    """The profiles actually active for this answer (not merely requested)."""
+    return {
+        "llm": getattr(provider, "name", "off"),
+        "judge": getattr(judge, "name", "rulegrader"),
+    }
 
 
 def answer_question(

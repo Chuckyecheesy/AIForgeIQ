@@ -17,7 +17,6 @@ class Settings(BaseSettings):
     # Extraction is a transcription-shaped task: measured cheaper AND more
     # complete with reasoning off (D-021). Flip on for harder documents.
     openrouter_reasoning_enabled: bool = False
-    jev_profile: Literal["rule", "jev"] = "rule"
     rag_context_token_budget: int = 6000
     # Optional external web research (Nimbleway WebRouter). ``off`` (default)
     # never imports web_router and never opens a connection. Provider keys

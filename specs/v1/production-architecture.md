@@ -11,7 +11,7 @@ Per the brief §5–6: V1 turns AIForgeIQ into a secure cloud-hosted, multi-manu
 | Document/asset storage | **Amazon S3** private buckets (uploaded docs, generated artifacts incl. passport QR PNGs; static assets if S3-hosting chosen) | Private + presigned access flows; per-tenant key scoping |
 | Database | **PostgreSQL** (managed hosting candidate) — relational product/claim/evidence/user/audit data | **Open:** hosting selection; Lambda connection management (pooling/RDS Proxy-class option must be evaluated, not assumed) |
 | Agent workflows | LangGraph durable execution, long-running jobs decoupled from request path; persist job state, retries, idempotency keys | Do not assume a synchronous Lambda request is suitable for every agent run |
-| Standard RAG retrieval | Persistent, manufacturer-scoped Standard RAG retrieval indexes (hybrid BM25+vector, RRF, reranker JSI, ContextSelector) with metadata filtering, provenance, re-indexing on document-version change, and retrieval evaluation; **optional Jev enhancement** (RAG-Jev mode) behind the same JSIs, tenant-scoped if enabled | Same naming/roles as V0 (see `specs/rag-pipeline.md`); tenant isolation is a query/index-scope property, enforced tenant-wide |
+| Standard RAG retrieval | Persistent, manufacturer-scoped Standard RAG retrieval indexes (hybrid BM25+vector, RRF, reranker JSI, ContextSelector) with metadata filtering, provenance, re-indexing on document-version change, and retrieval evaluation | Same naming/roles as V0 (see `specs/rag-pipeline.md`); tenant isolation is a query/index-scope property, enforced tenant-wide |
 | LLM provider | Provider-independent abstraction (OpenRouter initially) — same JSI pattern as V0 | Provider changes must not rewrite business logic |
 
 ## Production capabilities to satisfy (brief §5 table; AT-017–019)
@@ -38,4 +38,4 @@ V1.0 Foundation (cloud deploy design; Lambda packaging; S3 private storage; DB s
 
 ## V0→V1 migration note
 
-The V0 codebase keeps provider (LLMProvider/JevProvider JSIs), storage (UPLOAD_DIR abstraction), and database (SQLAlchemy models) boundaries that permit this migration without re-architecture: the same claim/evidence/change_event/passport schema moves to Postgres; the same litigation secrets remain env-provided; business logic never assumes local paths beyond `UPLOAD_DIR`. No V1 code is to be written during the hackathon window.
+The V0 codebase keeps provider (LLMProvider and Reranker JSIs), storage (UPLOAD_DIR abstraction), and database (SQLAlchemy models) boundaries that permit this migration without re-architecture: the same claim/evidence/change_event/passport schema moves to Postgres; the same litigation secrets remain env-provided; business logic never assumes local paths beyond `UPLOAD_DIR`. No V1 code is to be written during the hackathon window.

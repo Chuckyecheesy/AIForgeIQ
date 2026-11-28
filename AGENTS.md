@@ -22,13 +22,12 @@ Additional hard rules from the owner:
 - **No AWS work in V0.** V1 material lives in `specs/v1/` only.
 - **Never ingest or publicly expose privacy-trap files** (`99_Misc/HR_export_contacts_DO_NOT_SHARE.xlsx`, `01_Company/Profile/capability-statement-2026-DRAFT.docx`, internal ISO memos with PII). The demo corpus is defined by the seed manifest allow-list; tests assert this.
 - **Verified PDF facts are facts; planning-time inferences are not.** `docs/documentation-audit.md` records which is which. Do not present an inference as fact.
-- **The Jev API must be verified against official TypeSafe AI docs before wiring** — do NOT fabricate the endpoint, auth, or response schema. The RuleGrader fallback ships first and implements the same interface.
-- **Jev must not be initialized when `JEV_PROFILE != jev`** (`rule` or unset ⇒ no Jev HTTP client is ever constructed, no remote call attempted).
+- **Jev is removed from the product (D-042).** There is no Jev/TypeSafe client, no `JEV_*` variable and no `TYPESAFE_API_KEY`; support assessment is the deterministic, network-free RuleGrader. Do not reintroduce a remote judge without owner approval.
 
 ## Naming rules
 
 - The tenant/manufacturer name is **"Avonbrook Precision Works (Example) Inc."** everywhere (tenant seed + DPP manufacturer field). The brief's older "AMB Manufacturing" phrasing is retired (see `docs/decisions-log.md`).
-- The **default retrieval subsystem is "Standard RAG"** (BM25+vector hybrid, RRF k=60, StandardReranker, deterministic ContextSelector). **"RAG-Jev"** names only the **optional Jev-enhanced configuration** (Jev rerank + Jev judge active, `JEV_PROFILE=jev`). **"Jev"** is the classification model from TypeSafe AI alone. Never write "Jev-RAG", "JEV RAG", or "jev-rag" in AIForgeIQ-authored docs and code identifiers where avoidable (see `docs/decisions-log.md` D-010).
+- The retrieval subsystem is **Standard RAG** (BM25+vector hybrid, RRF k=60, StandardReranker, deterministic ContextSelector, RuleGrader judge). There is no model-enhanced retrieval mode: Jev/TypeSafe was removed (see `docs/decisions-log.md` D-042).
 
 ## Core vocabulary (exact meanings — challenge vagueness on sight)
 
@@ -57,8 +56,8 @@ scripts/      dev.sh, demo.sh, seed.sh
 
 ## Environment & commands
 
-- Env vars are defined in `.env.example` (`OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `PUBLIC_BASE_URL`, `DATABASE_PATH`, `UPLOAD_DIR`, `LLM_PROFILE=mock|openrouter|off`; **optional, Jev enhancement only:** `JEV_API_URL`, `JEV_API_KEY`, `JEV_PROFILE=rule|jev` — unset means Standard RAG only; additional optional: `RAG_CONTEXT_TOKEN_BUDGET`, default 6000; **optional, external web research only:** `WEB_RESEARCH_PROFILE=off|webrouter` (default `off` = no `web_router` import, no client, no network), `WEB_RESEARCH_PROVIDER` (default `auto`; pin a slug such as `nimble` so a run's recorded provider is reproducible), `WEB_RESEARCH_MAX_RESULTS`, `WEB_RESEARCH_TIMEOUT_SECONDS`, `WEB_RESEARCH_CHUNK_CHARS`, and `NIMBLE_API_KEY` which the `webrouter` package reads from the environment itself — never a settings field, never logged). **No `TYPESAFE_API_KEY` variable exists or will be introduced.**
-- Env vars for `JEV_*` configure the **optional Jev enhancement provider**; the default retrieval architecture is **Standard RAG**, which must run with the entire `JEV_*` family absent from the environment.
+- Env vars are defined in `.env.example` (`OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `PUBLIC_BASE_URL`, `DATABASE_PATH`, `UPLOAD_DIR`, `LLM_PROFILE=mock|openrouter|off`; additional optional: `RAG_CONTEXT_TOKEN_BUDGET`, default 6000; **optional, external web research only:** `WEB_RESEARCH_PROFILE=off|webrouter` (default `off` = no `web_router` import, no client, no network), `WEB_RESEARCH_PROVIDER` (default `auto`; pin a slug such as `nimble` so a run's recorded provider is reproducible), `WEB_RESEARCH_MAX_RESULTS`, `WEB_RESEARCH_TIMEOUT_SECONDS`, `WEB_RESEARCH_CHUNK_CHARS`, and `NIMBLE_API_KEY` which the `webrouter` package reads from the environment itself — never a settings field, never logged).
+- Retrieval is **Standard RAG** only and the judge is the deterministic RuleGrader; the app must run with no remote provider configured.
 - Commands of record (run from `backend/`): `uv sync`, `uv run pytest`, `uv run ruff check .`; from `frontend/`: `npm run lint`, `npm run build`. Demo: `scripts/demo.sh`. Ports: FastAPI `:8000`, Next.js `:3000`.
 - Never commit secrets. `.env` is gitignored; `.env.example` carries only key names.
 
@@ -66,5 +65,5 @@ scripts/      dev.sh, demo.sh, seed.sh
 
 - Follow the phase plan in `.kilo/plans/` (checkpoint-gated). Report actual commands and results at each checkpoint.
 - Append every consequential choice to `docs/decisions-log.md` (decision / rationale / date / supersedes).
-- Tests accompany each feature; the degraded-mode path (`LLM_PROFILE=off`, with `JEV_PROFILE=rule` **or the `JEV_*` environment unset**) must stay exercisable end-to-end (manual claim entry → approve → publish).
+- Tests accompany each feature; the degraded-mode path (`LLM_PROFILE=off`) must stay exercisable end-to-end (manual claim entry → approve → publish).
 - When a spec and reality conflict: fix the spec or fix the code — never silently diverge; record it in the decisions log and ask before consequential changes.

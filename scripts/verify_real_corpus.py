@@ -26,8 +26,8 @@ or from ``backend/``:
     uv run python ../scripts/verify_real_corpus.py
 
 Exit code 0 = gate passes; 1 = at least one check failed. Project data is never
-touched (temporary SQLite DB + upload directory) and ``LLM_PROFILE=mock`` with
-the ``JEV_*`` family unset keeps the run deterministic and offline.
+touched (temporary SQLite DB + upload directory) and ``LLM_PROFILE=mock`` keeps
+the run deterministic and offline.
 """
 
 from __future__ import annotations
@@ -149,8 +149,6 @@ def main() -> int:
     os.environ["DATABASE_PATH"] = str(temp_dir / "db.sqlite")
     os.environ["UPLOAD_DIR"] = str(temp_dir / "uploads")
     os.environ["LLM_PROFILE"] = "mock"
-    for key in ("JEV_PROFILE", "JEV_API_URL", "JEV_API_KEY"):
-        os.environ.pop(key, None)
 
     from fastapi.testclient import TestClient
 

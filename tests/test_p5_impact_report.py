@@ -229,7 +229,6 @@ def test_agent_run_trace_is_bounded_to_six_iterations(isolated_env):
             assert entry["tool"] in TOOL_NAMES, entry
 
         assert run["llm_profile"], "the run records the LLM profile in effect"
-        assert run["jev_profile"], "the run records the Jev profile in effect"
 
         report = change_event_row(scenario["change_event_id"])["impact_report"]
         assert int(report["iterations_used"]) == iterations

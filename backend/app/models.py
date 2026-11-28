@@ -239,7 +239,6 @@ class AgentRun(Base):
     iterations_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
     trace: Mapped[list | None] = mapped_column(JSON, nullable=True)
     llm_profile: Mapped[str | None] = mapped_column(String, nullable=True)
-    jev_profile: Mapped[str | None] = mapped_column(String, nullable=True)
     outcome: Mapped[str | None] = mapped_column(String, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 

@@ -1,18 +1,6 @@
-# Spec — RAG Pipeline — Standard RAG (default) with optional RAG-Jev enhancement
+# Spec — RAG Pipeline — Standard RAG
 
-**Naming rule (binding; user-confirmed 2026-11-28, `docs/decisions-log.md` D-010):**
-- The **default retrieval subsystem is "Standard RAG"** — BM25 + vector hybrid retrieval, RRF fusion, standard rerank, deterministic context selection. It works with zero remote providers and with the entire `JEV_*` environment family unset.
-- **"RAG-Jev" names only the optional Jev-enhanced configuration** (Jev rerank + Jev judge active, `JEV_PROFILE=jev`).
-- **"Jev" is the model** (TypeSafe AI classification model), nothing else.
-- Never write "Jev-RAG", "JEV RAG", or "jev-rag" (the task brief's phrasing is not adopted).
-
-## Definition of the optional enhancement mode (owner-confirmed, historical definition retained)
-
-The following owner-confirmed definition describes the **optional RAG-Jev enhancement mode**, not the default pipeline:
-
-> RAG-Jev is a Retrieval-Augmented Generation (RAG) architecture that uses Jev — a non-generative "System One" classification model from TypeSafe AI — to filter, rerank, and gate retrieved context before an LLM generates an answer. Jev evaluates inputs against defined questions in parallel and returns calibrated probabilities across typed judgment formats — Choice, Score, and Noul — to cut latency and cost vs. full LLMs for intermediate pipeline decisions.
-
-In this architecture Jev is an *enhancement*: it may supply rerank scores (`JevReranker`) and judgment calls (`JevProvider.judge`) when `JEV_PROFILE=jev` and the API is docs-verified. It is never required for ingestion, chunking, embeddings, BM25, vector retrieval, answer generation, or standard context assembly, and it is **never initialized when disabled**.
+**Decision (D-042, supersedes the optional enhancement mode of D-010):** the retrieval subsystem is **Standard RAG** — BM25 + vector hybrid retrieval, RRF fusion (k=60), the deterministic `StandardReranker`, and the deterministic `ContextSelector`. It is the **only** retrieval architecture: there is no model-enhanced mode, no Jev/TypeSafe client, no `JEV_*` or `TYPESAFE_API_KEY` variable, and support assessment is always the deterministic, network-free `RuleGrader`. The pipeline needs zero remote providers.
 
 ## Standard RAG pipeline (default; 13 steps)
 
@@ -25,7 +13,7 @@ Operators reach this pipeline via `GET /api/search`, `POST /api/ask`, the extrac
 5. **Vector candidate leg** — sentence-transformers `all-MiniLM-L6-v2` query embedding (computed once per pipeline call) against the persistent Chroma collection with metadata filtering.
 6. **Candidate pool assembly** — union of unit IDs from both legs.
 7. **RRF fusion (k=60)** — fuse the two ranked lists into one. **Fusion is not reranking:** RRF fuses existing rankings; it does not score candidates.
-8. **Reranker JSI resolution** — `Reranker.rerank(query, units)` → `StandardReranker` (default) ∥ `JevReranker` (optional, `JEV_PROFILE=jev` only; never initialized when disabled).
+8. **Reranker resolution** — `StandardReranker.rerank(query, units)` (deterministic, zero-network; the only reranker).
 9. **StandardReranker scoring** — deterministic composite (formula below); the reranker **independently scores** candidate relevance.
 10. **Final ranked list** — reranked evidence units with provenance.
 11. **Context selection** — `ContextSelector` (below): whole units only, reranked order, token budget.
@@ -45,9 +33,8 @@ Operators reach this pipeline via `GET /api/search`, `POST /api/ask`, the extrac
      `score = 0.5·cosine(query_emb, unit_emb) + 0.3·lexical_overlap(query, unit) + 0.2·exact/numeric-entity-alignment bonus`, with modest locator-type weighting.
      Both text sides normalized (lowercase, strip diacritics, preserve numbers/units). Query embedding computed **once per pipeline call** (reused from the vector leg).
      Same input ⇒ same output (tested: `test_standard_reranker_deterministic`).
-   - **`JevReranker` (optional)** — `JEV_PROFILE=jev` only; one lazily-initialized client shared with `JevProvider.judge`. **Verify actual endpoint/auth/response schema against official TypeSafe AI docs before wiring — do NOT fabricate the contract; never assume Jev is on OpenRouter.** Jev integration lands only after verification; `StandardReranker` ships first in the same interface position. If `JEV_API_URL`/`JEV_API_KEY` are missing or the contract is unverified under `PROFILE=jev`: log a startup warning, fall back to `rule`, and surface active profiles in `GET /api/dashboard` `provider_status`.
    - **Reranker selection (D-011):** evaluated options — (a) cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`): best relevance but rejected for V0 (second ~90 MB model download, per-pair CPU latency on every retrieval consumer, CI weight); kept as a future drop-in behind the same `Reranker` interface. (b) **score-based composite: chosen** (zero new deps, deterministic, fast). (c) LLM-as-reranker: rejected (remote dependency, cost, non-determinism). (d) "RRF again": rejected — see the fusion-vs-reranking rule above.
-3. **Provider hygiene (R15):** `JEV_PROFILE` ∈ `rule` (default) | `jev`; **unset ⇒ rule**. Under `rule`/unset: no Jev HTTP client is ever constructed, no remote call attempted, `Reranker=StandardReranker`, `judge=RuleGrader`. The app must run with the entire `JEV_*` family absent from the environment (test-asserted). **No `TYPESAFE_API_KEY` variable exists or will be introduced**; `JEV_API_URL`/`JEV_API_KEY` are the only Jev-specific config.
+3. **Provider hygiene (R15):** retrieval and judging construct no remote client at any stage — `Reranker=StandardReranker`, `judge=RuleGrader`. The app must run with no remote provider configured (test-asserted: `test_no_provider_client_when_disabled`).
 
 ## ContextSelector (deterministic context assembly)
 
@@ -66,17 +53,17 @@ Same high-level JSI used by the ingestion graph for support/applicability assess
 - **Noul-style open judgments:** bounded heuristics (absence-of-lot-evidence → "unknown applicability" outcome), never invented claims.
 - Deterministic per input (pure function of magnitudes — no randomness) so tests are reproducible; recorded as `assessed_by=rulegrader`.
 
-Under `JEV_PROFILE=jev`, `JevProvider.judge` returns the same Choice/Score/Noul semantics (remote, docs-verified first). Both players sit in the same interface position; RuleGrader ships first.
+The judge is always the RuleGrader; there is no remote judge.
 
 ## Endpoint behavior
 
 - **`GET /api/search`** — full standard path through step 10: returns reranked evidence units with provenance previews (no answer generation).
 - **`POST /api/ask`** (internal operator endpoint; schema in `specs/api-specification.md`; R16) — full 13-step path: retrieval → rerank → context selection → grounded LLM answer with evidence citations. `LLM_PROFILE=off` → `answer=null, result="provider_off"`, evidence = retrieval results (search parity). MockLLM keeps CI offline/deterministic. Never part of the public passport URL space.
-- **Extraction graph and agent tools** — retrieve via Standard RAG (rerank included), then apply `JevProvider.judge` (RuleGrader default) for support/applicability assessment.
+- **Extraction graph and agent tools** — retrieve via Standard RAG (rerank included), then apply `RuleGrader` for support/applicability assessment.
 
 ## Integration points in ingestion/extraction
 
-- Extraction-graph candidate claims retrieve supporting/conflicting units via Standard RAG (steps 1–10), then grade them with `JevProvider.judge` (RuleGrader default, optional Jev judge) to decide supports/contradicts/insufficient — unchanged semantics.
+- Extraction-graph candidate claims retrieve supporting/conflicting units via Standard RAG (steps 1–10), then grade them with `RuleGrader` to decide supports/contradicts/insufficient.
 - Evidence Intelligence feedback loop: operator decisions write `claim_evidence.assessment` overrides (operator judgment outranks model).
 - Change Impact Agent read-only tools call Standard RAG retrieval underneath.
 
@@ -86,7 +73,7 @@ Chroma collection persisted at `data/chroma`; BM25 index rebuilt on startup from
 
 ## Cut order (from plan Part F, amended)
 
-If time-crunched, cut in order: **(0) `/api/ask` grounded-answer feature → (1) Chroma/semantic leg (BM25-only) → (2) agent 6→2 iterations → (3) UI polish.** The Standard RAG stages and the deterministic RuleGrader support/applicability grading are core (never cut). The **Jev enhancement is absent from the mandatory path entirely**; Jev integration lands only after TypeSafe doc verification, and `/api/ask` is an internal operator convenience, never a dependency of the vertical slice or the passport flow.
+If time-crunched, cut in order: **(0) `/api/ask` grounded-answer feature → (1) Chroma/semantic leg (BM25-only) → (2) agent 6→2 iterations → (3) UI polish.** The Standard RAG stages and the deterministic RuleGrader support/applicability grading are core (never cut). `/api/ask` is an internal operator convenience, never a dependency of the vertical slice or the passport flow.
 
 ## Open decision (V1)
 

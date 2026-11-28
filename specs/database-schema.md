@@ -29,7 +29,7 @@ Version matching key: normalized(`title`) + `doc_type` + `counterparty` — see 
 Multiple competing claims per `field_key` persist; the conflict is data (see `claim_conflicts`), not an error.
 
 ### claim_evidence
-`id` PK · `claim_id` FK · `evidence_id` FK · `assessment` ∈ `supports|contradicts|insufficient` · `assessed_by` ∈ `rulegrader|jev|llm|operator` · `assessment_meta` JSON (probabilities/scores) · `created_at`.
+`id` PK · `claim_id` FK · `evidence_id` FK · `assessment` ∈ `supports|contradicts|insufficient` · `assessed_by` ∈ `rulegrader|llm|operator` · `assessment_meta` JSON (probabilities/scores) · `created_at`.
 
 ### claim_conflicts
 `id` PK · `product_id` FK · `field_key` · `claim_ids` JSON (≥2) · `detected_at` · `resolved_at` nullable · `resolution` JSON (`{"approved_claim_id":…, "rejected_claim_ids":[…], "operator_reason":"…"}`). Competing claims stay in history; resolution records human decision.
@@ -43,7 +43,7 @@ Only exists after human confirms the version pairing; investigation is agent wor
 Publish action inserts a row; latest row for `public_id` is what the public endpoint serves. Uniqueness: (product_id, version_no); standard index on (public_id, published_at DESC).
 
 ### agent_runs (investigation trace)
-`id` PK · `change_event_id` FK · `created_at` · `finished_at` · `iterations_used` · `trace` JSON (per-iteration tool name, input, output) · `llm_profile`, `jev_profile` in effect · `outcome` ∈ `report_ready|budget_exhausted` · `error` nullable.
+`id` PK · `change_event_id` FK · `created_at` · `finished_at` · `iterations_used` · `trace` JSON (per-iteration tool name, input, output) · `llm_profile` in effect · `outcome` ∈ `report_ready|budget_exhausted` · `error` nullable.
 
 ### calculations (D-026, insert-only)
 `id` PK · `product_id` FK · `formula_key` · `formula_version` · `input_claim_ids` JSON · `output_value` JSON · `output_unit` · `currency` · `conversion_rate` · `status` ∈ `provisional|approved|conflict|superseded` · `approved_by` · `approved_at` · `created_at` · `supersedes_id` FK nullable. A recompute inserts a new row and stamps the prior approved row `superseded`; the passport reads only `approved` rows.
