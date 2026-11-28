@@ -50,7 +50,55 @@ function ErrorBanner({ message }: { message: string }) {
   );
 }
 
-function SourceCard({ source }: { source: ResearchSource }) {
+function SourceCard({
+  source,
+  fields,
+  scopes,
+  productId,
+}: {
+  source: ResearchSource;
+  fields: string[];
+  scopes: string[];
+  productId: number;
+}) {
+  const [field, setField] = useState("");
+  const [value, setValue] = useState("");
+  const [scope, setScope] = useState("unknown");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [claimError, setClaimError] = useState<string | null>(null);
+
+  const createClaim = async () => {
+    if (!field) {
+      setClaimError("Choose the field this source supports.");
+      return;
+    }
+    if (!value.trim()) {
+      setClaimError("Enter the value you read in the source.");
+      return;
+    }
+    setBusy(true);
+    setClaimError(null);
+    setNote(null);
+    try {
+      const claim = await api.createResearchClaim(source.evidence_ids[0], {
+        field_key: field,
+        value: value.trim(),
+        evidence_scope: scope,
+        product_id: productId,
+        actor: "operator",
+      });
+      setNote(
+        `Claim #${claim.id} created (${claim.status}) — approve it in Evidence Intelligence.`,
+      );
+      setValue("");
+    } catch (exc) {
+      setClaimError(exc instanceof Error ? exc.message : "could not create the claim");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <article className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
       <header className="flex flex-wrap items-baseline justify-between gap-2">
@@ -109,6 +157,76 @@ function SourceCard({ source }: { source: ResearchSource }) {
       <p className="mt-2 text-xs text-slate-600">
         evidence ids: {source.evidence_ids.join(", ") || "—"}
       </p>
+
+      <form
+        className="mt-3 grid grid-cols-1 items-end gap-2 border-t border-slate-800 pt-3 sm:grid-cols-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void createClaim();
+        }}
+      >
+        <label className="text-xs text-slate-400">
+          Field
+          <select
+            value={field}
+            onChange={(event) => setField(event.target.value)}
+            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+          >
+            <option value="">choose…</option>
+            {fields.map((fieldKey) => (
+              <option key={fieldKey} value={fieldKey}>
+                {fieldKey}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-slate-400">
+          Value read in the source
+          <input
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder="exact value you are citing"
+            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-600"
+          />
+        </label>
+        <label className="text-xs text-slate-400">
+          Scope
+          <select
+            value={scope}
+            onChange={(event) => setScope(event.target.value)}
+            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+          >
+            {scopes.map((entry) => (
+              <option key={entry} value={entry}>
+                {entry}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="submit"
+          disabled={busy}
+          className="rounded border border-emerald-600/60 px-3 py-1 text-xs text-emerald-300 disabled:opacity-40"
+        >
+          {busy ? "Creating…" : "Create claim from this evidence"}
+        </button>
+      </form>
+      <p className="mt-2 text-xs text-slate-500">
+        The claim is created as <span className="text-slate-300">needs_review</span> and cites this
+        evidence unit; approval stays a human decision, and a passport block cannot be published
+        on external research alone.
+      </p>
+      {claimError ? (
+        <p className="mt-1 text-xs text-rose-300">{claimError}</p>
+      ) : null}
+      {note ? (
+        <p className="mt-1 text-xs text-emerald-300">
+          {note}{" "}
+          <a href="/evidence" className="underline decoration-emerald-700">
+            Open /evidence
+          </a>
+        </p>
+      ) : null}
     </article>
   );
 }
@@ -178,6 +296,8 @@ export default function ResearchPage() {
 
   const backends = listing?.backends?.length ? listing.backends : ["auto"];
   const topics = listing?.topics ?? ["origin", "tariff", "environmental", "dpp", "other"];
+  const fields = listing?.fields ?? [];
+  const scopes = listing?.scopes ?? ["unknown"];
   const offline = listing?.profile === "off";
   // A configured default can become unpinnable (e.g. its key was removed), so
   // the selector always falls back to a backend the server actually offers.
@@ -196,8 +316,7 @@ export default function ResearchPage() {
         <p className="mt-2 max-w-3xl text-sm text-slate-400">
           Queries the live web through Nimbleway WebRouter and stores each page as evidence with
           its URL, retrieval timestamp, content hash and char offsets for product {PRODUCT_ID}.
-          Research never creates or approves a claim — read the sources, then enter a claim by
-          hand against the evidence unit you trust.
+          Research never creates or approves a claim on its own — cite the source you trust from its card; the claim lands as needs_review and approval stays your decision.
         </p>
         <p className="mt-2 text-xs text-slate-500">
           Profile <span className="text-slate-300">{listing?.profile ?? "…"}</span> · default
@@ -308,7 +427,13 @@ export default function ResearchPage() {
               </p>
               <div className="mt-3 space-y-3">
                 {result.sources.map((source) => (
-                  <SourceCard key={`${source.version_id}-${source.url}`} source={source} />
+                  <SourceCard
+                    key={`${source.version_id}-${source.url}`}
+                    source={source}
+                    fields={fields}
+                    scopes={scopes}
+                    productId={PRODUCT_ID}
+                  />
                 ))}
               </div>
             </>

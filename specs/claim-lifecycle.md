@@ -38,7 +38,7 @@ Validation rules (deterministic, test-enforced):
 
 ## Publish gate & versions
 
-Publish is offered when **every block (Identity, Materials, Origin, Sustainability) has ≥1 verified claim**. `POST /api/products/{id}/passport/publish`:
+Publish is offered when **every block (Identity, Materials, Origin, Sustainability) has ≥1 verified claim**, and **no block is carried only by external research** — a regulation page is evidence about the rules, not proof of this product's value, so each block needs at least one verified claim traceable to an internal (non-`web_research`) document (D-029). `POST /api/products/{id}/passport/publish`:
 1. Builds the allow-listed projection from `verified` claims only.
 2. Wraps into an immutable `passport_versions.payload` (fields + values + normalized unit + source summaries [document name, type, page/sheet refs] + block completeness + overall % + status disclosures [e.g. "supplier-typical value", "in progress", open questions] + publisher/timestamp).
 3. `public_id` unchanged across versions; QR encodes `${PUBLIC_BASE_URL}/passport/{public_id}`; public endpoint serves the **latest published snapshot** (AT-013/014 hold on republication).

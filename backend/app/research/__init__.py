@@ -12,6 +12,7 @@ See ``specs/web-research.md`` and ``docs/decisions-log.md`` D-027.
 
 from __future__ import annotations
 
+from backend.app.research.claims import create_claim_from_source, research_source_for
 from backend.app.research.providers import (
     ExtractOutcome,
     OffWebResearchProvider,
@@ -47,7 +48,9 @@ __all__ = [
     "WebResearchService",
     "WebRouterResearchProvider",
     "build_index_units",
+    "create_claim_from_source",
     "get_web_research_provider",
     "iter_chunks",
+    "research_source_for",
     "selectable_backends",
 ]

@@ -129,6 +129,8 @@ export type ResearchListing = {
   profile: string;
   provider: string;
   backends: string[];
+  fields: string[];
+  scopes: string[];
 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -186,4 +188,15 @@ export const api = {
     max_results?: number;
     provider?: string;
   }) => post<ResearchResult>("/api/research", body),
+  createResearchClaim: (
+    evidenceId: number,
+    body: {
+      field_key: string;
+      value: unknown;
+      unit?: string;
+      evidence_scope?: string;
+      product_id?: number;
+      actor?: string;
+    },
+  ) => post<Claim>(`/api/research/sources/${evidenceId}/claims`, body),
 };

@@ -21,6 +21,8 @@ from backend.app.models import (
     ClaimConflict,
     ClaimEvidence,
     ClaimStatusHistory,
+    Document,
+    DocumentVersion,
     Evidence,
     Manufacturer,
     PassportVersion,
@@ -640,6 +642,37 @@ def _verified_by_field(session: Session, product_id: int) -> dict[str, Claim]:
     return latest
 
 
+# External research is evidence *about* the rules, never proof of the product's
+# own value (``specs/web-research.md``, ``docs/decisions-log.md`` D-027/D-029).
+EXTERNAL_RESEARCH_DOC_TYPE = "web_research"
+
+
+def external_only_claim_ids(session: Session, claim_ids: list[int]) -> set[int]:
+    """Claim ids whose every evidence link comes from external research.
+
+    A claim with no evidence link at all is **not** external-only: it is an
+    operator assertion (manual entry without a citation), which the gate has
+    always allowed. Only claims that *do* cite sources, all of them acquired by
+    the research layer, are excluded from carrying a block on their own.
+    """
+    if not claim_ids:
+        return set()
+    rows = session.execute(
+        select(ClaimEvidence.claim_id, Document.doc_type)
+        .join(Evidence, Evidence.id == ClaimEvidence.evidence_id)
+        .join(DocumentVersion, DocumentVersion.id == Evidence.document_version_id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(ClaimEvidence.claim_id.in_(claim_ids))
+    ).all()
+    cited: set[int] = set()
+    internal: set[int] = set()
+    for claim_id, doc_type in rows:
+        cited.add(int(claim_id))
+        if doc_type != EXTERNAL_RESEARCH_DOC_TYPE:
+            internal.add(int(claim_id))
+    return {claim_id for claim_id in cited if claim_id not in internal}
+
+
 def completeness_summary(session: Session, product: Product) -> dict:
     latest = _verified_by_field(session, product.id)
     blocks = {
@@ -778,9 +811,22 @@ def publish_passport(
     latest = _verified_by_field(session, product.id)
 
     for block, fields in BLOCKS.items():
-        if not any(field in latest for field in fields):
+        block_claims = [latest[field] for field in fields if field in latest]
+        if not block_claims:
             raise ReviewError(
                 400, f"publish gate: block {block.title()} has no verified claim"
+            )
+        # A regulation can be cited as context, but it cannot stand in for the
+        # manufacturer's own evidence: at least one claim in the block must be
+        # traceable to an internal (non-research) document.
+        external_only = external_only_claim_ids(
+            session, [claim.id for claim in block_claims]
+        )
+        if len(external_only) == len(block_claims):
+            raise ReviewError(
+                400,
+                f"publish gate: block {block.title()} is supported only by external "
+                "research; link at least one verified claim to an internal document",
             )
 
     if not product.public_id:

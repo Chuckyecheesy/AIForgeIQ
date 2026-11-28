@@ -10,16 +10,29 @@ no endpoint here creates, approves or publishes a claim.
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app import review
 from backend.app.models import ResearchRun
+from backend.app.research.claims import create_claim_from_source
 from backend.app.research.service import TOPICS, WebResearchService, build_index_units
 
 router = APIRouter()
+
+
+class ResearchClaimRequest(BaseModel):
+    field_key: str
+    value: Any = None
+    unit: str | None = None
+    evidence_scope: str = "unknown"
+    product_id: int | None = None
+    actor: str | None = None
 
 
 class ResearchRequest(BaseModel):
@@ -107,6 +120,35 @@ def run_research(request: Request, payload: ResearchRequest):
         db.close()
 
 
+@router.post("/api/research/sources/{evidence_id}/claims", status_code=201)
+def create_claim_from_research_source(
+    request: Request, evidence_id: int, body: ResearchClaimRequest
+):
+    """One-click claim: cite this external source as the claim's evidence.
+
+    The claim lands as ``needs_review`` through the deterministic manual-entry
+    path; approval stays human-only and the publish gate separately refuses a
+    block carried only by external research.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        claim = create_claim_from_source(
+            session,
+            evidence_id,
+            field_key=body.field_key,
+            value=body.value,
+            unit=body.unit,
+            evidence_scope=body.evidence_scope,
+            product_id=body.product_id,
+            actor=body.actor,
+        )
+        return JSONResponse(review.serialize_claim(session, claim), status_code=201)
+    except review.ReviewError as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    finally:
+        session.close()
+
+
 @router.get("/api/research")
 def list_research_runs(
     request: Request,
@@ -128,6 +170,8 @@ def list_research_runs(
                 "profile": request.app.state.settings.web_research_profile,
                 "provider": request.app.state.settings.web_research_provider,
                 "backends": list(request.app.state.web_research.backends),
+                "fields": sorted(review.FIELD_BLOCKS),
+                "scopes": list(review.SCOPES),
             }
         )
     finally:

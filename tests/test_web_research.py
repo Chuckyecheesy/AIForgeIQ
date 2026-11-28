@@ -535,3 +535,218 @@ def test_max_results_is_clamped(max_results):
     with TestClient(app) as client:
         client.post("/api/research", json={"query": "origin", "max_results": max_results})
     assert 1 <= provider.calls[0]["max_results"] <= 20
+
+
+# --------------------------------------------------------------------------
+# Research evidence as a claim source, and the publish-gate boundary (D-029)
+# --------------------------------------------------------------------------
+
+
+def _approve(client, claim_id):
+    response = client.post(f"/api/claims/{claim_id}/approve", json={"actor": "operator"})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _insert_internal_evidence(product_id: int, title: str, sha_seed: str) -> int:
+    """A plain corpus document + evidence unit (no research involved)."""
+    con = connect()
+    try:
+        con.execute(
+            "INSERT INTO documents (product_id, title, doc_type) VALUES (?, ?, ?)",
+            (product_id, title, None),
+        )
+        document_id = con.execute(
+            "SELECT id FROM documents WHERE title = ?", (title,)
+        ).fetchone()["id"]
+        con.execute(
+            "INSERT INTO document_versions "
+            "(document_id, version_no, sha256, storage_key, mime_type, ingest_status) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (document_id, 1, sha_seed * 64, f"{document_id}_internal.pdf", "application/pdf", "complete"),
+        )
+        version_id = con.execute(
+            "SELECT id FROM document_versions WHERE document_id = ?", (document_id,)
+        ).fetchone()["id"]
+        con.execute(
+            "INSERT INTO evidence (document_version_id, locator_type, locator, text) "
+            "VALUES (?, ?, ?, ?)",
+            (version_id, "page", '{"page": 1}', "Mass: 1.42 kg"),
+        )
+        evidence_id = con.execute(
+            "SELECT id FROM evidence WHERE document_version_id = ?", (version_id,)
+        ).fetchone()["id"]
+        con.commit()
+        return int(evidence_id)
+    finally:
+        con.close()
+
+
+def _acquire_one_source(client) -> dict:
+    body = client.post(
+        "/api/research", json={"query": "CBAM reporting", "topic": "environmental"}
+    ).json()
+    assert body["result"] == "ok", body
+    assert body["sources"] and body["sources"][0]["evidence_ids"]
+    return body["sources"][0]
+
+
+def test_research_source_creates_a_draft_claim_citing_that_evidence_unit():
+    provider = FakeProvider(
+        hits=[_hit("https://eur-lex.europa.eu/cbam", "CBAM", "snippet")],
+        documents=[_page("https://eur-lex.europa.eu/cbam", "CBAM", CBAM_PAGE)],
+    )
+    app = _app_with(provider)
+    with TestClient(app) as client:
+        product_id = create_product()
+        source = _acquire_one_source(client)
+        evidence_id = source["evidence_ids"][0]
+
+        response = client.post(
+            f"/api/research/sources/{evidence_id}/claims",
+            json={
+                "field_key": "substances_of_concern",
+                "value": "Lead — reportable under CBAM Annex II",
+                "evidence_scope": "unknown",
+                "product_id": product_id,
+            },
+        )
+        assert response.status_code == 201, response.text
+        claim = response.json()
+        # The claim is a draft: research never verifies anything.
+        assert claim["status"] == "needs_review"
+        assert claim["origin"] == "manual"
+        assert claim["field_key"] == "substances_of_concern"
+        assert claim["evidence_ids"] == [evidence_id]
+        assert claim["extraction_meta"]["source_class"] == "external_research"
+        assert claim["extraction_meta"]["source_url"] == "https://eur-lex.europa.eu/cbam"
+        assert claim["extraction_meta"]["source_sha256"] == source["sha256"]
+
+    con = connect()
+    try:
+        link = con.execute(
+            "SELECT assessment, assessed_by FROM claim_evidence WHERE claim_id = ?",
+            (claim["id"],),
+        ).fetchone()
+        assert link["assessment"] == "supports"
+        assert link["assessed_by"] == "operator"
+        assert con.execute("SELECT COUNT(*) AS n FROM claims").fetchone()["n"] == 1
+        verified = con.execute(
+            "SELECT COUNT(*) AS n FROM claims WHERE status = 'verified'"
+        ).fetchone()["n"]
+        assert verified == 0
+    finally:
+        con.close()
+
+
+def test_research_claim_rejects_evidence_that_is_not_external_research():
+    app = _app_with(FakeProvider())
+    with TestClient(app) as client:
+        product_id = create_product()
+        internal_evidence = _insert_internal_evidence(product_id, "Product spec sheet", "a")
+        response = client.post(
+            f"/api/research/sources/{internal_evidence}/claims",
+            json={"field_key": "net_mass_kg", "value": "1.42"},
+        )
+        assert response.status_code == 409
+        assert "not an external research source" in response.json()["detail"]
+        assert client.get(f"/api/products/{product_id}/claims").json()["claims"] == []
+
+        missing = client.post(
+            "/api/research/sources/999999/claims",
+            json={"field_key": "net_mass_kg", "value": "1.42"},
+        )
+        assert missing.status_code == 404
+
+
+def test_publish_gate_refuses_a_block_supported_only_by_external_research():
+    from backend.app.review import BLOCKS
+
+    provider = FakeProvider(
+        hits=[_hit("https://eur-lex.europa.eu/cbam", "CBAM", "snippet")],
+        documents=[_page("https://eur-lex.europa.eu/cbam", "CBAM", CBAM_PAGE)],
+    )
+    app = _app_with(provider)
+    with TestClient(app) as client:
+        product_id = create_product()
+        source = _acquire_one_source(client)
+        evidence_id = source["evidence_ids"][0]
+
+        # One verified claim per block, every one of them citing only research.
+        for block, fields in BLOCKS.items():
+            response = client.post(
+                f"/api/research/sources/{evidence_id}/claims",
+                json={
+                    "field_key": fields[0],
+                    "value": f"{block} value from a regulation",
+                    "product_id": product_id,
+                },
+            )
+            assert response.status_code == 201, response.text
+            _approve(client, response.json()["id"])
+
+        blocked = client.post(
+            f"/api/products/{product_id}/passport/publish",
+            json={"actor": "operator"},
+        )
+        assert blocked.status_code == 400
+        detail = blocked.json()["detail"]
+        assert "supported only by external research" in detail
+        assert "Identity" in detail
+        assert "internal document" in detail
+
+        # Give the first block an internal source: the gate must move on to the
+        # next block rather than pass or fail wholesale.
+        internal_evidence = _insert_internal_evidence(product_id, "Product spec sheet", "b")
+        internal_claim = client.post(
+            "/api/claims",
+            json={
+                "product_id": product_id,
+                "field_key": BLOCKS["identity"][0],
+                "value": "AMB-230 — TIG-welded aluminium sensor bracket",
+                "evidence_id": internal_evidence,
+            },
+        )
+        assert internal_claim.status_code == 201, internal_claim.text
+        _approve(client, internal_claim.json()["id"])
+
+        still_blocked = client.post(
+            f"/api/products/{product_id}/passport/publish",
+            json={"actor": "operator"},
+        )
+        assert still_blocked.status_code == 400
+        assert "Materials" in still_blocked.json()["detail"]
+        assert "supported only by external research" in still_blocked.json()["detail"]
+
+    con = connect()
+    try:
+        assert con.execute("SELECT COUNT(*) AS n FROM passport_versions").fetchone()["n"] == 0
+    finally:
+        con.close()
+
+
+def test_publish_gate_allows_a_block_backed_by_an_internal_document():
+    from backend.app.review import BLOCKS
+
+    app = _app_with(FakeProvider())
+    with TestClient(app) as client:
+        product_id = create_product()
+        evidence_id = _insert_internal_evidence(product_id, "Product spec sheet", "c")
+        for block, fields in BLOCKS.items():
+            created = client.post(
+                "/api/claims",
+                json={
+                    "product_id": product_id,
+                    "field_key": fields[0],
+                    "value": f"{block} value from the spec sheet",
+                    "evidence_id": evidence_id,
+                },
+            )
+            assert created.status_code == 201, created.text
+            _approve(client, created.json()["id"])
+
+        published = client.post(
+            f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
+        )
+        assert published.status_code == 201, published.text
+        assert published.json()["version_no"] == 1
