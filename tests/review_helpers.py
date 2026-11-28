@@ -98,10 +98,23 @@ def _rows(sql: str, params: tuple = ()) -> list[dict]:
         connection.close()
 
 
+def _decode(value):
+    """SQLite stores JSON columns as text; hand tests the Python value."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 def claim_row(claim_id: int) -> dict:
     rows = _rows("SELECT * FROM claims WHERE id = ?", (claim_id,))
     assert rows, f"claim {claim_id} not found"
-    return rows[0]
+    row = rows[0]
+    row["value"] = _decode(row["value"])
+    row["extraction_meta"] = _decode(row["extraction_meta"])
+    return row
 
 
 def status_history(claim_id: int) -> list[dict]:
@@ -128,7 +141,10 @@ def status_history(claim_id: int) -> list[dict]:
 def conflict_row(conflict_id: int) -> dict:
     rows = _rows("SELECT * FROM claim_conflicts WHERE id = ?", (conflict_id,))
     assert rows, f"conflict {conflict_id} not found"
-    return rows[0]
+    row = rows[0]
+    row["claim_ids"] = _decode(row["claim_ids"])
+    row["resolution"] = _decode(row["resolution"])
+    return row
 
 
 def conflict_ids() -> list[int]:

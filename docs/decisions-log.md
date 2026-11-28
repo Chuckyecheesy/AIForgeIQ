@@ -146,5 +146,20 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Rationale:** P4 is the trust boundary — deterministic human-only approval plus an immutable allow-listed public projection. Encoding the contract as failing tests first keeps the implementation honest and makes the P4 checkpoint mechanically checkable instead of a demo walkthrough.
 
-**Status:** red baseline committed (all P4 tests fail for missing endpoints); implementation follows on this branch.
+**Status:** red baseline committed, then implemented as D-017 on this branch.
 **Date:** 2026-11-28. **Supersedes:** none.
+
+## D-017 — Phase 4 implementation: deterministic review service, allow-listed passport, QR
+
+**Decision:**
+1. **One deterministic service** (`backend/app/review.py`) owns the review and publication state machine; routes are thin (`api/routes/review.py`, `api/routes/passport.py`). The 25-field block map (identity 5, materials 6, origin 7, sustainability 7) is defined once and drives completeness, the publish gate and the projection.
+2. **Lifecycle:** manual entry inserts `needs_review` with an explicit `from_status=None` history row (a first transition has no previous state); approve appends `verified` with the operator marker; reject requires a non-blank reason (400) and stores it in history; edit appends `needs_review` with `previous_value` in the history reason, sets `edited_by_operator=true`, preserves `extraction_meta.original_value`, and requires an explicit re-approve; conflict resolution approves one claim, rejects the rest with the reason, and stamps `claim_conflicts.resolution`.
+3. **Actor guard:** any actor label containing "agent", or in `{agent, llm, model, ai, bot}`, is rejected with 403 before any read-modify-write — including on publish, so an agent integration cannot create a passport. Default actor is `operator`.
+4. **Publish:** the gate checks blocks in fixed order and returns `400 publish gate: block <Name> has no verified claim`; success inserts an immutable `passport_versions` row whose payload holds only verified values, block/field completeness, source-free disclosures and `qr_target`. `public_id` is created once per product and reused across versions; the public endpoint reads only the latest row for that `public_id` and never queries claims/evidence.
+5. **QR:** generated with `qrcode` defaults (`box_size=10`, `border=4`) for `${PUBLIC_BASE_URL}/passport/{public_id}`, so the PNG is a pure function of the stable public URL.
+6. Test-helper note: SQLite JSON columns come back as text through raw SQL, so `tests/review_helpers.py` decodes `value`, `extraction_meta`, `claim_ids` and `resolution` before assertions.
+
+**Rationale:** P4 is the trust boundary; keeping every transition in one deterministic module (with append-only history) makes the ownership rule auditable and guarantees no agent path to `verified` or publication. The allow-list projection is built from `verified` rows only, so rejected and needs-review values can never leak to the public passport.
+
+**Result (2026-11-28):** `cd backend && uv run pytest` → **106 passed** (15 former red tests now green); `uv run ruff check .` clean; `scripts/verify_real_corpus.py` still **PASS** (31 claims, one mass conflict, both gaps, French verbatim, AMB-230 scoping).
+**Date:** 2026-11-28. **Supersedes:** none (implements D-016).

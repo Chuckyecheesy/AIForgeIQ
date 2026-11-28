@@ -1,0 +1,551 @@
+"""Phase 4 — deterministic review, completeness and passport publication.
+
+Human approval is the only path to ``verified``; the passport is an immutable,
+allow-listed projection of verified claims with a stable ``public_id``
+(``specs/claim-lifecycle.md``, ``specs/api-specification.md``). No LLM or agent
+path exists in this module: the actor guard rejects non-operator actors before
+any state change.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from backend.app.models import (
+    Claim,
+    ClaimConflict,
+    ClaimEvidence,
+    ClaimStatusHistory,
+    Evidence,
+    Manufacturer,
+    PassportVersion,
+    Product,
+)
+
+BLOCKS: dict[str, tuple[str, ...]] = {
+    "identity": (
+        "product_name",
+        "product_identifier",
+        "manufacturer",
+        "product_description",
+        "drawing_revision",
+    ),
+    "materials": (
+        "main_materials",
+        "alloy",
+        "composition",
+        "filler_metal",
+        "other_materials",
+        "net_mass_kg",
+    ),
+    "origin": (
+        "country_of_manufacture",
+        "manufacturing_site",
+        "material_supplier",
+        "supplier_site",
+        "country_of_metal_cast",
+        "hs_code",
+        "manufacturing_process",
+    ),
+    "sustainability": (
+        "recycled_content",
+        "carbon_footprint_per_kg",
+        "carbon_footprint_per_part",
+        "substances_of_concern",
+        "end_of_life_recyclability",
+        "repairability_disassembly",
+        "quality_certifications",
+    ),
+}
+
+FIELD_BLOCKS: dict[str, str] = {
+    field: block for block, fields in BLOCKS.items() for field in fields
+}
+TOTAL_FIELDS = len(FIELD_BLOCKS)
+SCOPES = ("product_level", "supplier_lot", "supplier_typical", "unknown")
+
+_AGENT_ACTORS = {"agent", "llm", "model", "ai", "bot"}
+
+_ACTIVE_STATUSES = ("extracted", "needs_review")
+
+
+class ReviewError(Exception):
+    """A deterministic, operator-visible rejection (never a silent no-op)."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def ensure_human_actor(actor: str | None) -> str:
+    """Approvals and publications reduce to human action (AT-016)."""
+    name = (actor or "").strip() or "operator"
+    lowered = name.lower()
+    if "agent" in lowered or lowered in _AGENT_ACTORS:
+        raise ReviewError(
+            403,
+            "approval and publication are human-only; agent actors are rejected",
+        )
+    return name
+
+
+def _append_history(session: Session, claim: Claim, to_status: str, reason: dict) -> None:
+    session.add(
+        ClaimStatusHistory(
+            claim_id=claim.id,
+            from_status=claim.status,
+            to_status=to_status,
+            reason=reason,
+        )
+    )
+
+
+def get_claim(session: Session, claim_id: int) -> Claim:
+    claim = session.get(Claim, claim_id)
+    if claim is None:
+        raise ReviewError(404, "claim not found")
+    return claim
+
+
+def serialize_claim(session: Session, claim: Claim) -> dict:
+    evidence_ids = session.scalars(
+        select(ClaimEvidence.evidence_id)
+        .where(ClaimEvidence.claim_id == claim.id)
+        .order_by(ClaimEvidence.id)
+    ).all()
+    return {
+        "id": claim.id,
+        "product_id": claim.product_id,
+        "field_key": claim.field_key,
+        "value": claim.value,
+        "unit": claim.unit,
+        "evidence_scope": claim.evidence_scope,
+        "status": claim.status,
+        "origin": claim.origin,
+        "edited_by_operator": bool(claim.edited_by_operator),
+        "extraction_meta": claim.extraction_meta or {},
+        "source_document_version_id": claim.source_document_version_id,
+        "evidence_ids": [int(item) for item in evidence_ids],
+        "created_at": _iso(claim.created_at),
+        "updated_at": _iso(claim.updated_at),
+    }
+
+
+def manual_entry(
+    session: Session,
+    *,
+    product: Product,
+    field_key: str,
+    value,
+    evidence_scope: str = "unknown",
+    evidence_id: int | None = None,
+    actor: str | None = None,
+) -> Claim:
+    """Degraded-mode path: an operator-entered candidate claim, never verified."""
+    operator = ensure_human_actor(actor)
+    if field_key not in FIELD_BLOCKS:
+        raise ReviewError(422, f"unknown field: {field_key!r}")
+    scope = evidence_scope or "unknown"
+    if scope not in SCOPES:
+        raise ReviewError(422, f"unknown evidence_scope: {scope!r}")
+
+    if evidence_id is not None and session.get(Evidence, evidence_id) is None:
+        raise ReviewError(404, "evidence unit not found")
+
+    claim = Claim(
+        product_id=product.id,
+        field_key=field_key,
+        value=value,
+        unit=None,
+        evidence_scope=scope,
+        status="needs_review",
+        origin="manual",
+        edited_by_operator=False,
+        extraction_meta={
+            "manual": True,
+            "is_gap": value is None,
+            "raw_value": value,
+            "doc_type": None,
+            "gap_reason": None,
+            "operator": operator,
+        },
+    )
+    session.add(claim)
+    session.flush()
+    # First transition: the claim did not exist before this row.
+    session.add(
+        ClaimStatusHistory(
+            claim_id=claim.id,
+            from_status=None,
+            to_status="needs_review",
+            reason={"code": "manual_entry", "operator": operator},
+        )
+    )
+
+    if evidence_id is not None:
+        session.add(
+            ClaimEvidence(
+                claim_id=claim.id,
+                evidence_id=evidence_id,
+                assessment="supports",
+                assessed_by="operator",
+                assessment_meta={"source": "manual_link", "operator": operator},
+            )
+        )
+
+    session.commit()
+    return claim
+
+
+def approve_claim(session: Session, claim_id: int, *, actor: str | None = None) -> Claim:
+    operator = ensure_human_actor(actor)
+    claim = get_claim(session, claim_id)
+    if claim.status == "rejected":
+        raise ReviewError(409, "a rejected claim cannot be approved; enter a new claim")
+    if claim.status != "verified":
+        _append_history(
+            session,
+            claim,
+            "verified",
+            {"code": "operator_approval", "operator": operator},
+        )
+        claim.status = "verified"
+    claim.updated_at = utcnow()
+    session.commit()
+    return claim
+
+
+def reject_claim(
+    session: Session, claim_id: int, reason: str | None, *, actor: str | None = None
+) -> Claim:
+    operator = ensure_human_actor(actor)
+    if not (reason or "").strip():
+        raise ReviewError(400, "rejection requires a reason")
+    claim = get_claim(session, claim_id)
+    _append_history(
+        session,
+        claim,
+        "rejected",
+        {
+            "code": "operator_rejection",
+            "operator": operator,
+            "operator_reason": reason.strip(),
+        },
+    )
+    claim.status = "rejected"
+    claim.updated_at = utcnow()
+    session.commit()
+    return claim
+
+
+def edit_claim(
+    session: Session, claim_id: int, value, *, actor: str | None = None
+) -> Claim:
+    operator = ensure_human_actor(actor)
+    claim = get_claim(session, claim_id)
+    previous = claim.value
+    _append_history(
+        session,
+        claim,
+        "needs_review",
+        {
+            "code": "operator_edit",
+            "operator": operator,
+            "previous_value": previous,
+        },
+    )
+    claim.value = value
+    claim.edited_by_operator = True
+    claim.status = "needs_review"
+    claim.updated_at = utcnow()
+    meta = dict(claim.extraction_meta or {})
+    meta.setdefault("original_value", previous)
+    meta["edited_by_operator"] = True
+    claim.extraction_meta = meta
+    session.commit()
+    return claim
+
+
+def resolve_conflict(
+    session: Session,
+    conflict_id: int,
+    *,
+    approved_claim_id: int,
+    rejected_claim_ids: list[int],
+    operator_reason: str | None,
+    actor: str | None = None,
+) -> ClaimConflict:
+    operator = ensure_human_actor(actor)
+    if not (operator_reason or "").strip():
+        raise ReviewError(400, "conflict resolution requires an operator reason")
+
+    conflict = session.get(ClaimConflict, conflict_id)
+    if conflict is None:
+        raise ReviewError(404, "conflict not found")
+
+    claim_ids = {int(item) for item in (conflict.claim_ids or [])}
+    rejected = sorted({int(item) for item in rejected_claim_ids})
+    if int(approved_claim_id) not in claim_ids:
+        raise ReviewError(400, "approved claim is not part of this conflict")
+    if not set(rejected) <= claim_ids:
+        raise ReviewError(400, "rejected claims are not part of this conflict")
+    if int(approved_claim_id) in rejected:
+        raise ReviewError(400, "the approved claim cannot also be rejected")
+
+    approved = get_claim(session, int(approved_claim_id))
+    _append_history(
+        session,
+        approved,
+        "verified",
+        {
+            "code": "conflict_resolution",
+            "conflict_id": conflict.id,
+            "operator": operator,
+        },
+    )
+    approved.status = "verified"
+    approved.updated_at = utcnow()
+
+    for rejected_id in rejected:
+        claim = get_claim(session, rejected_id)
+        _append_history(
+            session,
+            claim,
+            "rejected",
+            {
+                "code": "conflict_resolution",
+                "conflict_id": conflict.id,
+                "operator": operator,
+                "operator_reason": operator_reason.strip(),
+            },
+        )
+        claim.status = "rejected"
+        claim.updated_at = utcnow()
+
+    conflict.resolved_at = utcnow()
+    conflict.resolution = {
+        "approved_claim_id": int(approved_claim_id),
+        "rejected_claim_ids": rejected,
+        "operator_reason": operator_reason.strip(),
+    }
+    session.commit()
+    return conflict
+
+
+def _verified_by_field(session: Session, product_id: int) -> dict[str, Claim]:
+    rows = session.scalars(
+        select(Claim)
+        .where(Claim.product_id == product_id, Claim.status == "verified")
+        .order_by(Claim.id)
+    ).all()
+    latest: dict[str, Claim] = {}
+    for claim in rows:
+        latest[claim.field_key] = claim
+    return latest
+
+
+def completeness_summary(session: Session, product: Product) -> dict:
+    latest = _verified_by_field(session, product.id)
+    blocks = {
+        block: {
+            "verified": sum(1 for field in fields if field in latest),
+            "total": len(fields),
+        }
+        for block, fields in BLOCKS.items()
+    }
+    verified_fields = [field for field in latest if field in FIELD_BLOCKS]
+    completeness = round(len(verified_fields) / TOTAL_FIELDS * 100, 2)
+
+    open_conflicts = session.scalars(
+        select(ClaimConflict).where(
+            ClaimConflict.product_id == product.id,
+            ClaimConflict.resolved_at.is_(None),
+        )
+    ).all()
+    active_claims = session.scalars(
+        select(Claim).where(
+            Claim.product_id == product.id,
+            Claim.status.in_(_ACTIVE_STATUSES),
+        )
+    ).all()
+    gaps = sorted({claim.field_key for claim in active_claims if claim.value is None})
+
+    return {
+        "blocks": blocks,
+        "completeness_pct": completeness,
+        "verified_fields": len(verified_fields),
+        "total_fields": TOTAL_FIELDS,
+        "open_conflicts": len(open_conflicts),
+        "gaps": gaps,
+    }
+
+
+def build_projection(session: Session, product: Product) -> dict:
+    """Allow-listed projection: verified values only, no evidence text."""
+    latest = _verified_by_field(session, product.id)
+    manufacturer = (
+        session.get(Manufacturer, product.manufacturer_id)
+        if product.manufacturer_id is not None
+        else None
+    )
+
+    blocks: dict[str, dict] = {}
+    for block, fields in BLOCKS.items():
+        field_payload = {}
+        for field in fields:
+            claim = latest.get(field)
+            if claim is None:
+                continue
+            field_payload[field] = {
+                "value": claim.value,
+                "unit": claim.unit,
+                "evidence_scope": claim.evidence_scope,
+            }
+        blocks[block] = {
+            "fields": field_payload,
+            "verified": len(field_payload),
+            "total": len(fields),
+        }
+
+    verified_fields = [field for field in latest if field in FIELD_BLOCKS]
+    disclosures: list[str] = []
+    if any(claim.evidence_scope == "supplier_typical" for claim in latest.values()):
+        disclosures.append("supplier-typical value")
+    certifications = latest.get("quality_certifications")
+    if certifications is not None and "in progress" in str(certifications.value).lower():
+        disclosures.append("ISO 9001 — in progress")
+
+    all_active = session.scalars(
+        select(Claim).where(
+            Claim.product_id == product.id,
+            Claim.status.in_(_ACTIVE_STATUSES),
+        )
+    ).all()
+    under_review = sorted({claim.field_key for claim in all_active})
+    gap_disclosures = [f"{field}: under review" for field in under_review]
+
+    return {
+        "public_id": product.public_id,
+        "manufacturer": (
+            {"name": manufacturer.name, "legal_address": manufacturer.legal_address}
+            if manufacturer is not None
+            else None
+        ),
+        "product": {
+            "part_number": product.part_number,
+            "customer_part_number": product.customer_part_number,
+            "name": product.name,
+        },
+        "blocks": blocks,
+        "completeness_pct": round(len(verified_fields) / TOTAL_FIELDS * 100, 2),
+        "status_disclosures": disclosures,
+        "gap_disclosures": gap_disclosures,
+    }
+
+
+def publish_passport(
+    session: Session, product: Product, *, actor: str | None, base_url: str
+) -> PassportVersion:
+    operator = ensure_human_actor(actor)
+    latest = _verified_by_field(session, product.id)
+
+    for block, fields in BLOCKS.items():
+        if not any(field in latest for field in fields):
+            raise ReviewError(
+                400, f"publish gate: block {block.title()} has no verified claim"
+            )
+
+    if not product.public_id:
+        product.public_id = uuid.uuid4().hex
+
+    payload = build_projection(session, product)
+    version_no = (
+        session.scalar(
+            select(func.max(PassportVersion.version_no)).where(
+                PassportVersion.product_id == product.id
+            )
+        )
+        or 0
+    ) + 1
+    published_at = utcnow()
+    payload.update(
+        {
+            "public_id": product.public_id,
+            "version": version_no,
+            "published_at": published_at.isoformat(),
+            "qr_target": f"{base_url.rstrip('/')}/passport/{product.public_id}",
+        }
+    )
+
+    row = PassportVersion(
+        product_id=product.id,
+        public_id=product.public_id,
+        version_no=version_no,
+        payload=payload,
+        published_at=published_at,
+        published_by=operator,
+    )
+    session.add(row)
+    session.commit()
+    return row
+
+
+def latest_passport(session: Session, public_id: str) -> PassportVersion | None:
+    return session.scalars(
+        select(PassportVersion)
+        .where(PassportVersion.public_id == public_id)
+        .order_by(PassportVersion.version_no.desc())
+    ).first()
+
+
+def passport_preview(session: Session, product: Product, *, base_url: str) -> dict:
+    published = latest_passport(session, product.public_id) if product.public_id else None
+    current = build_projection(session, product)
+    current_fields = {
+        field
+        for block in current["blocks"].values()
+        for field in block["fields"]
+    }
+
+    published_payload = published.payload if published is not None else None
+    published_fields = set()
+    if published_payload:
+        published_fields = {
+            field
+            for block in published_payload.get("blocks", {}).values()
+            for field in block.get("fields", {})
+        }
+    return {
+        "published": published_payload,
+        "version_no": published.version_no if published is not None else None,
+        "pending": {
+            "would_enter": sorted(current_fields - published_fields),
+            "would_leave": sorted(published_fields - current_fields),
+        },
+    }
+
+
+def qr_png(base_url: str, public_id: str) -> bytes:
+    """QR PNG for the stable public passport URL (default qrcode rendering)."""
+    import io
+
+    import qrcode
+
+    url = f"{base_url.rstrip('/')}/passport/{public_id}"
+    image = qrcode.make(url, box_size=10, border=4)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
