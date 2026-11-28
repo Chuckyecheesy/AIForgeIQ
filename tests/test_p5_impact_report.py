@@ -27,6 +27,7 @@ from tests.change_helpers import (
     MAX_ITERATIONS,
     TOOL_NAMES,
     agent_run_row,
+    apply_impact_report,
     build_version_change,
     change_event_row,
     evidence_row,
@@ -35,6 +36,7 @@ from tests.change_helpers import (
     sample_report,
 )
 from tests.extraction_helpers import make_client
+from tests.review_helpers import claim_row
 
 
 def _report(client, isolated_env) -> tuple[dict, dict]:
@@ -232,3 +234,36 @@ def test_agent_run_trace_is_bounded_to_six_iterations(isolated_env):
         report = change_event_row(scenario["change_event_id"])["impact_report"]
         assert int(report["iterations_used"]) == iterations
         assert report["outcome"] == run["outcome"]
+
+
+def test_budget_exhaustion_reports_open_questions_without_guessing(isolated_env):
+    """The budget is real: a spent budget stops reading and never guesses.
+
+    With a single iteration the loop can afford no reads at all, so it must emit
+    ``budget_exhausted`` with explicit unresolved questions, keep the verified claim
+    untouched and recommend nothing. (D-006/D-012 authorise cutting the budget from
+    6 to 2 under time pressure, so this path has to work, not just exist.)
+    """
+    with make_client() as client:
+        scenario = build_version_change(client, isolated_env / "fixtures")
+        run = run_investigation(client, scenario["change_event_id"], iteration_budget=1)
+
+        assert run["outcome"] == "budget_exhausted", run
+        assert int(run["iterations_used"]) == 1, run
+        assert len(run["trace"]) == 1, run["trace"]
+        assert run["trace"][0]["tool"] == "generate_impact_report"
+
+        event = change_event_row(scenario["change_event_id"])
+        report = event["impact_report"]
+        assert isinstance(report, dict), "the exhausted report must still be persisted"
+        assert report["outcome"] == "budget_exhausted"
+        assert int(report["iterations_used"]) == 1
+        assert report["unresolved_questions"], "an exhausted budget states its questions"
+        assert report["changed_values"] == []
+        assert report["affected_claims"] == []
+        assert report["recommended_actions"] == []
+        assert event["status"] == "report_ready"
+
+        # A spent budget is not a licence to guess: nothing is affected, nothing flips.
+        assert claim_row(scenario["claim_id"])["status"] == "verified"
+        assert apply_impact_report(client, scenario["change_event_id"]) == []

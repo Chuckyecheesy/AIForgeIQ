@@ -2,9 +2,13 @@
 
 Deterministic V0 loop: versions → claims → evidence → validated report. Each
 iteration is one read-only tool call recorded in ``agent_runs.trace``; the run is
-bounded by :data:`backend.app.agent.report.MAX_ITERATIONS` and, when the budget
-runs out before the diff is complete, it reports ``budget_exhausted`` with
-explicit unresolved questions instead of guessing.
+bounded by :data:`backend.app.agent.report.MAX_ITERATIONS`.
+
+The budget is real: the report write is the final iteration, and only the
+remaining budget pays for reads. If the budget runs out before the diff is
+complete the run stops reading and reports ``budget_exhausted`` with explicit
+unresolved questions — a revision under an exhausted budget needs review, never
+a guess.
 
 The loop never approves, publishes or mutates a claim. Applying the report is
 ``backend.app.change_impact.apply_impact_report``.
@@ -22,7 +26,8 @@ from backend.app.config import Settings
 from backend.app.models import AgentRun, ChangeEvent, Document
 
 APPLICABILITY_SCOPES = {"supplier_typical", "supplier_lot"}
-_PLANNED_ITERATIONS = 4
+#: Reads needed for a complete diff (versions, claims, evidence); plus the report.
+REQUIRED_READS = 3
 
 
 def utcnow() -> datetime:
@@ -134,7 +139,6 @@ def _build_report(
     *,
     old_claims: list[dict],
     new_claims: list[dict],
-    iterations_used: int,
 ) -> dict:
     changed, affected = _diff(old_claims, new_claims)
     findings = _applicability_findings(changed, new_claims)
@@ -160,8 +164,27 @@ def _build_report(
         "uncertainties": uncertainties,
         "recommended_actions": actions,
         "unresolved_questions": unresolved,
-        "iterations_used": iterations_used,
+        "iterations_used": 0,
         "outcome": "report_ready",
+    }
+
+
+def _exhausted_report(change_event: ChangeEvent, budget: int) -> dict:
+    """No diff was produced inside the budget: open questions, never a guess."""
+    return {
+        "change_event_id": int(change_event.id),
+        "changed_values": [],
+        "affected_claims": [],
+        "applicability_findings": [],
+        "uncertainties": [
+            f"the investigation budget ({budget} iteration(s)) ended before the version diff completed"
+        ],
+        "recommended_actions": [],
+        "unresolved_questions": [
+            "the budget ended before the version diff completed; the revision needs review"
+        ],
+        "iterations_used": 0,
+        "outcome": "budget_exhausted",
     }
 
 
@@ -194,78 +217,70 @@ def run_investigation(
     product_id = document.product_id if document is not None else None
     trace: list[dict] = []
 
-    versions = tools.get_document_versions(event.document_id)
-    trace.append(
-        {
-            "iteration": 1,
-            "tool": "get_document_versions",
-            "input": {"document_id": event.document_id},
-            "output": {
-                "versions": [version["version_no"] for version in versions],
-                "old_version_id": event.old_version_id,
-                "new_version_id": event.new_version_id,
-            },
-        }
-    )
+    # The report write is the final iteration; the rest of the budget pays for reads.
+    budget = max(1, min(int(iteration_budget), MAX_ITERATIONS))
+    reads_affordable = budget - 1
 
-    product_claims = tools.search_claims(product_id=product_id)
-    trace.append(
-        {
-            "iteration": 2,
-            "tool": "search_claims",
-            "input": {"product_id": product_id},
-            "output": {"claims": len(product_claims)},
-        }
-    )
+    old_claims: list[dict] = []
+    new_claims: list[dict] = []
 
-    old_claims = [
-        claim
-        for claim in product_claims
-        if claim["source_document_version_id"] == event.old_version_id
-    ]
-    new_claims = [
-        claim
-        for claim in product_claims
-        if claim["source_document_version_id"] == event.new_version_id
-    ]
-
-    evidence_ids: list[int] = []
-    for claim in new_claims:
-        evidence_ids.extend(int(eid) for eid in claim["evidence_ids"])
-        if len(evidence_ids) >= 5:
-            break
-    inspected = tools.retrieve_evidence(evidence_ids) if evidence_ids else []
-    trace.append(
-        {
-            "iteration": 3,
-            "tool": "retrieve_evidence",
-            "input": {"evidence_ids": evidence_ids},
-            "output": {"units": len(inspected)},
-        }
-    )
-
-    budget_exhausted = iteration_budget < _PLANNED_ITERATIONS
-    if budget_exhausted:
-        report = {
-            "change_event_id": int(event.id),
-            "changed_values": [],
-            "affected_claims": [],
-            "applicability_findings": [],
-            "uncertainties": ["the investigation budget ended before the version diff completed"],
-            "recommended_actions": [],
-            "unresolved_questions": [
-                "the budget ended before the version diff completed; the revision needs review"
-            ],
-            "iterations_used": max(int(iteration_budget), 1),
-            "outcome": "budget_exhausted",
-        }
-    else:
-        report = _build_report(
-            event,
-            old_claims=old_claims,
-            new_claims=new_claims,
-            iterations_used=_PLANNED_ITERATIONS,
+    if reads_affordable >= 1:
+        versions = tools.get_document_versions(event.document_id)
+        trace.append(
+            {
+                "iteration": len(trace) + 1,
+                "tool": "get_document_versions",
+                "input": {"document_id": event.document_id},
+                "output": {
+                    "versions": [version["version_no"] for version in versions],
+                    "old_version_id": event.old_version_id,
+                    "new_version_id": event.new_version_id,
+                },
+            }
         )
+
+    if reads_affordable >= 2:
+        product_claims = tools.search_claims(product_id=product_id)
+        trace.append(
+            {
+                "iteration": len(trace) + 1,
+                "tool": "search_claims",
+                "input": {"product_id": product_id},
+                "output": {"claims": len(product_claims)},
+            }
+        )
+        old_claims = [
+            claim
+            for claim in product_claims
+            if claim["source_document_version_id"] == event.old_version_id
+        ]
+        new_claims = [
+            claim
+            for claim in product_claims
+            if claim["source_document_version_id"] == event.new_version_id
+        ]
+
+    if reads_affordable >= 3 and old_claims and new_claims:
+        evidence_ids: list[int] = []
+        for claim in new_claims:
+            evidence_ids.extend(int(eid) for eid in claim["evidence_ids"])
+            if len(evidence_ids) >= 5:
+                break
+        inspected = tools.retrieve_evidence(evidence_ids) if evidence_ids else []
+        trace.append(
+            {
+                "iteration": len(trace) + 1,
+                "tool": "retrieve_evidence",
+                "input": {"evidence_ids": evidence_ids},
+                "output": {"units": len(inspected)},
+            }
+        )
+
+    complete = len(trace) >= REQUIRED_READS
+    if complete:
+        report = _build_report(event, old_claims=old_claims, new_claims=new_claims)
+    else:
+        report = _exhausted_report(event, budget)
 
     trace.append(
         {

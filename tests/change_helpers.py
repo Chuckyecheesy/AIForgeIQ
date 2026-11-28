@@ -186,13 +186,16 @@ def wait_for_claim(
     )
 
 
-def run_investigation(client, change_event_id: int):
+def run_investigation(client, change_event_id: int, *, iteration_budget: int | None = None):
     """Run the bounded agent loop; returns the ``agent_runs`` row it persisted."""
     from backend.app.agent.graph import run_investigation as _run
 
     session = client.app.state.session_factory()
     try:
-        _run(session, change_event_id)
+        if iteration_budget is None:
+            _run(session, change_event_id)
+        else:
+            _run(session, change_event_id, iteration_budget=iteration_budget)
     finally:
         session.close()
     return agent_run_row(change_event_id)
