@@ -1,0 +1,67 @@
+# AIForgeIQ
+
+Agentic Manufacturing Knowledge & Evidence-backed Digital Product Passport (V0 hackathon prototype).
+
+AIForgeIQ ingests manufacturer documents, extracts candidate product attributes, links every claim to traceable source evidence, flags conflicts and gaps, and publishes a buyer-facing Digital Product Passport (DPP) with QR access. An autonomous **Change Impact Agent** investigates how new document versions affect previously approved claims — it recommends, a human decides, deterministic code enforces.
+
+Demo tenant: **Avonbrook Precision Works (Example) Inc.**, product **AMB-230** (TIG-welded aluminium sensor bracket).
+
+## Quickstart (local-first)
+
+Prerequisites: [uv](https://docs.astral.sh/uv/) (Python), Node.js 20+ (Next.js). Everything runs locally; no cloud services in V0.
+
+```bash
+# 1. Backend (FastAPI :8000)
+cd backend
+uv sync
+cp ../.env.example ../.env        # add your OPENROUTER_API_KEY (optional — degraded mode works without)
+uv run python -m backend.seed     # create DB + demo seed data
+
+# 2. Frontend (Next.js :3000)
+cd ../frontend
+npm install
+
+# 3. Run both
+cd ..
+scripts/dev.sh                   # or run uvicorn / next dev separately
+```
+
+Open <http://localhost:3000>. Demo runbook: `scripts/demo.sh` walk-through (see `docs/demo-runbook.md` when published).
+
+## Environment variables
+
+Copy `.env.example` to `.env`. Key switches:
+
+| Var | Purpose |
+| --- | --- |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Generative LLM provider (structured claim extraction, agent reasoning) |
+| `JEV_API_URL`, `JEV_API_KEY` | Jev classification-model provider (RAG-Jev gate). Verify against official TypeSafe AI docs before use — the rule fallback is default |
+| `LLM_PROFILE` | `mock` \| `openrouter` \| `off` — deterministic MockLLM for tests; `off` = degraded mode |
+| `JEV_PROFILE` | `rule` \| `jev` — RuleGrader fallback is deterministic and API-free |
+| `PUBLIC_BASE_URL` | Base URL encoded into passport QR codes |
+| `DATABASE_PATH`, `UPLOAD_DIR` | SQLite DB path, upload root (both under gitignored `data/`) |
+
+Degraded ladder: Jev off → rule grading; OpenRouter off → manual claim entry; both off → ingestion + search + evidence inspection + manual verify/publish still work end-to-end.
+
+## Ports
+
+- FastAPI: `http://localhost:8000` (docs at `/docs`)
+- Next.js: `http://localhost:3000`
+
+For phone-scannable QR codes, set `PUBLIC_BASE_URL=http://<your-LAN-IP>:3000`.
+
+## Docs & specs
+
+- Project brief (source): `docs/source/AIForgeIQ_Project_Brief_V0_V1.pdf`
+- Specifications (source of truth): `specs/`
+- Documentation audit & verified evidence baseline: `docs/documentation-audit.md`
+- Decisions log: `docs/decisions-log.md`
+- Agent engineering rules: `AGENTS.md`
+
+## Tests
+
+From `backend/`: `uv run pytest` and `uv run ruff check .`. From `frontend/`: `npm run lint`, `npm run build`. Acceptance tests AT-001–016 run on clearly-labeled synthetic fixtures (the real-corpus demo is separate).
+
+## Scope note
+
+V0 is a local-first hackathon prototype: no auth (URL-space separation only), no multi-tenant, no AWS. V1 production architecture is documented in `specs/v1/` only — not implemented in this window.

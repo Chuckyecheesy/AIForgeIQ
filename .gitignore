@@ -1,0 +1,20 @@
+# Python / backend
+__pycache__/
+*.pyc
+.venv/
+
+# Node / frontend
+node_modules/
+.next/
+
+# Local data (SQLite DB, uploads, Chroma index)
+data/
+
+# Secrets
+.env
+
+# OS
+.DS_Store
+
+# Kilo local UI state
+.kilo/agent-manager.json

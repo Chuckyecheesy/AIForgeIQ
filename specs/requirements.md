@@ -1,0 +1,86 @@
+# Spec — Requirements
+
+## DPP field set (V0; completeness denominator = 25 fields in 4 blocks)
+
+| Block | Field key | Notes / known corpus evidence |
+| --- | --- | --- |
+| Identity | `product_name` | "TIG-welded aluminium sensor bracket" (spec sheet) |
+| Identity | `product_identifier` | Avonbrook P/N AMB-230; customer P/N LH-SB-0230 |
+| Identity | `manufacturer` | Legal name + full site address (Avonbrook Precision Works (Example) Inc., 77 Millrace Industrial Road, Stratford, ON N5A 9Z9) |
+| Identity | `product_description` | Free-text summary |
+| Identity | `drawing_revision` | AMB-230-D01 Rev A |
+| Materials | `main_materials` | 6061-T6 angle 50×50×6 + 6061-T651 plate 6 mm |
+| Materials | `alloy` | 6061-T6 / 6061-T651 |
+| Materials | `composition` | typical % by mass (fiche: Si 0.62, Fe 0.31, … Al balance) |
+| Materials | `filler_metal` | ER4043 |
+| Materials | `other_materials` | 4 × M6×16 A2 stainless screws |
+| Materials | `net_mass_kg` | 1.42 verified (conflict with draft 1.24) |
+| Origin | `country_of_manufacture` | Canada |
+| Origin | `manufacturing_site` | Stratford, Ontario |
+| Origin | `material_supplier` | Alumarel inc. (Saint-Hyacinthe, QC) |
+| Origin | `supplier_site` | Saint-Hyacinthe, Québec |
+| Origin | `country_of_metal_cast` | **gap/lot-dependent** — lot 25-0187: Canada (Québec); lot 26-0611: UAE |
+| Origin | `hs_code` | 7616.99 "suggested" (**weak evidence** — informal notes) |
+| Origin | `manufacturing_process` | routing (TIG weld, machining) |
+| Sustainability | `recycled_content` | typical 30% vs **lot-level** (25-0187: 30%; 26-0611: 0%) — applicability hotspot |
+| Sustainability | `carbon_footprint_per_kg` | typical 2.1 vs lot 26-0611: 8.6 kg CO2e/kg |
+| Sustainability | `carbon_footprint_per_part` | `[TBD]` in draft (gap) |
+| Sustainability | `substances_of_concern` | `[TBD]` in draft (gap) |
+| Sustainability | `end_of_life_recyclability` | nothing on file (gap) |
+| Sustainability | `repairability_disassembly` | nothing on file (gap) |
+| Sustainability | `quality_certifications` | Avonbrook ISO 9001 in progress; Alumarel valid |
+
+L&H 12-point buyer request maps 1:1 onto these fields (see `docs/documentation-audit.md` mapping table).
+
+## Claim statuses (brief §8)
+
+`extracted → needs_review → verified | rejected`. Transitions:
+- `verified` only ever by **human approval** via POST approve. Never by LLM/agent.
+- `needs_review` entered automatically: conflicts detected, weak/insufficient evidence, `[TBD]`, applicability mismatch, operator edit, change-event impact (deterministic flip).
+- `rejected` by human, with reason; retained in history.
+- Editing a stored value sets `edited_by_operator=true`, moves the claim to `needs_review`, keeps original extracted value + evidence + prior decisions in history.
+
+## Requirements (functional)
+
+R1 Upload PDF/XLSX/webpage/plain-text → immutable `document_versions` (sha256; bytes on disk, outside DB). Same-bytes re-upload → "already ingested", no new version.
+R2 Same logical document detected → offer new version (human confirms); creates `change_events` on confirm.
+R3 Classify every document (`doc_type`, relevance); irrelevant → parked with reason; PII/internal docs blocked by manifest allow-list **before** indexing.
+R4 Extract candidate claims per doc type with Pydantic structured output; every claim carries `evidence_scope` (product_level | supplier_lot | supplier_typical | unknown) and evidence links with page/sheet/row/cell provenance. French input → English value + original French text verbatim in the evidence unit.
+R5 `[TBD]`/blank/"to confirm" → **gap signals**, never claim values.
+R6 Validation pass: cross-claim conflicts (e.g. 1.24 vs 1.42 kg), gaps, applicability (supplier % ≠ product %).
+R7 Retrieval (RAG-Jev) works with **zero** remote providers (BM25+vector+RRF + RuleGrader).
+R8 Review Center: approve/reject/edit per claim; manual claim entry (degraded-mode path); conflict resolution = approve one + reject others with reason; history preserved.
+R9 Publish gate: all 4 blocks have ≥1 verified claim → publish action (human) → immutable passport version; `public_id` stable; QR serves latest published snapshot.
+R10 Public passport = **allow-listed projection of verified claims only**; needs-review/dropped claims auto-removed on change; internal docs/reports never public.
+R11 Change Impact Agent (brief §7): ≤6 iterations, 6 read-only tools, structured evidence-cited impact report; deterministic service flips affected claims to needs_review; agent cannot approve/publish.
+R12 Deleted-provider parity: every UI action must work with `LLM_PROFILE=off JEV_PROFILE=rule` (manual entry → approve → publish).
+R13 Unparseable docs (image scans): stored + listed, `ingest_status=unparseable`, not indexed, no claims.
+R14 Multi-tab workbooks: index per-sheet with sheet provenance; extraction product-scoped (AMB-230 tabs only yield AMB-230 claims).
+
+## Acceptance tests → test mapping (brief §11; automated, synthetic fixtures unless noted)
+
+| AT | Requirement | Automated test (synthetic 35%→20% fixture story) |
+| --- | --- | --- |
+| AT-001 | Upload + extract supported attributes | `test_at001_extract_spec_sheet_attributes` (fixture product spec PDF) |
+| AT-002 | Declaration v1 value linked to source passage | `test_at002_v1_claims_have_evidence` (fixture declaration v1, 35%) |
+| AT-003 | Evidence provenance (doc/version/page) | `test_at003_provenance_chain` |
+| AT-004 | Unsupported → insufficient evidence | `test_at004_insufficient_evidence` |
+| AT-005 | Genuine conflict detected | `test_at005_conflict_on_mass` (fixture conflict pair) |
+| AT-006 | Approve → verified | `test_at006_approve_flips_status` |
+| AT-007 | Upload v2 → revision detected | `test_at007_v2_version_detection` (20%) |
+| AT-008 | Changed value 35%→20% identified | `test_at008_agent_identifies_change` |
+| AT-009 | Dependent v1 claim found | `test_at009_dependent_claim_found` |
+| AT-010 | Evidence-backed impact report (old+new) | `test_at010_impact_report_cites_evidence_ids` |
+| AT-011 | Uncertainty: supplier data ≠ finished-product composition | `test_at011_applicability_uncertainty` |
+| AT-012 | Affected claim out of public output while under review | `test_at012_public_projection_drops_needs_review` |
+| AT-013 | Passport updated only after human approval | `test_at013_publish_gate_and_snapshot` |
+| AT-014 | QR opens current public passport | `test_at014_qr_link_targets_public_id` + manual scan in rehearsal |
+| AT-015 | Public endpoints expose no internal docs/reports | `test_at015_public_isolation` (+ PII-marker scan) |
+| AT-016 | Agent cannot approve/publish | `test_at016_agent_privileges_absent` |
+| AT-017–019 | V1 (tenant isolation, S3, retry/idempotency) | `specs/v1/` documentation only — out of window |
+
+Additional non-AT automated suites: parsers, versioning immutability, RRF fusion, RuleGrader semantics, completeness formula, lifecycle guards, publish-section isolation, degraded-mode end-to-end (R12), privacy allow-list assertion.
+
+## Out of scope (V0)
+
+No auth/accounts/roles (URL space separation only), no multi-tenant, no ERP/EDI ingest, no AWS, no CUSMA/regulatory determinations, no OCR, no file formats beyond PDF/XLSX/webpage(+optional plaintext), no autonomous approval/publication. V1: listed in `specs/v1/production-architecture.md` only.

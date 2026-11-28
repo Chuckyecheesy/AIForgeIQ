@@ -1,0 +1,54 @@
+# Spec — Database Schema (SQLite / SQLAlchemy 2.x)
+
+V0 uses a simplified subset of the brief §9 baseline. SQLite file at `DATABASE_PATH` (default `data/db.sqlite`). Uploaded file bytes live on disk under `UPLOAD_DIR` — never in the DB.
+
+## Tables
+
+### manufacturers
+`id` PK · `name` UNIQUE · `legal_address` · `created_at`. V0: single row — Avonbrook Precision Works (Example) Inc.
+
+### users (stub)
+`id` PK · `manufacturer_id` FK → manufacturers · `name` · `role` · `created_at`. No auth in V0; the operator is implicit. Never used for authorization decisions.
+
+### products
+`id` PK · `manufacturer_id` FK · `part_number` UNIQUE (AMB-230) · `customer_part_number` (LH-SB-0230) · `name` · `public_id` (unguessable, created for demo convenience) · `created_at`.
+
+### documents (logical identity)
+`id` PK · `product_id` FK (nullable for noise docs) · `title` · `doc_type` (classifier) · `counterparty` · `relevance` (relevant | noise | privacy_blocked) · `parked_reason` · `language` (ISO-639; `fr`/`en`) · `created_at`.
+Version matching key: normalized(`title`) + `doc_type` + `counterparty` — see `specs/document-ingestion.md`.
+
+### document_versions (immutable)
+`id` PK · `document_id` FK · `version_no` (starts 1) · `sha256` UNIQUE (same bytes = no new version) · `storage_key` (relative path under UPLOAD_DIR) · `mime_type` · `page_count` · `uploaded_at` · `ingest_status` ∈ `queued|parsing|extracting|linking|complete|failed|unparseable|parked` · `ingest_error` · `process_run_id`.
+**Immutability:** rows are insert-only. Re-parse overwrites nothing; new version inserts a new row. No UPDATE/DELETE on this table (enforced by service code + tested).
+
+### evidence (immutable extraction units)
+`id` PK · `document_version_id` FK · `locator_type` ∈ `page|sheet|row|cell|url|line` · `locator` JSON (`{"page":1}`, `{"sheet":"AMB-230","row":14,"col":"C"}`, …) · `char_start`, `char_end` (offsets within extracted text) · `text` (verbatim passage — French kept verbatim) · `text_en` (translation/normalization, nullable) · `unit_hash` (sha256 of canonical locator+text). Insert-only.
+
+### claims
+`id` PK · `product_id` FK · `field_key` (see `specs/requirements.md`) · `value` (JSON: typed value or gap payload) · `unit` · `evidence_scope` ∈ `product_level|supplier_lot|supplier_typical|unknown` · `status` ∈ `extracted|needs_review|verified|rejected` · `origin` ∈ `llm|manual` · `edited_by_operator` bool · `extraction_meta` JSON (confidence, model, prompt rev) · `source_document_version_id` FK (manual claims: version entered against, nullable if user-only) · `created_at` · `updated_at`.
+Multiple competing claims per `field_key` persist; the conflict is data (see `claim_conflicts`), not an error.
+
+### claim_evidence
+`id` PK · `claim_id` FK · `evidence_id` FK · `assessment` ∈ `supports|contradicts|insufficient` · `assessed_by` ∈ `rulegrader|jev|llm|operator` · `assessment_meta` JSON (probabilities/scores) · `created_at`.
+
+### claim_conflicts
+`id` PK · `product_id` FK · `field_key` · `claim_ids` JSON (≥2) · `detected_at` · `resolved_at` nullable · `resolution` JSON (`{"approved_claim_id":…, "rejected_claim_ids":[…], "operator_reason":"…"}`). Competing claims stay in history; resolution records human decision.
+
+### change_events
+`id` PK · `document_id` FK · `old_version_id` FK · `new_version_id` FK · `detected_at` · `status` ∈ `pending_confirmation|investigating|report_ready|resolved` · `agent_run_id` FK nullable · `impact_report` JSON (schema in `specs/autonomous-change-impact-agent.md`) · `affected_claim_ids` JSON (deterministic output of applying the report) · `resolved_at`.
+Only exists after human confirms the version pairing; investigation is agent work; the `verified→needs_review` flip is a **deterministic service**, recorded with timestamps.
+
+### passport_versions (immutable snapshots)
+`id` PK · `product_id` FK · `public_id` (unguessable token; **stable across rows for the same product**) · `version_no` · `payload` JSON (allow-listed projection of `verified` claims at publish time; block/field/status; completeness %; source summary incl. doc names/types/pages; gap disclosures) · `published_at` · `published_by` (operator marker in V0).
+Publish action inserts a row; latest row for `public_id` is what the public endpoint serves. Uniqueness: (product_id, version_no); standard index on (public_id, published_at DESC).
+
+### agent_runs (investigation trace)
+`id` PK · `change_event_id` FK · `created_at` · `finished_at` · `iterations_used` · `trace` JSON (per-iteration tool name, input, output) · `llm_profile`, `jev_profile` in effect · `outcome` ∈ `report_ready|budget_exhausted` · `error` nullable.
+
+## Invariants (test-enforced)
+
+1. `document_versions`, `evidence`, `passport_versions` are insert-only (no mutation/deletion paths exist anywhere).
+2. A `verified` claim's set only changes via human-review endpoints (approve/reject/edit rows are appended; status transitions recorded).
+3. Change-event flips produce a `claim_status_history` entry (append-only table: `claim_id, from_status, to_status, reason: {code, change_event_id?, operator?}, at`) — history is never overwritten.
+4. Public passport payload is buildable purely from `passport_versions.payload`; the public API never queries claims/documents directly.
+5. `sha256(PDF/XLSX)` uniqueness: identical bytes never create a second `document_versions` row (asserted on upload).

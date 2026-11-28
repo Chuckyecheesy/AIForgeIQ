@@ -1,0 +1,41 @@
+# Spec — V1 Production Architecture (documentation only — NO implementation in this window)
+
+Per the brief §5–6: V1 turns AIForgeIQ into a secure cloud-hosted, multi-manufacturer application. **V0 implements none of this.** This document exists so V1 requirements stay recorded separately from V0 tasks (brief §14 policy 4). Hard rule: no AWS services beyond **Lambda** and **S3** without documented need, alternatives, cost/complexity implications, and owner approval.
+
+## Candidate architecture (per brief §5, to validate — not an AWS deployment blueprint)
+
+| Component | V1 direction | Notes / open decision |
+| --- | --- | --- |
+| Frontend hosting | Next.js via a serverless hosting pattern; evaluate Lambda compatibility and a suitable static/dynamic split (e.g., S3/CDN for static + Lambda for API) | **Open:** exact delivery arrangement must be validated — do not assume "all of Next.js on Lambda" is simplest |
+| API layer | FastAPI on **AWS Lambda** via a Lambda-compatible adapter (e.g. Mangum-class) | Assess execution duration, memory, concurrency, cold starts, request/temp-storage limits |
+| Document/asset storage | **Amazon S3** private buckets (uploaded docs, generated artifacts incl. passport QR PNGs; static assets if S3-hosting chosen) | Private + presigned access flows; per-tenant key scoping |
+| Database | **PostgreSQL** (managed hosting candidate) — relational product/claim/evidence/user/audit data | **Open:** hosting selection; Lambda connection management (pooling/RDS Proxy-class option must be evaluated, not assumed) |
+| Agent workflows | LangGraph durable execution, long-running jobs decoupled from request path; persist job state, retries, idempotency keys | Do not assume a synchronous Lambda request is suitable for every agent run |
+| RAG-Jev | Persistent, manufacturer-scoped retrieval indexes with metadata filtering, provenance, re-indexing on document-version change, and retrieval evaluation | Same RAG-Jev naming/role as V0 (see `specs/rag-pipeline.md`); tenant isolation is a query/index-scope property, enforced tenant-wide |
+| LLM provider | Provider-independent abstraction (OpenRouter initially) — same JSI pattern as V0 | Provider changes must not rewrite business logic |
+
+## Production capabilities to satisfy (brief §5 table; AT-017–019)
+
+- **Multi-tenancy + roles:** authn/authz; manufacturer-admin / reviewer / read-only roles enforced server-side; tenant isolation in every API call, DB query, retrieval operation, and storage access (AT-017).
+- **S3 security:** private buckets, encryption, access policies, upload/download authorization, file validation, retention/deletion policies (AT-018).
+- **Database:** migrations, backup/restore, indexes, transactional updates.
+- **Agent reliability:** persisted job state, safe retries (idempotency keys prevent duplicate versions/claims/publications), timeout/rate-limit handling, retained investigation traces (AT-019).
+- **RAG reliability:** durable tenant-scoped indexes, re-indexing on new versions, deletion handling, retrieval evaluation.
+- **Auditability:** record uploads, revisions, claim edits, approvals/rejections, agent reports, publications.
+- **Observability + security + recovery:** central logs, metrics/alerts/cost dashboards, secret management outside source control, input validation, rate limiting, prompt-injection defenses, least privilege, backup/restore, rollback, incident runbooks.
+
+## Explicitly not auto-approved AWS additions (brief §6)
+
+API Gateway, CloudFront, Cognito, RDS/Aurora, DynamoDB, SQS, Step Functions, EventBridge, ECS, and others: each requires a documented need, alternatives comparison, cost/complexity estimate, and owner sign-off. API Gateway in particular is an **open decision**, not an assumption (brief §16).
+
+## Lambda design constraints (brief §6)
+
+Separate short-lived HTTP from long-running parsing/agent work; design async processing beyond request limits; idempotency keys on retries; account for cold starts/concurrency/memory/timeouts/temp storage/DB connection limits; never store durable files or agent state only in Lambda's ephemeral filesystem; keep secrets outside source control via a chosen V1 secret mechanism.
+
+## V1 roadmap (brief §13)
+
+V1.0 Foundation (cloud deploy design; Lambda packaging; S3 private storage; DB selection; environments/secrets) → V1.1 Multi-manufacturer (auth, roles, tenant isolation, audit) → V1.2 Reliable AI workflows (persistent jobs, retry/idempotency, durable agent state) → V1.3 Production RAG (tenant-scoped indexing, re-indexing, evaluation) → V1.4 Operational readiness (backups, alerts, rate limits, security review, rollback, retention). Phases are a proposed roadmap, not a first-release promise; prioritize security, data isolation, reliable storage, recoverable workflows first.
+
+## V0→V1 migration note
+
+The V0 codebase keeps provider (LLMProvider/JevProvider JSIs), storage (UPLOAD_DIR abstraction), and database (SQLAlchemy models) boundaries that permit this migration without re-architecture: the same claim/evidence/change_event/passport schema moves to Postgres; the same litigation secrets remain env-provided; business logic never assumes local paths beyond `UPLOAD_DIR`. No V1 code is to be written during the hackathon window.

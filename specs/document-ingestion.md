@@ -1,0 +1,40 @@
+# Spec — Document Ingestion
+
+## Supported formats (V0)
+
+| Format | Parser | Evidence locator |
+| --- | --- | --- |
+| PDF | PyMuPDF page text blocks | `page` + char offsets within page text |
+| XLSX | openpyxl | `sheet` + `row`/`col` (cell-level) |
+| Webpage | httpx fetch of `seed/mock-site/amb-230.html` (served statically in demo) | `url` + text offsets |
+| Plaintext (eml/txt/csv — optional fallback) | stdlib | `line` offsets |
+| Image-only/scanned PDFs | none (no OCR in V0) | — |
+
+Unparseable outputs (0 extractable chars) still create `document_versions` + evidence-free listing with `ingest_status=unparseable`; excluded from index; no claims. (Real examples: `Certificat_ISO9001_Alumarel.pdf`, `Quality_Policy_signed_2025.pdf`.)
+
+## Upload & immutable versioning
+
+1. `POST /api/documents/upload` (multipart) → compute `sha256`. Identical bytes to an existing version → 200 **already_ingested** (no new row).
+2. Logical-document matching: `normalized(title) + doc_type + counterparty` normalized; exact doc match with different sha256 → response `needs_confirmation`; operator re-posts with `confirm_as_new_version=true` → new `document_versions` row (version_no + 1) + `change_events` row (`pending_confirmation` → investigation queue). Human confirmation is the only path to a version pairing (no silent auto-merge).
+3. Bytes stored at `UPLOAD_DIR/<version_id>_<filename>`; `storage_key` in DB. Insert-only; never mutated; deletion not offered in V0.
+
+## Chunking & evidence units
+
+- PDF: page → concatenated text blocks; evidence unit granularity = page-level passage (contiguous char range) with `{"page": n, "char_start": i, "char_end": j}` + `unit_hash`.
+- XLSX: per sheet; evidence unit granularity = cell or row range (`{"sheet": "AMB-230", "row": 14, "col": "C"}`). Multi-product workbook rule: **index per sheet** (all five AMB tabs classified + indexed) — but extraction is product-scoped; sheets for other products (AMB-210/220/240/250) never yield claims for the AMB-230 product record.
+- Webpage: visible text with `url` locator.
+- Verbatim rule: `evidence.text` is the exact original text (French kept verbatim); `evidence.text_en` may carry a normalized translation. Claims may cite normalized values, but provenance always points at the verbatim unit — never paraphrased away.
+
+## Classification, noise & PII rules
+
+- Every parsed document gets `doc_type` + `relevance`. Noise (fantasy hockey, lunch orders, promo flyers, EDI/tariff/broker files in demo) → `relevance=noise`, `parked_reason` set, **not indexed** for claims, but listed (with reason) so the operator sees nothing vanished.
+- **Privacy deny-list runs before indexing:** the seed manifest allow-list defines the ingestible corpus; `99_Misc/HR_export_contacts_DO_NOT_SHARE.xlsx`, `01_Company/Profile/capability-statement-2026-DRAFT.docx`, internal ISO memos are excluded (`relevance=privacy_blocked`, no bytes stored, no index) — enforced by test, and public responses are scanned for internal-note markers.
+- French: `language=fr` docs get extraction prompts in French→English (value normalized, original text pinned as evidence; UI shows both).
+
+## Gap policy
+
+`[TBD]`, blank, "to confirm", "?" in a candidate slot ⇒ produces a **gap signal** annotation on `field_key` (claim with `is_gap=true` payload or `status=needs_review` + gap reason), never a claim value. (Real examples in Paul's draft: lot ref, welding cert, substances, per-part carbon.)
+
+## Background processing
+
+Upload → `queued`. `POST /api/products/{id}/process` starts the in-process worker thread parsing → extracting → linking for all queued versions of that product's documents; `ingest_status` machine: `parsing|extracting|linking|complete|failed|unparseable|parked`. Errors captured to `ingest_error`; no partial overwrites (insert-only model).

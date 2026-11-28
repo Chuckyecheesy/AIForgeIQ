@@ -1,0 +1,67 @@
+# Decisions Log (ADR-lite)
+
+Format: decision / rationale / date / supersedes. Append consequential choices here as they are made (AGENTS.md working protocol).
+
+---
+
+## D-001 — Demo grounding: real corpus for live demo, synthetic fixtures for acceptance tests
+
+**Decision:** The live demo uses the real Avonbrook corpus subset (manufacturer/product as evidenced). Automated acceptance tests use clearly-labeled synthetic fixtures preserving the brief's exact 35%→20% v1→v2 supplier-declaration story (AT-002/007/008). No real product data is fabricated.
+**Rationale:** Brief §2 demo entities are illustrative ("AMB Manufacturing", fictional values); the owner-selected corpus provides a richer, realistic story while fixture-based ATs stay deterministic and reproducible.
+**Date:** 2026-11-27 (planning). **Supersedes:** brief §2 illustrative values (kept for AT fixtures only).
+
+## D-002 — Manufacturer naming: "Avonbrook Precision Works (Example) Inc."
+
+**Decision:** The tenant/manufacturer name is "Avonbrook Precision Works (Example) Inc." everywhere (tenant seed + DPP manufacturer field).
+**Rationale:** Evidence-backed on every verified document (spec sheet p.1, overview p.1, CU certs client field). The brief's older "AMB Manufacturing" phrasing is retired to avoid conflicting names on screen.
+**Date:** 2026-11-27 (planning). **Supersedes:** "AMB Manufacturing" (brief §2 illustrative table).
+
+## D-003 — RAG-Jev definition and naming rule (owner-confirmed, verbatim)
+
+**Decision:** RAG-Jev is a Retrieval-Augmented Generation (RAG) architecture that uses **Jev** — a non-generative "System One" classification model from TypeSafe AI — to filter, rerank, and gate retrieved context before an LLM generates an answer. Jev evaluates inputs against defined questions in parallel and returns calibrated probabilities across typed judgment formats — **Choice, Score, and Noul** — to cut latency and cost vs. full LLMs for intermediate pipeline decisions.
+The retrieval subsystem is always written **RAG-Jev**; the classification model alone is **Jev**. Never "JEV RAG"/"Jev-RAG"/"jev-rag" in AIForgeIQ-authored docs and code identifiers where avoidable.
+**Candidate pool (V0):** rank-bm25 + sentence-transformers all-MiniLM-L6-v2 (local CPU) in a persistent Chroma collection (metadata filtering), fused with RRF.
+**Rationale / constraints:** Jev sits behind a provider-like JSI with env-configured endpoint/key. **The actual API/auth/response schema must be verified against official TypeSafe AI docs before implementing — do NOT fabricate the endpoint or response format.** Never assume Jev is on OpenRouter. OpenRouter is the separate generative provider (structured DPP claim extraction, agent reasoning).
+**Date:** 2026-11-27 (planning, owner-confirmed). **Supersedes:** brief's "JEV RAG" phrasing (naming only; semantics unchanged).
+
+## D-004 — Provider fallback & degraded mode ladder
+
+**Decision:** 
+- `JevProvider` JSI: `JEV_PROFILE=jev` (remote, docs-verified) | `JEV_PROFILE=rule` (deterministic RuleGrader implementing the same interface and calibrated-probability-compatible semantics). RuleGrader ships first.
+- `LLMProvider` JSI: `LLM_PROFILE=openrouter` | `mock` (deterministic, for tests/rehearsal) | `off`.
+- Degraded ladder: Jev off → rule grading; OpenRouter off → skip auto-extraction (manual claim entry path); both off → ingestion + local search + evidence inspection + manual verify/publish still work. The demo must survive every profile combo.
+**Rationale:** The demo must never fail solely because a provider is down; deterministic fallbacks also make ATs reproducible and satisfy the brief's degraded-mode requirement.
+**Date:** 2026-11-27 (planning, owner-confirmed).
+
+## D-005 — Publish gate and passport versioning
+
+**Decision:** Publishing is enabled when **every DPP block has ≥1 verified claim**; completeness % = verified fields / 25 defined fields. Publishing is a human action creating an immutable `passport_versions` snapshot with an unguessable `public_id`. Re-publishing creates a new row; **the QR's `public_id` is stable across versions** and always serves the latest published snapshot (AT-013/014 both hold on republication).
+**Rationale:** Brief §4/§8 + AT-013/014/016; deterministic code owns completeness and publication.
+**Date:** 2026-11-27 (planning).
+
+## D-006 — Phase order & checkpoint gating
+
+**Decision:** Follow the brief §12 ordered build sequence (skeleton → parsing/versioning → extraction/evidence → review/passport → change agent → frontend integration → tests/rehearsal), checkpoint-gated per `.kilo/plans/`. Vertical slice front-loaded; hard cutoff Sun 2026-11-29 12:00. Cut in reverse priority if time-crunched: (1) Chroma semantic → BM25-only; (2) agent iterations 6→2; (3) UI polish. **Never cut:** approval gate, allow-list projection, provenance, versioning, QR.
+**Date:** 2026-11-27 (planning, owner-confirmed).
+
+## D-007 — PDF truth-verification performed in Phase 0; plan inferences corrected
+
+**Decision:** The brief + 9 evidence-critical corpus PDFs were PyMuPDF-extracted during Phase 0 (audit addendum in `docs/documentation-audit.md`). Recorded corrections:
+1. **Spec sheet mass is 1.42 kg** (p.1). The draft DPP's 1.24 kg cites the spec sheet but no such value exists there — the mass conflict is "draft alone vs four documents at 1.42 kg" (spec sheet, drawing, overview, BOM).
+2. **The real change-trigger pair is fiche rev2025 → rev2026-05**: typical values are unchanged, but revision 2026-05-20 adds an explicit per-lot applicability rule (typical values don't apply to imported-billet lots) and a lot-level table with **lot 26-0611 → 0% recycled / 8.6 kg CO2e/kg**, corroborated by mill cert **CU-26-0611** (billet cast in the UAE, 0% recycled, PO-26-0117). The live demo's revised-document upload is therefore a *real* revision of a *real* document whose impact is an applicability change, not just a value swap.
+3. Automated ATs remain on the synthetic 35%→20% fixtures (D-001); the real pair serves the live demo.
+4. `Certificat_ISO9001_Alumarel.pdf` and `Quality_Policy_signed_2025.pdf` are image scans (0 extractable chars) → the V0 "unparseable" path (stored, listed, not indexed, no claims) is exercised by real demo data.
+**Rationale:** Plan Part A demanded verified PDF facts before the demo script freezes; extraction unblocked this without waiting for Phase 1 tooling.
+**Date:** 2026-11-27 (Phase 0). **Supersedes:** audit Part A "PDF facts are inferred only" caveat for the 10 extracted files.
+
+## D-008 — Ingestion processing model: in-process background worker
+
+**Decision:** `POST /api/products/{id}/process` does not run the LangGraph ingestion graph in-request. It queues an in-process background worker (thread) and returns immediately. Status lives on `document_versions.ingest_status` (`queued|parsing|extracting|linking|complete|failed` + error string); UI/API poll `GET /api/documents` and `GET /api/products/{id}/claims` for progress. Single-user local demo — no external queue.
+**Rationale:** Long-running parsing+extraction must not block HTTP; simplest reliable option for a local single-operator V0; V1 replaces it with durable background jobs (documented in `specs/v1/`).
+**Date:** 2026-11-27 (planning). **Supersedes:** none (architect baseline).
+
+## D-009 — Spec corpus: lean Phase-0 set
+
+**Decision:** V0 source-of-truth spec corpus is the lean set produced in Phase 0 (`specs/overview.md` … `specs/frontend-specification.md`, `specs/v1/production-architecture.md`) ∪ AGENTS.md/README/audit/decisions-log. The brief §15 full PDF tree (evidence-management.md, security-and-privacy.md, testing-and-acceptance.md, roadmap.md, 9 V1 docs) is deferred — their content is folded into the lean set for V0.
+**Rationale:** Owner decision B.6: lean implementation-grade set within the deadline; consolidated PDF generation deferred.
+**Date:** 2026-11-27 (planning, owner-confirmed).

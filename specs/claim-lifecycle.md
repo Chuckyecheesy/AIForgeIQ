@@ -1,0 +1,51 @@
+# Spec — Claim Lifecycle
+
+## Status machine
+
+`extracted → needs_review → verified | rejected`
+
+- **extracted** — created by the ingestion graph (LLM structured output, scope-tagged, evidence-linked) or by manual entry (origin=`manual`).
+- **needs_review** — automatic entry/return on: insufficient evidence support; conflict with another claim; applicability **mismatch** (supplier-typical justification for a product-level slot; supplier-lot beyond scope of the product's order); weak evidence (informal HS notes vs formal source); operator edit; deterministic change-event flip (from `verified`); draft-[TBD]/gap signals.
+- **verified** — **only** by human action `POST /api/claims/{id}/approve` (against the *specific* document_version a claim was extracted from or entered against). This is the only path; no LLM, agent, or tool call has it (tested — AT-016).
+- **rejected** — only by human action, with a required reason; the claim + reason stay in history.
+
+All transitions append to `claim_status_history` (append-only: claim_id, from, to, reason{code, change_event_id?, operator_reason?}, at). Statuses are never overwritten silently; decisions are never destroyed.
+
+## Ownership rule (binding)
+
+Deterministic services own approvals, transitions, versioning, completeness, publication, and the public projection. The Change Impact Agent **recommends**; a deterministic service applies state. Publication and approval always reduce to human action.
+
+## Operator action semantics
+
+- **Approve** — verify claim against its evidence links (Review UI shows verbatim passage + provenance). Recorder: operator marker + timestamp + source version.
+- **Reject** — reason required (stored, displayed in audit/trace).
+- **Edit** — writes a NEW amended value on the claim with `edited_by_operator=true`; the original extracted value, evidence links, and prior decisions remain; claim returns to `needs_review` and requires one explicit Approve to become `verified` — LLM output is never mistaken for an operator edit.
+- **Manual entry** (degraded-mode path, origin=`manual`) — form picks `field_key`, value, scope tag; optional link to an uploaded `document_version` evidence unit via locator picker. Enters as `needs_review`.
+- **Conflict resolution** — with competing claims for one `field_key`, the operator approves one and rejects the others (reason required); resolution recorded on `claim_conflicts`.
+
+## Applicability (`evidence_scope`) enforcement
+
+Every claim carries `product_level | supplier_lot | supplier_typical | unknown`.
+Validation rules (deterministic, test-enforced):
+1. A `supplier_typical` value may not be **approved** into a product-level assertion without an explicit lot-level/product-level corroborating unit link — else it publishes with a mandatory "supplier-typical value" disclosure (the brief's rule: a supplier's recycled % ≠ the product's %).
+2. A `supplier_lot` claim referencing a lot not linked to the product's order/release records triggers a needs_review question (which lot ships?).
+3. `country_of_cast`, `recycled_content`, `carbon_footprint_*` are the known applicability hotspots (typical vs lot: 30%/2.1 typical vs 26-0611 lot 0%/8.6).
+
+## Completeness
+
+`completeness = verified_fields / 25` (field set in `specs/requirements.md`). A field is counted once regardless of competing claims. Gap signals render the field as explicitly missing, not as zero-value noise. Completeness recomputes on every status change; displayed in dashboard widget + passport.
+
+## Publish gate & versions
+
+Publish is offered when **every block (Identity, Materials, Origin, Sustainability) has ≥1 verified claim**. `POST /api/products/{id}/passport/publish`:
+1. Builds the allow-listed projection from `verified` claims only.
+2. Wraps into an immutable `passport_versions.payload` (fields + values + normalized unit + source summaries [document name, type, page/sheet refs] + block completeness + overall % + status disclosures [e.g. "supplier-typical value", "in progress", open questions] + publisher/timestamp).
+3. `public_id` unchanged across versions; QR encodes `${PUBLIC_BASE_URL}/passport/{public_id}`; public endpoint serves the **latest published snapshot** (AT-013/014 hold on republication).
+
+## Change events (deterministic interplay)
+
+New confirmed version → agent investigates → impact report → deterministic service flips affected `verified→needs_review` (append-only history, change_event_id stamped) → affected fields leave the public projection **only at the next publish** (the published snapshot already excluded pending claims: a needs_review claim was never publishable). Operator re-approves (possibly with edited value/scope) → republish (new version, same public_id/QR).
+
+## Public projection (allow-list)
+
+`GET /api/passport/{public_id}` returns only fields with status `verified` at publish time, their source *summaries* (document names/types/page refs), block/overall completeness, publication timestamp, and explicit status disclosures. Never returned: full evidence passages, internal documents, agent reports, internal-note markers, PII (tested — AT-015).
