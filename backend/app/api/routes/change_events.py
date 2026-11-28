@@ -11,13 +11,21 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import AgentRun, ChangeEvent, Document
+from backend.app.models import AgentRun, ChangeEvent, Document, DocumentVersion
 
 router = APIRouter()
 
 
 def _iso(value):
     return value.isoformat() if value is not None else None
+
+
+def _version_no(session: Session, version_id: int | None) -> int | None:
+    """The document's version number — the id in ``…_version_id`` is a row id."""
+    if version_id is None:
+        return None
+    version = session.get(DocumentVersion, int(version_id))
+    return version.version_no if version is not None else None
 
 
 def _event_payload(session: Session, event: ChangeEvent) -> dict:
@@ -30,6 +38,8 @@ def _event_payload(session: Session, event: ChangeEvent) -> dict:
         "product_id": document.product_id if document is not None else None,
         "old_version_id": event.old_version_id,
         "new_version_id": event.new_version_id,
+        "old_version_no": _version_no(session, event.old_version_id),
+        "new_version_no": _version_no(session, event.new_version_id),
         "detected_at": _iso(event.detected_at),
         "status": event.status,
         "resolved_at": _iso(event.resolved_at),

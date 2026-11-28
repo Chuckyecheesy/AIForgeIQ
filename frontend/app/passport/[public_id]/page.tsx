@@ -227,11 +227,9 @@ export default function BuyerPassportPage() {
                         field={field}
                       />
                       {xray && fieldSources.length ? <SourceList sources={fieldSources} /> : null}
-                      {xray && !fieldSources.length ? (
+                      {xray && entry.calculated ? (
                         <p className="pb-2 text-xs text-slate-600">
-                          {entry.calculated
-                            ? "estimated — calculated deterministically from verified values"
-                            : "no source document is published for this value"}
+                          estimated — calculated deterministically from verified values
                         </p>
                       ) : null}
                     </div>

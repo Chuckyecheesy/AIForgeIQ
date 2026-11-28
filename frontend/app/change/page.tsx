@@ -18,16 +18,20 @@ function formatTime(value: string | null): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
+//: Diff fields that exist for provenance lookups, not for the operator to read.
+const HIDDEN_DIFF_KEYS = new Set(["claim_id", "document_version_id"]);
+
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) return "—";
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) return value.map(formatValue).join(", ");
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
-    // Report diffs carry {value, scope, …}: show the value first, then the rest.
+    // Report diffs carry {value, unit, evidence_scope, status, claim_id,
+    // document_version_id}: show what a reader can use, never the row ids.
     if ("value" in record) {
       const rest = Object.entries(record)
-        .filter(([key]) => key !== "value")
+        .filter(([key]) => key !== "value" && !HIDDEN_DIFF_KEYS.has(key))
         .map(([key, entry]) => `${key}: ${formatValue(entry)}`);
       return [formatValue(record.value), ...rest].join(" · ");
     }
@@ -303,7 +307,7 @@ export default function ChangeImpactCenter() {
                         {event.status}
                       </span>
                       <span className="text-xs text-slate-500">
-                        v{event.old_version_id ?? "—"} → v{event.new_version_id ?? "—"} · detected{" "}
+                        v{event.old_version_no ?? "—"} → v{event.new_version_no ?? "—"} · detected{" "}
                         {formatTime(event.detected_at)}
                       </span>
                     </span>

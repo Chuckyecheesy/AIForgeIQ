@@ -313,8 +313,7 @@ Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives wit
 
 ## 11. Known gaps at the time of writing
 
-1. **Operator UI is partial.** `/evidence` exists with the Reconciliation and Calculation panels (read + 5-action approval + `Recalculate` + calc `Accept`), calling the FastAPI surface directly. `/change` and `/passport/{id}` do not exist yet, and `/` is still a landing skeleton, so the change and buyer beats are executable through the API only.
+1. **The operator UI stops short of publication.** `/` (workspace), `/change`, `/passport/{id}` and `/evidence` all exist; `/evidence` carries the claim approvals and the Reconciliation/Calculation actions, but **no page has a publish button** (`POST /api/products/1/passport/publish`) and there is no publish-as-agent demo affordance.
 2. **No HTTP trigger for the agent or the flip.** `run_investigation` / `apply_impact_report` are Python-only (§7.2). A `POST /api/change-events/{id}/investigate` belongs in the API before the demo is driven from the UI.
-3. **`gap_disclosures` is too broad.** The public projection lists every active field as `under review` (17 entries after the change beat), which reads as noise on the buyer page.
-4. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).
-5. **Lot-table shape is matched, not general.** The reader recognises a `Numéro de lot` header followed by `lot id` / `%` / `kg CO2e/kg` triplets with two-digit-four-digit lot ids; a differently shaped per-lot table would need its own pattern (D-025).
+3. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).
+4. **Lot-table shape is matched, not general.** The reader recognises a `Numéro de lot` header followed by `lot id` / `%` / `kg CO2e/kg` triplets with two-digit-four-digit lot ids; a differently shaped per-lot table would need its own pattern (D-025).

@@ -36,9 +36,12 @@ def test_dashboard_reports_the_active_provider_profiles(isolated_env):
         assert body["provider_status"]["warnings"] == []
 
         assert any(item["id"] == product_id for item in body["products"])
-        assert {"documents", "versions", "pending_versions", "by_status", "failed", "parked"} <= set(
-            body["processing"]
-        )
+        assert set(body["processing"]) == {
+            "documents",
+            "versions",
+            "pending_versions",
+            "by_status",
+        }
         assert body["processing"]["documents"] == 0
         assert body["open_conflicts"] == 0
         assert set(body["unpublishable_blocks"]) == {

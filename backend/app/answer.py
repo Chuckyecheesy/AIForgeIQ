@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import re
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import Product
+from backend.app.models import Evidence, Product
 from backend.app.retrieval.pipeline import search
 from backend.app.retrieval.rerank import StandardReranker
 
@@ -63,33 +64,16 @@ def _tokens(text: str) -> set[str]:
     }
 
 
-def best_segment(text: str, query_tokens: set[str] | None = None) -> str:
-    """The passage segment that shares the most terms with the question.
-
-    A passage quoted from character 0 answers with the document header instead
-    of the value. Splitting on lines, sentence ends and dash separators and
-    keeping the best-matching segment quotes what was asked for — verbatim, one
-    whole segment, never a paraphrase and never a re-assembled sentence.
-    """
-    segments = [
+def _segments(text: str) -> list[str]:
+    return [
         segment.strip()
         for segment in SEGMENT_SPLIT_RE.split(text or "")
         if segment and segment.strip()
     ]
-    if not segments:
-        return ""
-    tokens = query_tokens or set()
-    best, best_score = segments[0], -1
-    for segment in segments:
-        score = len(tokens & _tokens(segment))
-        if score > best_score:
-            best, best_score = segment, score
-    return best
 
 
-def _excerpt(text: str, query_tokens: set[str] | None = None, limit: int = EXCERPT_CHARS) -> str:
-    """The best-matching segment, whitespace-normalised and length-capped."""
-    normalised = " ".join(best_segment(text, query_tokens).split())
+def _clip(text: str, limit: int = EXCERPT_CHARS) -> str:
+    normalised = " ".join(text.split())
     if len(normalised) <= limit:
         return normalised
     clipped = normalised[:limit]
@@ -98,27 +82,95 @@ def _excerpt(text: str, query_tokens: set[str] | None = None, limit: int = EXCER
     return clipped.rstrip() + "…"
 
 
-def best_supported_unit(question: str, units: list[dict]) -> dict | None:
-    """The unit whose text shares the most query terms (ties keep retrieval order)."""
+def _best_quote(question: str, units: list[dict]) -> tuple[int, str] | None:
+    """The evidence id and the one passage segment that best answers the question.
+
+    Quoting a passage from character 0 answers with the document header instead
+    of the value, so the quote is the line/sentence (one whole segment) sharing
+    the most terms with the question — verbatim, never a re-assembled sentence.
+    """
     query = _tokens(question)
-    best: dict | None = None
-    best_score = -1
+    best: tuple[int, int, str] | None = None
     for unit in units:
-        score = len(query & _tokens(str(unit.get("text") or "")))
-        if score > best_score:
-            best, best_score = unit, score
-    return best
+        if unit.get("id") is None:
+            continue
+        for segment in _segments(str(unit.get("text") or "")):
+            score = len(query & _tokens(segment))
+            if best is None or score > best[0]:
+                best = (score, int(unit["id"]), segment)
+    if best is None:
+        return None
+    return best[1], _clip(best[2])
+
+
+def _column_index(col) -> int:
+    """Spreadsheet column letters → ordinal (A=1, B=2, … AA=27)."""
+    index = 0
+    for char in str(col or ""):
+        if not char.isalpha():
+            break
+        index = index * 26 + (ord(char.upper()) - 64)
+    return index
+
+
+def _row_contexts(session: Session, results: list[dict]) -> dict[int, str]:
+    """The whole spreadsheet row behind each retrieved cell.
+
+    A DPP draft sheet keeps its label and its value in separate one-cell units
+    (``Recycled content`` | ``30``), and the value shares no words with the
+    question, so retrieval returns the label alone — a quote that answers
+    nothing. A cell is therefore quoted with its row in reading order. The text
+    stays verbatim and the citation stays the cell retrieval actually returned.
+    """
+    cell_ids = [
+        int(item["evidence_id"])
+        for item in results
+        if item.get("locator_type") == "cell" and isinstance(item.get("locator"), dict)
+    ]
+    if not cell_ids:
+        return {}
+    anchors = session.scalars(select(Evidence).where(Evidence.id.in_(cell_ids))).all()
+    versions = {anchor.document_version_id for anchor in anchors}
+    if not versions:
+        return {}
+
+    rows: dict[tuple, list[Evidence]] = {}
+    cells = session.scalars(
+        select(Evidence).where(
+            Evidence.document_version_id.in_(versions),
+            Evidence.locator_type == "cell",
+        )
+    )
+    for cell in cells:
+        locator = cell.locator if isinstance(cell.locator, dict) else {}
+        rows.setdefault(
+            (cell.document_version_id, locator.get("sheet"), locator.get("row")), []
+        ).append(cell)
+
+    contexts: dict[int, str] = {}
+    for anchor in anchors:
+        locator = anchor.locator if isinstance(anchor.locator, dict) else {}
+        peers = rows.get((anchor.document_version_id, locator.get("sheet"), locator.get("row")), [])
+        ordered = sorted(peers, key=lambda cell: _column_index((cell.locator or {}).get("col")))
+        # Read from the matched cell onward: the columns before it hold the row's
+        # key (a field number, an id), which is not part of the answer.
+        start = next((index for index, cell in enumerate(ordered) if cell.id == anchor.id), 0)
+        text = " · ".join(
+            value
+            for value in (" ".join(str(cell.text or "").split()) for cell in ordered[start:])
+            if value
+        )
+        if text:
+            contexts[int(anchor.id)] = text
+    return contexts
 
 
 def deterministic_answer(question: str, units: list[dict]) -> dict:
-    """Quote the best-supported whole unit with its evidence id (no LLM involved)."""
-    unit = best_supported_unit(question, units)
-    if unit is None or unit.get("id") is None:
+    """Quote the best-matching passage segment with its evidence id (no LLM)."""
+    quote = _best_quote(question, units)
+    if quote is None:
         return {"answer": None, "cited_evidence_ids": []}
-    excerpt = _excerpt(str(unit.get("text") or ""), _tokens(question))
-    if not excerpt:
-        return {"answer": None, "cited_evidence_ids": []}
-    evidence_id = int(unit["id"])
+    evidence_id, excerpt = quote
     return {
         "answer": f"{excerpt} [evidence:{evidence_id}]",
         "cited_evidence_ids": [evidence_id],
@@ -231,10 +283,11 @@ def answer_question(
             "stripped_citations": [],
         }
 
+    row_contexts = _row_contexts(session, results)
     units = [
         {
             "id": int(item["evidence_id"]),
-            "text": item.get("text") or "",
+            "text": row_contexts.get(int(item["evidence_id"])) or item.get("text") or "",
             "locator": item.get("locator") or {},
             "locator_type": item.get("locator_type"),
         }

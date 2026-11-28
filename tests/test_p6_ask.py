@@ -155,3 +155,60 @@ def test_ask_strips_a_citation_outside_the_selected_context(isolated_env, tmp_pa
         assert str(foreign_id) not in body["answer"], (
             "a cited id outside the context set must not survive in the answer"
         )
+
+
+def test_ask_quotes_the_value_beside_a_spreadsheet_label(isolated_env, tmp_path):
+    """A label cell answers nothing; its row's value is quoted alongside it.
+
+    The corpus's DPP draft is a two-column sheet, so the label (``Recycled
+    content``) and the value (``30``) are separate one-cell evidence units and
+    the value shares no words with the question. Retrieval therefore returns
+    the label alone, and quoting it verbatim would answer with a column heading.
+    """
+    from openpyxl import Workbook
+
+    from tests.extraction_helpers import (
+        create_product,
+        make_client,
+        process,
+        upload,
+        wait_for_versions,
+    )
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "DPP fields"
+    sheet["A1"], sheet["B1"], sheet["C1"] = "Field", "Value", "Scope"
+    rows = (
+        ("Product name", "TIG-welded aluminium sensor bracket", "product_level"),
+        ("Product identifier", "AMB-230", "product_level"),
+        ("Net mass kg", 1.42, "supplier_typical"),
+        ("Main materials", "6061-T6 aluminium", "supplier_typical"),
+        ("Country of manufacture", "Canada", "supplier_typical"),
+        ("Recycled content", 30, "supplier_typical"),
+        ("Carbon footprint per kg", 2.1, "supplier_typical"),
+        ("Substances of concern", "none above threshold", "supplier_typical"),
+        ("Durability years", 15, "product_level"),
+        ("Repairability score", 7.5, "product_level"),
+    )
+    for offset, (label, value, scope) in enumerate(rows, start=2):
+        sheet[f"A{offset}"], sheet[f"B{offset}"], sheet[f"C{offset}"] = label, value, scope
+
+    path = tmp_path / "DPP_Data_Draft.xlsx"
+    workbook.save(path)
+
+    with make_client() as client:
+        product_id = create_product()
+        version_id = upload(client, path, product_id)["version_id"]
+        process(client, product_id)
+        wait_for_versions(client, [version_id])
+
+        response = _ask(client, product_id)
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        answer = body["answer"]
+        assert isinstance(answer, str) and answer.strip()
+        assert "30" in answer, f"the row's value, not just its label: {answer!r}"
+        context_ids = {int(item["evidence_id"]) for item in body["evidence"]}
+        assert body["citations"] and set(body["citations"]) <= context_ids

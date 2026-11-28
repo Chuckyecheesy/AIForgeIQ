@@ -57,6 +57,8 @@ def dashboard(request: Request):
             status = version.ingest_status or "queued"
             by_status[status] = by_status.get(status, 0) + 1
 
+        # Counts only: the per-version rows (with failures and park reasons) come
+        # from GET /api/documents, which the strip already polls.
         processing = {
             "documents": len(documents),
             "versions": len(versions),
@@ -66,24 +68,6 @@ def dashboard(request: Request):
                 if (version.ingest_status or "queued") not in TERMINAL_INGEST
             ),
             "by_status": dict(sorted(by_status.items())),
-            "failed": [
-                {
-                    "version_id": version.id,
-                    "document_id": version.document_id,
-                    "error": version.ingest_error,
-                }
-                for version in versions
-                if version.ingest_status == "failed"
-            ],
-            "parked": [
-                {
-                    "document_id": document.id,
-                    "title": document.title,
-                    "reason": document.parked_reason,
-                }
-                for document in documents
-                if document.parked_reason
-            ],
         }
 
         status = provider_status(request.app.state.llm_provider, request.app.state.judge)

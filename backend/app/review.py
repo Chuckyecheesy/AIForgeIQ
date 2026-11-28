@@ -785,31 +785,29 @@ def _disclosure_class(claim: Claim) -> str:
 
 
 #: Document relevance values whose titles must never reach the public payload.
-_UNPUBLISHABLE_RELEVANCE = {"internal", "noise", "privacy_blocked", "irrelevant"}
+_UNPUBLISHABLE_RELEVANCE = {"internal", "noise", "privacy_blocked"}
 _INTERNAL_MARKERS = ("DO NOT SHARE", "INTERNAL", "DO NOT DISTRIBUTE")
 
 
 def _locator_refs(locator: dict) -> tuple[list[str], str | None]:
-    """Human-readable locator refs (``p.1``, ``sheet AMB-230``, ``row 2``) + host."""
-    refs: list[str] = []
-    host: str | None = None
+    """Position refs for the locator shapes the parsers emit, plus the host.
+
+    PDF units are ``{page}``, spreadsheet units ``{sheet, row, col}`` and web
+    research units ``{url, host, …}``. A URL source is identified by its host
+    (kept as its own field), so refs only ever carry positions.
+    """
     if not isinstance(locator, dict):
-        return refs, host
+        return [], None
+    refs: list[str] = []
     if locator.get("page") is not None:
         refs.append(f"p.{locator['page']}")
     if locator.get("sheet"):
         refs.append(f"sheet {locator['sheet']}")
     if locator.get("row") is not None:
         refs.append(f"row {locator['row']}")
-    if locator.get("cell"):
-        refs.append(f"cell {locator['cell']}")
-    if locator.get("chunk") is not None and not refs:
-        refs.append(f"chunk {locator['chunk']}")
-    if locator.get("url") or locator.get("host"):
-        host = locator.get("host") or None
-        if host:
-            refs.append(f"host {host}")
-    return refs, host
+    if locator.get("col"):
+        refs.append(f"col {locator['col']}")
+    return refs, locator.get("host") or None
 
 
 def _source_summaries(session: Session, claims: list[Claim]) -> dict[int, list[dict]]:
@@ -924,7 +922,10 @@ def build_projection(session: Session, product: Product) -> dict:
             Claim.status.in_(_ACTIVE_STATUSES),
         )
     ).all()
-    under_review = sorted({claim.field_key for claim in all_active})
+    # A field that is published is not "under review": the gap list is for
+    # values the corpus knows but this snapshot does not publish.
+    published_fields = {field for block in blocks.values() for field in block["fields"]}
+    under_review = sorted({claim.field_key for claim in all_active} - published_fields)
     gap_disclosures = [f"{field}: under review" for field in under_review]
 
     return {

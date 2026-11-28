@@ -273,6 +273,8 @@ export type ChangeEvent = {
   product_id: number | null;
   old_version_id: number | null;
   new_version_id: number | null;
+  old_version_no: number | null;
+  new_version_no: number | null;
   detected_at: string | null;
   status: string;
   resolved_at: string | null;
@@ -302,8 +304,6 @@ export type ProcessingActivity = {
   versions: number;
   pending_versions: number;
   by_status: Record<string, number>;
-  failed: { version_id: number; document_id: number; error: string | null }[];
-  parked: { document_id: number; title: string; reason: string | null }[];
 };
 
 export type DashboardSummary = {

@@ -69,10 +69,9 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
 { "detail":"publish gate: block Origin has no verified claim" }
 // GET /api/dashboard (operator landing summary; provider_status = what is active)
 { "products":[{ "id":…, "part_number":"AMB-230", … , "completeness_pct":…, "publish_gate":{…} }],
+  // Counts only; the per-version rows (failures, park reasons) come from GET /api/documents.
   "processing":{ "documents":7, "versions":8, "pending_versions":0,
-                 "by_status":{ "complete":6, "parked":1 },
-                 "failed":[{ "version_id":…, "document_id":…, "error":… }],
-                 "parked":[{ "document_id":…, "title":…, "reason":… }] },
+                 "by_status":{ "complete":6, "parked":1 } },
   "open_conflicts":1, "unpublishable_blocks":["origin"],
   "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule",
                        "warnings":["JEV_PROFILE=jev requested, but the Jev contract is unverified: …"] } }
