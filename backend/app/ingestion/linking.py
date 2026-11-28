@@ -1,0 +1,172 @@
+"""Claim creation, evidence linking and deterministic validation.
+
+Deterministic services own claim rows, evidence links, conflict records and
+status transitions. The extractor only proposes candidate values; RuleGrader
+grades support for the source evidence unit and cross-claim conflicts are
+detected on scalar values (``specs/claim-lifecycle.md``).
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.models import (
+    Claim,
+    ClaimConflict,
+    ClaimEvidence,
+    ClaimStatusHistory,
+)
+
+_ACTIVE_STATUSES = ("extracted", "needs_review")
+
+
+def _canonical(value) -> str:
+    """Normalized comparison key so 35, "35" and "35 %" collide."""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (int, float)):
+        return f"{round(float(value), 4):.4f}"
+    text = str(value).strip().lower()
+    try:
+        return f"{round(float(text.rstrip('% ').strip()), 4):.4f}"
+    except ValueError:
+        return " ".join(text.split())
+
+
+def _record_transition(session: Session, claim: Claim, to_status: str, reason: dict) -> None:
+    session.add(
+        ClaimStatusHistory(
+            claim_id=claim.id,
+            from_status=claim.status,
+            to_status=to_status,
+            reason=reason,
+        )
+    )
+
+
+def create_claims(
+    session: Session,
+    *,
+    product,
+    version,
+    candidates: list[dict],
+    judge,
+    doc_type: str | None,
+) -> list[Claim]:
+    created: list[Claim] = []
+    for candidate in candidates:
+        is_gap = bool(candidate.get("is_gap"))
+        claim = Claim(
+            product_id=product.id,
+            field_key=candidate["field_key"],
+            value=candidate["value"],
+            unit=candidate.get("unit"),
+            evidence_scope=candidate.get("evidence_scope") or "unknown",
+            status="needs_review" if is_gap else "extracted",
+            origin="llm",
+            edited_by_operator=False,
+            extraction_meta={
+                "doc_type": doc_type,
+                "raw_value": candidate.get("raw_value"),
+                "is_gap": is_gap,
+                "gap_reason": candidate.get("gap_reason"),
+                "evidence_unit_id": (candidate.get("evidence_unit") or {}).get("id"),
+            },
+            source_document_version_id=version.id,
+        )
+        session.add(claim)
+        session.flush()
+        session.add(
+            ClaimStatusHistory(
+                claim_id=claim.id,
+                from_status=None,
+                to_status=claim.status,
+                reason={"code": "gap_signal" if is_gap else "extracted"},
+            )
+        )
+
+        evidence_unit = candidate["evidence_unit"]
+        assessment = judge.assess_support(
+            candidate["field_key"],
+            str(evidence_unit.get("text") or ""),
+            candidate.get("value"),
+        )
+        session.add(
+            ClaimEvidence(
+                claim_id=claim.id,
+                evidence_id=evidence_unit["id"],
+                assessment=assessment["assessment"],
+                assessed_by=assessment["assessed_by"],
+                assessment_meta={
+                    "score": assessment["score"],
+                    "probabilities": assessment["probabilities"],
+                },
+            )
+        )
+
+        if not is_gap and assessment["assessment"] != "supports":
+            _record_transition(
+                session, claim, "needs_review", {"code": "insufficient_support"}
+            )
+            claim.status = "needs_review"
+
+        created.append(claim)
+
+    session.flush()
+    detect_conflicts(session, product_id=product.id)
+    session.flush()
+    return created
+
+
+def detect_conflicts(session: Session, *, product_id: int) -> list[ClaimConflict]:
+    """Flag competing values for one field; both claims move to needs_review."""
+    claims = session.scalars(
+        select(Claim).where(
+            Claim.product_id == product_id,
+            Claim.status.in_(_ACTIVE_STATUSES),
+            Claim.value.is_not(None),
+        )
+    ).all()
+
+    by_field: dict[str, list[Claim]] = defaultdict(list)
+    for claim in claims:
+        by_field[claim.field_key].append(claim)
+
+    conflicts: list[ClaimConflict] = []
+    for field_key, field_claims in by_field.items():
+        buckets: dict[str, list[Claim]] = defaultdict(list)
+        for claim in field_claims:
+            buckets[_canonical(claim.value)].append(claim)
+        if len(buckets) < 2:
+            continue
+
+        unresolved = session.scalars(
+            select(ClaimConflict).where(
+                ClaimConflict.product_id == product_id,
+                ClaimConflict.field_key == field_key,
+                ClaimConflict.resolved_at.is_(None),
+            )
+        ).first()
+        if unresolved is not None:
+            continue
+
+        conflict = ClaimConflict(
+            product_id=product_id,
+            field_key=field_key,
+            claim_ids=sorted(int(claim.id) for claim in field_claims),
+        )
+        session.add(conflict)
+        conflicts.append(conflict)
+
+        for claim in field_claims:
+            if claim.status == "needs_review":
+                continue
+            _record_transition(
+                session, claim, "needs_review", {"code": "conflict", "field_key": field_key}
+            )
+            claim.status = "needs_review"
+
+    return conflicts
