@@ -647,16 +647,23 @@ def _verified_by_field(session: Session, product_id: int) -> dict[str, Claim]:
 EXTERNAL_RESEARCH_DOC_TYPE = "web_research"
 
 
-def external_only_claim_ids(session: Session, claim_ids: list[int]) -> set[int]:
-    """Claim ids whose every evidence link comes from external research.
+EVIDENCE_CLASSES = ("internal", "external_only", "uncited")
 
-    A claim with no evidence link at all is **not** external-only: it is an
-    operator assertion (manual entry without a citation), which the gate has
-    always allowed. Only claims that *do* cite sources, all of them acquired by
-    the research layer, are excluded from carrying a block on their own.
+
+def claim_evidence_classes(session: Session, claim_ids: list[int]) -> dict[str, set[int]]:
+    """Split claims into internal-cited, external-only and uncited.
+
+    - **internal** — cites at least one evidence unit from a non-research
+      document, whatever else it also cites.
+    - **external_only** — cites evidence, and every cited unit comes from the
+      research layer.
+    - **uncited** — cites nothing at all: an operator assertion with no evidence
+      link. It is *not* internal support, and calling it that would overstate
+      what the block actually rests on (``docs/decisions-log.md`` D-031).
     """
+    classes: dict[str, set[int]] = {name: set() for name in EVIDENCE_CLASSES}
     if not claim_ids:
-        return set()
+        return classes
     rows = session.execute(
         select(ClaimEvidence.claim_id, Document.doc_type)
         .join(Evidence, Evidence.id == ClaimEvidence.evidence_id)
@@ -665,12 +672,30 @@ def external_only_claim_ids(session: Session, claim_ids: list[int]) -> set[int]:
         .where(ClaimEvidence.claim_id.in_(claim_ids))
     ).all()
     cited: set[int] = set()
-    internal: set[int] = set()
+    cited_external: set[int] = set()
     for claim_id, doc_type in rows:
-        cited.add(int(claim_id))
-        if doc_type != EXTERNAL_RESEARCH_DOC_TYPE:
-            internal.add(int(claim_id))
-    return {claim_id for claim_id in cited if claim_id not in internal}
+        claim_id = int(claim_id)
+        cited.add(claim_id)
+        if doc_type == EXTERNAL_RESEARCH_DOC_TYPE:
+            cited_external.add(claim_id)
+        else:
+            classes["internal"].add(claim_id)
+    classes["external_only"] = {
+        claim_id for claim_id in cited_external if claim_id not in classes["internal"]
+    }
+    classes["uncited"] = {int(claim_id) for claim_id in claim_ids} - cited
+    return classes
+
+
+def external_only_claim_ids(session: Session, claim_ids: list[int]) -> set[int]:
+    """Claim ids whose every evidence link comes from external research.
+
+    A claim with no evidence link at all is **not** external-only: it is an
+    operator assertion (manual entry without a citation), which the gate has
+    always allowed. Only claims that *do* cite sources, all of them acquired by
+    the research layer, are excluded from carrying a block on their own.
+    """
+    return claim_evidence_classes(session, claim_ids)["external_only"]
 
 
 def publish_gate_report(session: Session, product_id: int) -> dict:
@@ -686,9 +711,8 @@ def publish_gate_report(session: Session, product_id: int) -> dict:
     blocking: list[str] = []
     for block, fields in BLOCKS.items():
         claims = [latest[field] for field in fields if field in latest]
-        external_only = (
-            external_only_claim_ids(session, [claim.id for claim in claims]) if claims else set()
-        )
+        classes = claim_evidence_classes(session, [claim.id for claim in claims])
+        external_only = classes["external_only"]
         if not claims:
             message = f"publish gate: block {block.title()} has no verified claim"
         elif len(external_only) == len(claims):
@@ -703,7 +727,10 @@ def publish_gate_report(session: Session, product_id: int) -> dict:
         blocks[block] = {
             "verified": len(claims),
             "external_only": len(external_only),
-            "internal": len(claims) - len(external_only),
+            # Internal support is a citation to a non-research document; a bare
+            # assertion is counted separately and never as internal evidence.
+            "internal": len(classes["internal"]),
+            "uncited": len(classes["uncited"]),
             "passes": message is None,
             "reason": message,
         }

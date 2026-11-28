@@ -11,6 +11,15 @@ const API_BASE = (
 
 export const PRODUCT_ID = Number(process.env.NEXT_PUBLIC_PRODUCT_ID ?? "1");
 
+export type EvidencePreview = {
+  evidence_id: number;
+  snippet: string;
+  host: string | null;
+  url: string | null;
+  doc_type: string | null;
+  external_research: boolean;
+};
+
 export type Claim = {
   id: number;
   product_id: number;
@@ -24,6 +33,7 @@ export type Claim = {
   extraction_meta: Record<string, unknown>;
   source_document_version_id: number | null;
   evidence_ids: number[];
+  evidence_previews?: EvidencePreview[];
   created_at: string | null;
   updated_at: string | null;
 };
@@ -79,6 +89,7 @@ export type PublishGateBlock = {
   verified: number;
   external_only: number;
   internal: number;
+  uncited: number;
   passes: boolean;
   reason: string | null;
 };

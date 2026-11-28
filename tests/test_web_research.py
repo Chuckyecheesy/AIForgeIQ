@@ -622,6 +622,16 @@ def test_research_source_creates_a_draft_claim_citing_that_evidence_unit():
         assert claim["extraction_meta"]["source_url"] == "https://eur-lex.europa.eu/cbam"
         assert claim["extraction_meta"]["source_sha256"] == source["sha256"]
 
+        # The review surface can show which page and which passage, from the
+        # claim list alone: verbatim snippet plus the source host.
+        listed = client.get(f"/api/products/{product_id}/claims").json()["claims"][0]
+        preview = listed["evidence_previews"][0]
+        assert preview["evidence_id"] == evidence_id
+        assert preview["host"] == "eur-lex.europa.eu"
+        assert preview["url"] == "https://eur-lex.europa.eu/cbam"
+        assert preview["external_research"] is True
+        assert preview["snippet"].startswith("# Carbon Border Adjustment Mechanism")
+
     con = connect()
     try:
         link = con.execute(
@@ -911,3 +921,65 @@ def test_completeness_shows_which_blocks_would_fail_the_publish_gate():
         )
         assert still_refused.status_code == 400
         assert mixed["blocking_blocks"][0].title() in still_refused.json()["detail"]
+
+
+def test_gate_report_counts_uncited_assertions_separately_from_internal_evidence():
+    from backend.app.review import BLOCKS
+
+    app = _app_with(FakeProvider())
+    with TestClient(app) as client:
+        product_id = create_product()
+
+        # A verified claim with no evidence link is an operator assertion, not
+        # internal support — the report must never call it internal.
+        for block, fields in BLOCKS.items():
+            created = client.post(
+                "/api/claims",
+                json={
+                    "product_id": product_id,
+                    "field_key": fields[0],
+                    "value": f"{block} value without a citation",
+                },
+            )
+            assert created.status_code == 201, created.text
+            _approve(client, created.json()["id"])
+
+        bare = client.get(f"/api/products/{product_id}").json()["publish_gate"]
+        assert bare["ready"] is True
+        for status in bare["blocks"].values():
+            assert status["verified"] == 1
+            assert status["internal"] == 0
+            assert status["external_only"] == 0
+            assert status["uncited"] == 1
+            assert status["passes"] is True
+            assert status["reason"] is None
+
+        # A cited internal document is the only thing that raises `internal`.
+        internal_evidence = _insert_internal_evidence(product_id, "Product spec sheet", "f")
+        cited = client.post(
+            "/api/claims",
+            json={
+                "product_id": product_id,
+                "field_key": BLOCKS["identity"][0],
+                "value": "AMB-230 — TIG-welded aluminium sensor bracket",
+                "evidence_id": internal_evidence,
+            },
+        )
+        assert cited.status_code == 201, cited.text
+        _approve(client, cited.json()["id"])
+
+        mixed = client.get(f"/api/products/{product_id}").json()["publish_gate"]
+        # One verified claim per field: the newer, cited claim owns identity now.
+        assert mixed["blocks"]["identity"]["verified"] == 1
+        assert mixed["blocks"]["identity"]["internal"] == 1
+        assert mixed["blocks"]["identity"]["uncited"] == 0
+        assert mixed["blocks"]["identity"]["external_only"] == 0
+        assert mixed["blocks"]["materials"]["internal"] == 0
+        assert mixed["blocks"]["materials"]["uncited"] == 1
+
+        # Uncited claims still pass the gate (unchanged behaviour); the point is
+        # that the report no longer overstates internal support.
+        published = client.post(
+            f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
+        )
+        assert published.status_code == 201, published.text

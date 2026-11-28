@@ -13,16 +13,64 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import Claim, ClaimEvidence, Evidence
+from backend.app.models import Claim, ClaimEvidence, Document, DocumentVersion, Evidence
+from backend.app.review import EXTERNAL_RESEARCH_DOC_TYPE
 
 router = APIRouter()
+
+# How much of each cited passage the review surface shows next to a claim.
+PREVIEW_CHARS = 160
 
 
 def _iso(value):
     return value.isoformat() if value is not None else None
 
 
-def _claim_payload(claim: Claim, evidence_ids: list[int]) -> dict:
+def _evidence_previews(session: Session, claim_ids: list[int]) -> dict[int, list[dict]]:
+    """The cited passages themselves: opening snippet, source host and url.
+
+    A claim that came from external research should be readable in the review
+    surface — which page, which passage — without a second request per claim.
+    """
+    if not claim_ids:
+        return {}
+    rows = session.execute(
+        select(
+            ClaimEvidence.claim_id,
+            Evidence.id,
+            Evidence.text,
+            Evidence.locator,
+            Document.doc_type,
+        )
+        .join(Evidence, ClaimEvidence.evidence_id == Evidence.id)
+        .join(DocumentVersion, DocumentVersion.id == Evidence.document_version_id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(ClaimEvidence.claim_id.in_(claim_ids))
+        .order_by(ClaimEvidence.id)
+    ).all()
+    previews: dict[int, list[dict]] = {}
+    for claim_id, evidence_id, text, locator, doc_type in rows:
+        loc = locator if isinstance(locator, dict) else {}
+        normalised = " ".join((text or "").split())
+        snippet = normalised[:PREVIEW_CHARS]
+        if len(normalised) > PREVIEW_CHARS:
+            snippet += "\u2026"
+        previews.setdefault(int(claim_id), []).append(
+            {
+                "evidence_id": int(evidence_id),
+                "snippet": snippet,
+                "host": loc.get("host"),
+                "url": loc.get("url"),
+                "doc_type": doc_type,
+                "external_research": doc_type == EXTERNAL_RESEARCH_DOC_TYPE,
+            }
+        )
+    return previews
+
+
+def _claim_payload(
+    claim: Claim, evidence_ids: list[int], previews: list[dict] | None = None
+) -> dict:
     return {
         "id": claim.id,
         "product_id": claim.product_id,
@@ -36,6 +84,7 @@ def _claim_payload(claim: Claim, evidence_ids: list[int]) -> dict:
         "extraction_meta": claim.extraction_meta or {},
         "source_document_version_id": claim.source_document_version_id,
         "evidence_ids": evidence_ids,
+        "evidence_previews": previews or [],
         "created_at": _iso(claim.created_at),
         "updated_at": _iso(claim.updated_at),
     }
@@ -66,9 +115,14 @@ def list_claims(
         for claim_id, evidence_id in links:
             evidence_ids.setdefault(int(claim_id), []).append(int(evidence_id))
 
+        previews = _evidence_previews(session, [int(claim.id) for claim in claims])
         return {
             "claims": [
-                _claim_payload(claim, evidence_ids.get(int(claim.id), []))
+                _claim_payload(
+                    claim,
+                    evidence_ids.get(int(claim.id), []),
+                    previews.get(int(claim.id), []),
+                )
                 for claim in claims
             ]
         }

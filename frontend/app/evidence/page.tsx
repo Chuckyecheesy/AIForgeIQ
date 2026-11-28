@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
@@ -51,6 +52,20 @@ function formatValue(value: unknown): string {
       .join(" · ");
   }
   return String(value);
+}
+
+/**
+ * Display-only guard. A few sources come back from the provider as undecoded
+ * file bytes (observed: a PDF whose extract was raw `%PDF-1.6 …` streams), so a
+ * verbatim snippet can be unreadable. The citation is still shown as stored —
+ * provenance is never rewritten — but it is labelled instead of passed off as
+ * text.
+ */
+function looksLikeBinary(snippet: string): boolean {
+  if (!snippet) return false;
+  const unreadable =
+    snippet.match(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD]/g)?.length ?? 0;
+  return unreadable / snippet.length >= 0.02;
 }
 
 function ErrorBanner({ message }: { message: string }) {
@@ -257,6 +272,11 @@ export default function EvidencePage() {
     [claims],
   );
 
+  const researchClaims = useMemo(
+    () => claims.filter((claim) => claim.extraction_meta?.source_class === "external_research"),
+    [claims],
+  );
+
   const recalculate = async () => {
     setRecalculating(true);
     setError(null);
@@ -363,7 +383,14 @@ export default function EvidencePage() {
                         ? ` · ${gate.external_only} external-only`
                         : ""}
                       {gate.internal ? ` · ${gate.internal} internal` : ""}
+                      {gate.uncited ? ` · ${gate.uncited} uncited` : ""}
                     </p>
+                    {gate.uncited ? (
+                      <p className="mt-1 text-xs text-amber-300/80">
+                        {gate.uncited} verified claim{gate.uncited === 1 ? " cites" : "s cite"} no
+                        evidence — an operator assertion, not internal support.
+                      </p>
+                    ) : null}
                     {gate.reason ? (
                       <p className="mt-1 text-xs text-slate-300">{gate.reason}</p>
                     ) : null}
@@ -372,6 +399,86 @@ export default function EvidencePage() {
               })}
             </div>
           </>
+        )}
+      </section>
+
+      <section className="mt-10 max-w-5xl">
+        <h2 className="text-xl font-semibold">Research-sourced claims</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Claims created from an external research source. The passage shown is the cited evidence
+          unit, verbatim from storage; the page is context for the rules, never support for this
+          product&apos;s own value.
+        </p>
+
+        {researchClaims.length === 0 ? (
+          <p className="mt-4 rounded-lg border border-slate-800 bg-slate-900/60 p-4 text-sm text-slate-400">
+            No research-sourced claims yet. Cite the passage you read from a source card on{" "}
+            <Link href="/research" className="text-sky-300 underline decoration-sky-800">
+              /research
+            </Link>
+            .
+          </p>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {researchClaims.map((claim) => {
+              const previews = claim.evidence_previews ?? [];
+              const preview = previews.find((entry) => entry.external_research) ?? previews[0];
+              const metaHost =
+                typeof claim.extraction_meta?.source_host === "string"
+                  ? claim.extraction_meta.source_host
+                  : null;
+              const host = preview?.host ?? metaHost;
+              return (
+                <article
+                  key={claim.id}
+                  className="rounded-lg border border-slate-800 bg-slate-900/60 p-4"
+                >
+                  <header className="flex flex-wrap items-baseline gap-2">
+                    <span className="font-medium">{claim.field_key}</span>
+                    <span className="text-xs text-slate-500">#{claim.id}</span>
+                    <span className="rounded-full border border-slate-600 px-2 py-0.5 text-xs uppercase tracking-wide text-slate-300">
+                      {claim.status}
+                    </span>
+                    <span className="text-xs text-slate-500">{claim.evidence_scope}</span>
+                  </header>
+                  <p className="mt-1 text-sm text-slate-100">
+                    {formatValue(claim.value)}
+                    {claim.unit ? ` ${claim.unit}` : ""}
+                  </p>
+                  <p className="mt-2 text-xs text-slate-500">
+                    Source:{" "}
+                    {preview?.url ? (
+                      <a
+                        href={preview.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sky-300 underline decoration-sky-800"
+                      >
+                        {host ?? preview.url}
+                      </a>
+                    ) : (
+                      (host ?? "—")
+                    )}
+                    {preview ? ` · evidence #${preview.evidence_id}` : " · no evidence linked"}
+                  </p>
+                  {preview?.snippet ? (
+                    <>
+                      <blockquote className="mt-2 border-l-2 border-slate-700 pl-3 text-xs italic text-slate-400">
+                        &ldquo;{preview.snippet}&rdquo;
+                      </blockquote>
+                      {looksLikeBinary(preview.snippet) ? (
+                        <p className="mt-1 text-xs text-amber-300/80">
+                          This passage looks like undecoded file bytes rather than text — the
+                          source page was not extracted as readable text, so the citation is
+                          shown as stored and should be checked against the page itself.
+                        </p>
+                      ) : null}
+                    </>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
         )}
       </section>
 

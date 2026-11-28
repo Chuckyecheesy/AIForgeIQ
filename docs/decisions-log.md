@@ -375,3 +375,15 @@ The retrieval subsystem is always written **RAG-Jev**; the classification model 
 
 **Result (2026-11-28):** `cd backend && uv run pytest ../tests` → **189 passed** (3 new); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → clean. Verified live on the panel: the passage picker listed each unit's snippet (`#149 · chunk 1`, `#150 · chunk 2`, …), a claim created from unit 150 linked exactly that unit while 149 was the document's first, and `/evidence` listed all four blocks as `would block publish` with the gate's own reason sentence.
 **Date:** 2026-11-28. **Supersedes:** none (extends D-029).
+
+## D-031 — Uncited claims are not internal support, and the review view shows what was cited
+
+**Decision:** Two corrections to the review surface opened by D-030.
+
+1. **Split `uncited` out of `internal`.** `review.claim_evidence_classes` classifies each verified claim as `internal` (cites at least one non-research evidence unit), `external_only` (cites evidence, all of it research) or `uncited` (cites nothing — a bare operator assertion). `publish_gate_report` now reports `{verified, external_only, internal, uncited, passes, reason}`; `internal = verified - external_only` was overstating support, because a manual claim entered without a citation counted as internal evidence. Gate semantics are unchanged: a block is refused only when *every* verified claim is external-only, so uncited claims still pass (as they always have) — the report just stops calling them internal.
+2. **Show the citation.** `GET /api/products/{id}/claims` carries `evidence_previews` per claim (`evidence_id`, verbatim opening snippet of the cited unit, `host`, `url`, `doc_type`, `external_research`); `/evidence` lists research-sourced claims with the source host (linked) and the cited passage as a verbatim quote, so a reviewer sees which page and which sentence the claim rests on.
+
+**Observation (unfixed, recorded):** some sources arrive from the provider as undecoded file bytes rather than extracted text (observed on an EU CBAM PDF whose units begin `%PDF-1.6 … /FlateDecode`). The snippet is shown exactly as stored — provenance is never rewritten — with a label saying it looks like undecoded bytes and should be checked against the page. The ingestion side of that is a separate defect in the research layer's content handling, not hidden by this view.
+
+**Result (2026-11-28):** `cd backend && uv run pytest ../tests` → **190 passed** (1 new); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → clean. Verified live: a bare verified `hs_code` claim reported `internal 0 / uncited 1` and Origin showed `1 external-only · 1 uncited` with "would publish", while Identity, Materials and Sustainability stayed `would block publish`; `/evidence` rendered the research-sourced claims with host and verbatim snippet.
+**Date:** 2026-11-28. **Supersedes:** none (extends D-030).
