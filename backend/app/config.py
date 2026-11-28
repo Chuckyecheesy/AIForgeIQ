@@ -19,6 +19,14 @@ class Settings(BaseSettings):
     openrouter_reasoning_enabled: bool = False
     jev_profile: Literal["rule", "jev"] = "rule"
     rag_context_token_budget: int = 6000
+    # Optional external web research (Nimbleway WebRouter). ``off`` (default)
+    # never imports web_router and never opens a connection. Provider keys
+    # (NIMBLE_API_KEY et al.) stay in the environment web_router reads itself —
+    # they are never settings here and never logged.
+    web_research_profile: Literal["off", "webrouter"] = "off"
+    web_research_max_results: int = 5
+    web_research_timeout_seconds: float = 20.0
+    web_research_chunk_chars: int = 4000
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"

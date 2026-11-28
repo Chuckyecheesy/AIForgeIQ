@@ -8,6 +8,8 @@ An **evidence reconciliation** pass classifies each new claim against existing o
 
 Because every material and origin claim is version-pinned to a verbatim passage and tagged product-level vs. lot vs. supplier-typical, the same chain is what a customs file needs to support USMCA/CUSMA treatment: evidence only — the platform makes no origin, classification or tariff determination. See `docs/origin-and-tariff-evidence.md`.
 
+An optional **external web research** layer (`WebResearchService`, Nimbleway WebRouter) acquires public regulation, rules-of-origin, tariff, environmental and DPP sources as provenance-stamped evidence (`doc_type="web_research"`: URL, retrieval timestamp, content hash, char offsets) for a human to cite. It never writes, approves or publishes a claim, and it is off unless `WEB_RESEARCH_PROFILE=webrouter`. See `specs/web-research.md` and `docs/decisions-log.md` D-027.
+
 Demo tenant: **Avonbrook Precision Works (Example) Inc.**, product **AMB-230** (TIG-welded aluminium sensor bracket).
 
 ## Quickstart (local-first)
@@ -43,6 +45,7 @@ Copy `.env.example` to `.env`. Key switches:
 | `LLM_PROFILE` | `mock` \| `openrouter` \| `off` — deterministic MockLLM for tests; `off` = degraded mode |
 | `JEV_PROFILE` | `rule` (default; also when unset) \| `jev` — RuleGrader fallback is deterministic and API-free |
 | `RAG_CONTEXT_TOKEN_BUDGET` | **Optional** — token budget for whole-unit context selection (default `6000`) |
+| `WEB_RESEARCH_PROFILE` | `off` (default) \| `webrouter` — external web research via Nimbleway WebRouter. `off` imports nothing and makes no network call; `NIMBLE_API_KEY` (read by the `webrouter` package itself) is optional because its base install uses keyless tiers |
 | `PUBLIC_BASE_URL` | Base URL encoded into passport QR codes |
 | `DATABASE_PATH`, `UPLOAD_DIR` | SQLite DB path, upload root (both under gitignored `data/`) |
 

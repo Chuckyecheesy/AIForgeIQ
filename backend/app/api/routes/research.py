@@ -1,0 +1,111 @@
+"""External web research endpoints (internal operator surface).
+
+``POST /api/research`` runs one bounded research query through
+``WebResearchService`` and acquires the returned pages as evidence.
+``GET /api/research`` lists past runs (including degraded/failed ones).
+
+Never public: research sources are internal evidence for a human reviewer, and
+no endpoint here creates, approves or publishes a claim.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.models import ResearchRun
+from backend.app.research.service import TOPICS, WebResearchService, build_index_units
+
+router = APIRouter()
+
+
+class ResearchRequest(BaseModel):
+    query: str
+    product_id: int | None = None
+    topic: str = "other"
+    max_results: int | None = None
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _run_payload(run: ResearchRun) -> dict:
+    return {
+        "id": run.id,
+        "product_id": run.product_id,
+        "query": run.query,
+        "topic": run.topic,
+        "profile": run.profile,
+        "provider": run.provider,
+        "status": run.status,
+        "result_count": run.result_count,
+        "created_documents": run.created_documents,
+        "document_version_ids": run.document_version_ids or [],
+        "error": run.error,
+        "created_at": _iso(run.created_at),
+    }
+
+
+def _index_new_evidence(request: Request, db: Session, sources: list[dict]) -> None:
+    """Index acquired pages for Standard RAG (same shape as ingested evidence)."""
+    new_ids: list[int] = []
+    for source in sources:
+        if source.get("reused"):
+            continue
+        new_ids.extend(int(item) for item in source.get("evidence_ids", []))
+    units = build_index_units(db, new_ids)
+    if not units:
+        return
+    with request.app.state.retrieval_lock:
+        request.app.state.bm25_index.add(units)
+        request.app.state.vector_index.add(units)
+
+
+@router.post("/api/research")
+def run_research(request: Request, payload: ResearchRequest):
+    service: WebResearchService = request.app.state.web_research
+    db: Session = request.app.state.session_factory()
+    try:
+        try:
+            result = service.run(
+                db,
+                query=payload.query,
+                product_id=payload.product_id,
+                topic=payload.topic,
+                max_results=payload.max_results,
+            )
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        _index_new_evidence(request, db, result.get("sources", []))
+        return JSONResponse(result)
+    finally:
+        db.close()
+
+
+@router.get("/api/research")
+def list_research_runs(
+    request: Request,
+    product_id: int | None = Query(default=None),
+    topic: str | None = Query(default=None),
+):
+    db: Session = request.app.state.session_factory()
+    try:
+        statement = select(ResearchRun).order_by(ResearchRun.id.desc())
+        if product_id is not None:
+            statement = statement.where(ResearchRun.product_id == product_id)
+        if topic is not None:
+            statement = statement.where(ResearchRun.topic == topic)
+        runs = db.scalars(statement).all()
+        return JSONResponse(
+            {
+                "runs": [_run_payload(run) for run in runs],
+                "topics": list(TOPICS),
+                "profile": request.app.state.settings.web_research_profile,
+            }
+        )
+    finally:
+        db.close()

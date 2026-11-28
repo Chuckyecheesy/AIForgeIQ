@@ -57,6 +57,10 @@ Publish action inserts a row; latest row for `public_id` is what the public endp
 ### approval_records (D-026, append-only)
 `id` PK · `product_id` FK · `activity` · `actor` · `human_name` · `decision` ∈ `accept|override|reject|request_evidence|defer` (plus `edit` for the legacy edit path) · `previous_value` JSON · `proposed_value` JSON · `final_value` JSON · `reason` · `evidence_ids` JSON · `calculation_ids` JSON · `claim_id` FK nullable · `reconciliation_assessment_id` FK nullable · `at`.
 
+### research_runs (D-027, append-only)
+`id` PK · `product_id` FK nullable · `query` · `topic` ∈ `origin|tariff|environmental|dpp|other` · `profile` (`off|webrouter`) · `provider` (who answered, or `off`) · `status` ∈ `running|ok|no_results|provider_off|provider_error` · `result_count` · `created_documents` · `document_version_ids` JSON (the `document_versions` acquired or reused) · `error` nullable · `created_at`.
+One row per external research run. It records what was asked and what came back; acquired pages themselves live in `documents` (`doc_type="web_research"`), `document_versions` and `evidence` (`locator_type="web"`), so they keep the same immutable provenance as the corpus. A run never writes a claim (`specs/web-research.md`).
+
 ### Column additions (D-026)
 - `claims`: `currency`, `country`, `verification_status` (mirror of `status`).
 - `document_versions`: `original_filename`, `doc_creation_date`, `doc_received_date`.
@@ -69,3 +73,4 @@ Publish action inserts a row; latest row for `public_id` is what the public endp
 4. Public passport payload is buildable purely from `passport_versions.payload`; the public API never queries claims/documents directly.
 5. `sha256(PDF/XLSX)` uniqueness: identical bytes never create a second `document_versions` row (asserted on upload).
 6. `calculations`, `calculation_inputs`, `reconciliation_assessments`, `approval_records` are insert-only (no UPDATE/DELETE path except the deterministic `superseded`/`approved` status stamp on `calculations`); a calculation is `approved` only from verified inputs + passing validation, or explicit human accept.
+7. `research_runs` is append-only apart from the run's own terminal status stamp; acquired research evidence is written as ordinary immutable `documents`/`document_versions`/`evidence` rows and never as claims (D-027).

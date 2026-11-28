@@ -16,7 +16,7 @@ The loop never approves, publishes or mutates a claim. Applying the report is
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,7 @@ REQUIRED_READS = 3
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _reason(field_key: str, old_claim: dict, new_claim: dict) -> str:

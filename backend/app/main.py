@@ -16,12 +16,14 @@ from backend.app.api.routes.documents import router as documents_router
 from backend.app.api.routes.passport import router as passport_router
 from backend.app.api.routes.process import router as process_router
 from backend.app.api.routes.reconciliation import router as reconciliation_router
+from backend.app.api.routes.research import router as research_router
 from backend.app.api.routes.review import router as review_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
 from backend.app.models import Base, Evidence
 from backend.app.providers import get_judge, get_llm_provider
+from backend.app.research import WebResearchService, get_web_research_provider
 from backend.app.retrieval.indexing import BM25Index, VectorIndex
 
 
@@ -59,6 +61,9 @@ async def lifespan(app: FastAPI):
     app.state.vector_index = vector_index
     app.state.retrieval_lock = threading.Lock()
     yield
+    closer = getattr(app.state.web_research_provider, "close", None)
+    if callable(closer):
+        closer()
     engine.dispose()
 
 
@@ -74,6 +79,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.upload_dir = settings.upload_dir
     app.state.llm_provider = get_llm_provider(settings)
     app.state.judge = get_judge(settings)
+    # Web research stays off unless WEB_RESEARCH_PROFILE=webrouter: under the
+    # default the factory returns the no-network stand-in (D-027).
+    web_research_provider = get_web_research_provider(settings)
+    app.state.web_research_provider = web_research_provider
+    app.state.web_research = WebResearchService(
+        web_research_provider,
+        upload_dir=settings.upload_dir,
+        max_results=settings.web_research_max_results,
+        timeout=settings.web_research_timeout_seconds,
+        chunk_chars=settings.web_research_chunk_chars,
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -85,6 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents_router)
     app.include_router(process_router)
     app.include_router(search_router)
+    app.include_router(research_router)
     app.include_router(claims_router)
     app.include_router(review_router)
     app.include_router(passport_router)

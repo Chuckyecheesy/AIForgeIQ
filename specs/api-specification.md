@@ -15,6 +15,8 @@ FastAPI on `:8000` (interactive docs `/docs`). Multipart uploads; JSON elsewhere
 | `GET /api/products/{id}/claims` | Claims list with field_key, value, scope, status, origin, evidence ids, source_version; filter by `field_key` and `status`. |
 | `GET /api/search` | Standard RAG retrieval: `?q=&product_id=&doc_type=` → hybrid BM25+vector → RRF fusion → standard rerank → reranked evidence units with provenance previews. |
 | `POST /api/ask` | **Internal operator grounded-answer endpoint (R16; late-phase, cut-first; never public):** `{product_id, question, doc_type?, top_k?}` → Standard RAG retrieval → rerank → token-budget context selection → LLM answer with evidence citations; search-parity payload when `LLM_PROFILE=off`. |
+| `POST /api/research` | **External web research (D-027, `specs/web-research.md`):** `{query, product_id?, topic?, max_results?}` → WebRouter search+extract → pages persisted as `doc_type="web_research"` documents + evidence with URL/retrieval-timestamp/hash provenance. Returns `{result:"ok"\|"no_results"\|"provider_off"\|"provider_error", provider, sources:[…], failures, created_documents, reused_documents}`. Never creates or approves a claim. |
+| `GET /api/research` | Research run history (`?product_id=&topic=`): query, topic, profile, provider, status, counts, acquired version ids, error. |
 | `GET /api/claims/{id}/evidence` | Linked evidence units for a claim, each as `{evidence_id, locator, verbatim_text, text_en, assessment, assessed_by, unit_hash}`. |
 | `POST /api/claims` | Manual entry (degraded-mode path): `{product_id, field_key, value, evidence_scope, evidence_id?}` → claim with status `needs_review`. |
 | `POST /api/claims/{id}/approve` | Human approval → `verified`. Appends status history row. |
@@ -83,5 +85,5 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
 ## Public vs internal separation (the security boundary)
 
 - Public (no auth, URL space `/api/passport/…`): `GET /api/passport/{public_id}`, `GET /api/passport/{public_id}/qr.png`.
-- Internal (dashboard; no auth in V0, but structure lives under `/api/*` distinct from public): everything else — **including `POST /api/ask`, an internal operator endpoint that must never appear in the public passport URL space (R16)**.
+- Internal (dashboard; no auth in V0, but structure lives under `/api/*` distinct from public): everything else — **including `POST /api/ask`, an internal operator endpoint that must never appear in the public passport URL space (R16)**, and `POST/GET /api/research`, whose acquired sources are internal evidence only (D-027).
 - Tests assert public responses never contain evidence text, internal doc markers ("DO NOT SHARE", "INTERNAL"), or agent reports (AT-015).

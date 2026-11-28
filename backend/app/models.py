@@ -257,6 +257,36 @@ class ClaimStatusHistory(Base):
     )
 
 
+class ResearchRun(Base):
+    """One external web-research run (audit trail; never a claim).
+
+    ``WebResearchService`` records every attempt — including the degraded and
+    failed ones — so an operator can see what was asked, which provider
+    answered and which documents the run acquired. Research output is evidence
+    only: it never creates, approves or publishes a claim
+    (``specs/web-research.md``).
+    """
+
+    __tablename__ = "research_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True
+    )
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    topic: Mapped[str | None] = mapped_column(String, nullable=True)
+    profile: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str | None] = mapped_column(String, nullable=True)
+    result_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_documents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_version_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
 class Calculation(Base):
     """A deterministic, reproducible calculation result (insert-only).
 

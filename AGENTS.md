@@ -57,7 +57,7 @@ scripts/      dev.sh, demo.sh, seed.sh
 
 ## Environment & commands
 
-- Env vars are defined in `.env.example` (`OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `PUBLIC_BASE_URL`, `DATABASE_PATH`, `UPLOAD_DIR`, `LLM_PROFILE=mock|openrouter|off`; **optional, Jev enhancement only:** `JEV_API_URL`, `JEV_API_KEY`, `JEV_PROFILE=rule|jev` — unset means Standard RAG only; additional optional: `RAG_CONTEXT_TOKEN_BUDGET`, default 6000). **No `TYPESAFE_API_KEY` variable exists or will be introduced.**
+- Env vars are defined in `.env.example` (`OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `PUBLIC_BASE_URL`, `DATABASE_PATH`, `UPLOAD_DIR`, `LLM_PROFILE=mock|openrouter|off`; **optional, Jev enhancement only:** `JEV_API_URL`, `JEV_API_KEY`, `JEV_PROFILE=rule|jev` — unset means Standard RAG only; additional optional: `RAG_CONTEXT_TOKEN_BUDGET`, default 6000; **optional, external web research only:** `WEB_RESEARCH_PROFILE=off|webrouter` (default `off` = no `web_router` import, no client, no network), `WEB_RESEARCH_MAX_RESULTS`, `WEB_RESEARCH_TIMEOUT_SECONDS`, `WEB_RESEARCH_CHUNK_CHARS`, and `NIMBLE_API_KEY` which the `webrouter` package reads from the environment itself — never a settings field, never logged). **No `TYPESAFE_API_KEY` variable exists or will be introduced.**
 - Env vars for `JEV_*` configure the **optional Jev enhancement provider**; the default retrieval architecture is **Standard RAG**, which must run with the entire `JEV_*` family absent from the environment.
 - Commands of record (run from `backend/`): `uv sync`, `uv run pytest`, `uv run ruff check .`; from `frontend/`: `npm run lint`, `npm run build`. Demo: `scripts/demo.sh`. Ports: FastAPI `:8000`, Next.js `:3000`.
 - Never commit secrets. `.env` is gitignored; `.env.example` carries only key names.

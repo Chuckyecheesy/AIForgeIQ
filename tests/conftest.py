@@ -51,7 +51,7 @@ def _default_database_and_upload_dirs(tmp_path, monkeypatch):
 @pytest.fixture
 def isolated_env(tmp_path, monkeypatch):
     for key in list(os.environ):
-        if key.startswith(("JEV_", "TYPESAFE_")):
+        if key.startswith(("JEV_", "TYPESAFE_", "WEB_RESEARCH_", "NIMBLE_")):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("LLM_PROFILE", "mock")

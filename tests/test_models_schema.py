@@ -21,9 +21,24 @@ EXPECTED_TABLES = {
     "calculation_inputs",
     "reconciliation_assessments",
     "approval_records",
+    "research_runs",
 }
 
 EXPECTED_COLUMNS = {
+    "research_runs": {
+        "id",
+        "product_id",
+        "query",
+        "topic",
+        "profile",
+        "provider",
+        "status",
+        "result_count",
+        "created_documents",
+        "document_version_ids",
+        "error",
+        "created_at",
+    },
     "manufacturers": {"id", "name", "legal_address", "created_at"},
     "users": {"id", "manufacturer_id", "name", "role", "created_at"},
     "products": {
