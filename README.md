@@ -32,7 +32,7 @@ cd ..
 scripts/dev.sh                   # or run uvicorn / next dev separately
 ```
 
-Open <http://localhost:3000>. `/evidence` hosts the operator Reconciliation and Calculation panels. Demo: `scripts/demo.sh` (full story) and `LLM_PROFILE=off scripts/demo.sh` (degraded, no providers); the narrated walk-through is `docs/demo-runbook.md`.
+Open <http://localhost:3000>. `/` is the Knowledge Workspace (document library, processing strip, grounded Ask box over `POST /api/ask`), `/evidence` hosts the operator Reconciliation and Calculation panels, `/research` the external research panel, `/change` the Change Impact Center, and `/passport/{public_id}` the public buyer view. Demo: `scripts/demo.sh` (full story) and `LLM_PROFILE=off scripts/demo.sh` (degraded, no providers); the narrated walk-through is `docs/demo-runbook.md`.
 
 ## Environment variables
 
