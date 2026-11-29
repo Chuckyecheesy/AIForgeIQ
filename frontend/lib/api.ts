@@ -321,7 +321,6 @@ export type ChangeEvent = {
     iterations_used: number | null;
     outcome: string | null;
     llm_profile: string | null;
-    jev_profile: string | null;
     finished_at: string | null;
     error: string | null;
     iterations: ChangeEventIteration[];

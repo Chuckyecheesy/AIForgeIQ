@@ -43,7 +43,7 @@ Only exists after human confirms the version pairing; investigation is agent wor
 Publish action inserts a row; latest row for `public_id` is what the public endpoint serves. Uniqueness: (product_id, version_no); standard index on (public_id, published_at DESC).
 
 ### agent_runs (investigation trace)
-`id` PK · `change_event_id` FK · `created_at` · `finished_at` · `iterations_used` · `trace` JSON (per-iteration tool name, input, output) · `llm_profile`, `jev_profile` in effect · `outcome` ∈ `report_ready|budget_exhausted` · `error` nullable.
+`id` PK · `change_event_id` FK · `created_at` · `finished_at` · `iterations_used` · `trace` JSON (per-iteration tool name, input, output) · `llm_profile` in effect · `outcome` ∈ `report_ready|budget_exhausted` · `error` nullable.
 
 ### calculations (D-026, insert-only)
 `id` PK · `product_id` FK · `formula_key` · `formula_version` · `input_claim_ids` JSON · `output_value` JSON · `output_unit` · `currency` · `conversion_rate` · `status` ∈ `provisional|approved|conflict|superseded` · `approved_by` · `approved_at` · `created_at` · `supersedes_id` FK nullable. A recompute inserts a new row and stamps the prior approved row `superseded`; the passport reads only `approved` rows.

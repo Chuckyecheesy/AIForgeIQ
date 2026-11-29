@@ -154,7 +154,6 @@ EXPECTED_COLUMNS = {
         "iterations_used",
         "trace",
         "llm_profile",
-        "jev_profile",
         "outcome",
         "error",
     },

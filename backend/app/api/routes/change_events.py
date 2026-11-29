@@ -65,7 +65,6 @@ def _event_payload(session: Session, event: ChangeEvent) -> dict:
                 "iterations_used": run.iterations_used,
                 "outcome": run.outcome,
                 "llm_profile": run.llm_profile,
-                "jev_profile": run.jev_profile,
                 "finished_at": _iso(run.finished_at),
                 "error": run.error,
                 "iterations": [

@@ -88,7 +88,7 @@ function TraceList({ event }: { event: ChangeEvent }) {
     <div className="space-y-2">
       <p className="text-xs text-slate-500">
         run #{event.agent_run.id} · {event.agent_run.iterations_used ?? 0} iteration(s) · outcome{" "}
-        {event.agent_run.outcome ?? "—"} · {event.agent_run.llm_profile ?? "—"}/{event.agent_run.jev_profile ?? "—"}
+        {event.agent_run.outcome ?? "—"} · {event.agent_run.llm_profile ?? "—"}
         {event.agent_run.error ? ` · error: ${event.agent_run.error}` : ""}
       </p>
       <ol className="space-y-2">
