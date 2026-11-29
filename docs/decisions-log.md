@@ -988,7 +988,7 @@ The card labels use the same humanised field names as the value rows, with acron
 
 **Decision:**
 1. **Frontend: Vercel Hobby, $0.** Native Next.js with no adapter work, which is the whole point of dropping Next-on-Lambda for the event. Caveat: the Hobby plan is personal/non-commercial, acceptable for a hackathon submission; before any commercial launch, move to Pro ($20/seat) or swap to Cloudflare Pages (free, commercial-friendly).
-2. **API: Lambda Function URL, $0 at demo volume**, covered by the $100 Lambda credit. No API Gateway and no CloudFront. The credit is Lambda-only, which is precisely why CloudFront and DynamoDB/SQS are deferred: they would bill outside it.
+2. **API: Lambda Function URL, $0 at demo volume**, covered by the $100 AWS credit. No API Gateway and no CloudFront. S3 is AWS as well: at demo volume (hundreds of documents, a few GB) it is pennies, inside the credit if the credit is general and trivially billed if it is Lambda-only. CloudFront and DynamoDB/SQS are deferred for effort and policy-10 approval, not for cost — at this volume both would round to zero.
 3. **Database and auth: Supabase Free**, one project for Postgres and Auth, with a daily keep-alive so the seven-day inactivity pause cannot take the demo down. One month of Pro ($25) is the fallback if judging makes the pause unacceptable.
 4. **Secrets: GitHub Actions**, OIDC to an AWS role, deploy-time environment variables (D-067).
 5. **Storage: S3 for documents and published artifacts only**, accessed with presigned URLs; no static hosting, no CDN. Pennies at demo volume and outside the Lambda credit.
