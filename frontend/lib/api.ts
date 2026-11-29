@@ -148,6 +148,10 @@ export type ProductSummary = {
   total_fields: number;
   open_conflicts: number;
   gaps: string[];
+  /** The DPP field set the review surface accepts (manual entry validates against it). */
+  fields: string[];
+  /** The applicability tags (`evidence_scope`) a claim may carry. */
+  scopes: string[];
   publish_gate: PublishGate;
 };
 
@@ -263,6 +267,43 @@ export type DocumentRow = {
   language: string | null;
   created_at: string | null;
   versions: DocumentVersionRow[];
+};
+
+export type UploadMatch = {
+  document_id: number;
+  title: string;
+  doc_type: string | null;
+  counterparty: string | null;
+  product_id: number | null;
+  versions: {
+    version_id: number;
+    version_no: number;
+    uploaded_at: string | null;
+  }[];
+};
+
+/**
+ * The three answers ``POST /api/documents/upload`` can give. Only the third
+ * stores bytes; the other two require a human decision (skip, or confirm the
+ * version pairing).
+ */
+export type UploadResult =
+  | { result: "already_ingested" }
+  | { result: "needs_confirmation"; matched_documents: UploadMatch[] }
+  | {
+      document_id: number;
+      version_id: number;
+      version_no: number;
+      change_event_id?: number;
+    };
+
+/** One open conflict group (`GET /api/claim-conflicts`). */
+export type ClaimConflictRow = {
+  id: number;
+  product_id: number | null;
+  field_key: string | null;
+  claim_ids: number[];
+  detected_at: string | null;
 };
 
 export type ChangeEventIteration = {
@@ -473,6 +514,25 @@ function post<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+/** Multipart POST: the browser sets the boundary, so no content-type header. */
+async function callMultipart<T>(path: string, body: FormData): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    body,
+    cache: "no-store",
+  });
+  const text = await response.text();
+  const parsed = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const detail =
+      parsed && typeof parsed.detail === "string"
+        ? parsed.detail
+        : `request failed (${response.status})`;
+    throw new Error(detail);
+  }
+  return parsed as T;
+}
+
 /** A published immutable snapshot: the same public_id, a new version_no (D-046). */
 export type PublishResult = {
   version_no: number;
@@ -507,6 +567,51 @@ export const api = {
     }),
   dashboard: () => call<DashboardSummary>("/api/dashboard"),
   documents: () => call<{ documents: DocumentRow[] }>("/api/documents"),
+  uploadDocument: (
+    file: File,
+    options?: {
+      productId?: number;
+      sameLogicalDocumentId?: number;
+      confirmAsNewVersion?: boolean;
+    },
+  ) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (options?.productId !== undefined) body.append("product_id", String(options.productId));
+    if (options?.sameLogicalDocumentId !== undefined) {
+      body.append("same_logical_document_id", String(options.sameLogicalDocumentId));
+    }
+    if (options?.confirmAsNewVersion) body.append("confirm_as_new_version", "true");
+    return callMultipart<UploadResult>("/api/documents/upload", body);
+  },
+  createClaim: (body: {
+    product_id: number;
+    field_key: string;
+    value: unknown;
+    evidence_scope?: string;
+    evidence_id?: number;
+    actor?: string;
+  }) => post<Claim>("/api/claims", body),
+  conflicts: () =>
+    call<{ claim_conflicts: ClaimConflictRow[] }>(
+      `/api/claim-conflicts?product_id=${PRODUCT_ID}`,
+    ),
+  resolveConflict: (
+    conflictId: number,
+    body: {
+      approved_claim_id: number;
+      rejected_claim_ids: number[];
+      operator_reason: string;
+      actor?: string;
+    },
+  ) =>
+    post<{
+      id: number;
+      field_key: string | null;
+      claim_ids: number[];
+      resolved_at: string | null;
+      resolution: Record<string, unknown> | null;
+    }>(`/api/claim-conflicts/${conflictId}/resolve`, body),
   ask: (question: string, docType?: string | null) =>
     post<AskResponse>("/api/ask", {
       product_id: PRODUCT_ID,

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from backend.app import review
-from backend.app.models import Product
+from backend.app.models import ClaimConflict, Product
 
 router = APIRouter()
 
@@ -203,6 +203,35 @@ def resolve_conflict(
         )
     except review.ReviewError as exc:
         return _error(exc)
+    finally:
+        session.close()
+
+
+@router.get("/api/claim-conflicts")
+def list_claim_conflicts(request: Request, product_id: int | None = None):
+    """Open conflict groups for the review surface (D-026).
+
+    Read-only: rows are opened by deterministic ingestion validation, and
+    resolving one stays the human conflict action.
+    """
+    session = request.app.state.session_factory()
+    try:
+        statement = select(ClaimConflict).where(ClaimConflict.resolved_at.is_(None))
+        if product_id is not None:
+            statement = statement.where(ClaimConflict.product_id == product_id)
+        rows = session.scalars(statement.order_by(ClaimConflict.id)).all()
+        return {
+            "claim_conflicts": [
+                {
+                    "id": row.id,
+                    "product_id": row.product_id,
+                    "field_key": row.field_key,
+                    "claim_ids": [int(item) for item in (row.claim_ids or [])],
+                    "detected_at": row.detected_at.isoformat() if row.detected_at else None,
+                }
+                for row in rows
+            ]
+        }
     finally:
         session.close()
 

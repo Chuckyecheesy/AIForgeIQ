@@ -770,6 +770,11 @@ def completeness_summary(session: Session, product: Product) -> dict:
         "total_fields": TOTAL_FIELDS,
         "open_conflicts": len(open_conflicts),
         "gaps": gaps,
+        # The vocabulary the review surface accepts: the DPP field set and the
+        # applicability tags. Served with the product so the pickers cannot
+        # drift from what manual entry validates (D-050).
+        "fields": sorted(FIELD_BLOCKS),
+        "scopes": list(SCOPES),
         # What the publish button would refuse right now, block by block.
         "publish_gate": publish_gate_report(session, product.id),
     }

@@ -1,16 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Fragment,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   api,
   passportQrUrl,
   PRODUCT_ID,
   type AskResponse,
+  type Claim,
   type DashboardSummary,
   type DocumentRow,
+  type DocumentVersionRow,
   type ProductSummary,
+  type UploadMatch,
 } from "@/lib/api";
 import { downloadPassportQr } from "@/lib/qr";
 
@@ -192,12 +203,84 @@ function ProviderLine({ dashboard }: { dashboard: DashboardSummary | null }) {
   );
 }
 
-function ProcessingStrip({ documents }: { documents: DocumentRow[] }) {
+/**
+ * The version's detail drawer: metadata plus the claims that cite it.
+ *
+ * It reads the claims list once (lazily, on first open) and filters by
+ * ``source_document_version_id``, so every chip opens the claim detail on
+ * /evidence where its cited passage is shown.
+ */
+function DocumentDetail({
+  version,
+  claims,
+  error,
+}: {
+  version: DocumentVersionRow;
+  claims: Claim[] | null;
+  error: string | null;
+}) {
+  const related = (claims ?? []).filter(
+    (claim) => claim.source_document_version_id === version.id,
+  );
+  return (
+    <tr className="bg-slate-900/40">
+      <td className="border-b border-slate-900 px-3 py-3 text-xs text-slate-400" colSpan={4}>
+        <p className="font-mono text-slate-500">
+          version #{version.id} · v{version.version_no} · {version.page_count ?? "—"} page(s) ·{" "}
+          {version.mime_type ?? "unknown type"} · stored as {version.storage_key}
+        </p>
+        {version.ingest_error ? (
+          <p className="mt-1 text-rose-300">ingest error: {version.ingest_error}</p>
+        ) : null}
+        {error ? <p className="mt-1 text-rose-300">{error}</p> : null}
+        {claims === null && !error ? (
+          <p className="mt-1">Loading the claims derived from this version…</p>
+        ) : null}
+        {claims !== null && related.length === 0 ? (
+          <p className="mt-1">No claim was extracted from this version.</p>
+        ) : null}
+        {related.length ? (
+          <>
+            <p className="mt-1">
+              {related.length} claim{related.length === 1 ? "" : "s"} derived from this version —
+              open one to read its cited passage:
+            </p>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {related.map((claim) => (
+                <Link
+                  key={claim.id}
+                  className="rounded border border-sky-700/60 px-1.5 py-0.5 text-sky-300"
+                  href={`/evidence?claim=${claim.id}`}
+                >
+                  #{claim.id} · {claim.field_key} · {claim.status}
+                </Link>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </td>
+    </tr>
+  );
+}
+
+function ProcessingStrip({
+  documents,
+  openVersionId,
+  onToggleVersion,
+  claims,
+  claimsError,
+}: {
+  documents: DocumentRow[];
+  openVersionId: number | null;
+  onToggleVersion: (versionId: number) => void;
+  claims: Claim[] | null;
+  claimsError: string | null;
+}) {
   if (!documents.length) {
     return (
       <p className="text-sm text-slate-400">
-        No documents yet. Upload a document through the API to watch it move through parsing,
-        extraction and evidence linking.
+        No documents yet. Upload one above to watch it move through parsing, extraction and evidence
+        linking.
       </p>
     );
   }
@@ -213,39 +296,208 @@ function ProcessingStrip({ documents }: { documents: DocumentRow[] }) {
       </thead>
       <tbody>
         {documents.flatMap((document) =>
-          document.versions.map((version) => (
-            <tr key={`${document.id}-${version.id}`} className="align-top">
-              <td className="border-b border-slate-900 py-2 pr-3">
-                {document.title}
-                {document.parked_reason ? (
-                  <span className="ml-2 text-xs text-amber-300">
-                    excluded · {document.parked_reason}
-                  </span>
+          document.versions.map((version) => {
+            const open = openVersionId === version.id;
+            return (
+              <Fragment key={`${document.id}-${version.id}`}>
+                <tr className="align-top">
+                  <td className="border-b border-slate-900 py-2 pr-3">
+                    <button
+                      className="text-left underline decoration-slate-700 hover:text-emerald-300"
+                      onClick={() => onToggleVersion(version.id)}
+                      type="button"
+                    >
+                      {open ? "▾" : "▸"} {document.title}
+                    </button>
+                    {document.parked_reason ? (
+                      <span className="ml-2 text-xs text-amber-300">
+                        excluded · {document.parked_reason}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="border-b border-slate-900 py-2 pr-3 text-slate-400">
+                    {document.doc_type ?? "unclassified"}
+                  </td>
+                  <td className="border-b border-slate-900 py-2 pr-3">
+                    <span
+                      className={`rounded border px-2 py-0.5 text-xs ${
+                        INGEST_STYLES[version.ingest_status] ?? "border-slate-600 text-slate-300"
+                      }`}
+                    >
+                      {version.ingest_status}
+                    </span>
+                    {version.ingest_error ? (
+                      <p className="mt-1 text-xs text-rose-300">{version.ingest_error}</p>
+                    ) : null}
+                  </td>
+                  <td className="border-b border-slate-900 py-2 font-mono text-xs text-slate-500">
+                    {version.sha256.slice(0, 12)}… · {formatTime(version.uploaded_at)}
+                  </td>
+                </tr>
+                {open ? (
+                  <DocumentDetail claims={claims} error={claimsError} version={version} />
                 ) : null}
-              </td>
-              <td className="border-b border-slate-900 py-2 pr-3 text-slate-400">
-                {document.doc_type ?? "unclassified"}
-              </td>
-              <td className="border-b border-slate-900 py-2 pr-3">
-                <span
-                  className={`rounded border px-2 py-0.5 text-xs ${
-                    INGEST_STYLES[version.ingest_status] ?? "border-slate-600 text-slate-300"
-                  }`}
-                >
-                  {version.ingest_status}
-                </span>
-                {version.ingest_error ? (
-                  <p className="mt-1 text-xs text-rose-300">{version.ingest_error}</p>
-                ) : null}
-              </td>
-              <td className="border-b border-slate-900 py-2 font-mono text-xs text-slate-500">
-                {version.sha256.slice(0, 12)}… · {formatTime(version.uploaded_at)}
-              </td>
-            </tr>
-          )),
+              </Fragment>
+            );
+          }),
         )}
       </tbody>
     </table>
+  );
+}
+
+/**
+ * Upload panel (brief §10). All three server answers are shown as they are:
+ * identical bytes are skipped, a matching title asks the human to confirm the
+ * version pairing, and only a confirmed upload stores a new immutable version.
+ */
+function UploadPanel({ onUploaded }: { onUploaded: () => Promise<void> }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [matches, setMatches] = useState<UploadMatch[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const send = async (target: File, sameLogicalDocumentId?: number) => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await api.uploadDocument(target, {
+        productId: PRODUCT_ID,
+        sameLogicalDocumentId,
+        confirmAsNewVersion: sameLogicalDocumentId !== undefined,
+      });
+      if ("result" in result) {
+        if (result.result === "already_ingested") {
+          setMatches(null);
+          setPendingFile(null);
+          setMessage("Already ingested — these exact bytes (same SHA-256) are stored once.");
+        } else {
+          setMatches(result.matched_documents);
+          setPendingFile(target);
+          setMessage(
+            "A document with this title already exists. Nothing is merged until you confirm which document this is a new version of.",
+          );
+        }
+      } else {
+        setMatches(null);
+        setPendingFile(null);
+        setFile(null);
+        if (inputRef.current) inputRef.current.value = "";
+        setMessage(
+          `Queued document #${result.document_id} · version ${result.version_no}` +
+            (result.change_event_id
+              ? ` · change event #${result.change_event_id} opened for investigation`
+              : ""),
+        );
+      }
+      await onUploaded();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the upload failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="rounded-lg border border-slate-800 p-5">
+      <h2 className="text-lg font-semibold">Upload a document</h2>
+      <p className="mt-1 max-w-2xl text-xs text-slate-500">
+        Every file becomes an immutable version (SHA-256 recorded, bytes kept under the upload dir).
+        A filename that matches an existing document asks you to confirm the pairing first — nothing
+        is merged silently. A privacy deny-listed file is parked before parsing and stays visible
+        with its reason.
+      </p>
+      <div
+        className="mt-3 flex flex-wrap items-center gap-2"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          const dropped = event.dataTransfer.files?.[0];
+          if (!dropped) return;
+          setFile(dropped);
+          setMatches(null);
+          setMessage(null);
+          setError(null);
+        }}
+      >
+        <input
+          ref={inputRef}
+          className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 file:mr-3 file:rounded file:border-0 file:bg-slate-800 file:px-2 file:py-1 file:text-slate-200"
+          onChange={(event) => {
+            setFile(event.target.files?.[0] ?? null);
+            setMatches(null);
+            setMessage(null);
+            setError(null);
+          }}
+          type="file"
+        />
+        <button
+          className="rounded border border-emerald-600/60 px-4 py-2 text-sm text-emerald-300 disabled:opacity-40"
+          disabled={!file || busy}
+          onClick={() => (file ? void send(file) : undefined)}
+          type="button"
+        >
+          {busy ? "Uploading…" : "Upload"}
+        </button>
+      </div>
+      <p className="mt-1 text-xs text-slate-500">
+        {file ? `Selected: ${file.name}` : "Choose a file, or drop one on this panel."}
+      </p>
+      {message ? (
+        <p className="mt-3 rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm text-sky-200">
+          {message}
+        </p>
+      ) : null}
+      {error ? (
+        <div className="mt-3">
+          <ErrorBanner message={error} />
+        </div>
+      ) : null}
+      {matches?.length ? (
+        <div className="mt-3 rounded border border-amber-500/40 bg-amber-500/10 p-3">
+          <p className="text-sm text-amber-200">
+            These documents already use that title. Confirm the version pairing, or cancel and
+            rename the file:
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {matches.map((match) => (
+              <button
+                key={match.document_id}
+                className="rounded border border-amber-500/60 px-3 py-1 text-xs text-amber-100 disabled:opacity-40"
+                disabled={busy || !pendingFile}
+                onClick={() =>
+                  pendingFile ? void send(pendingFile, match.document_id) : undefined
+                }
+                type="button"
+              >
+                New version of {match.title}
+                {match.versions.length
+                  ? ` (latest v${match.versions[match.versions.length - 1].version_no})`
+                  : ""}
+              </button>
+            ))}
+            <button
+              className="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300"
+              disabled={busy}
+              onClick={() => {
+                setMatches(null);
+                setPendingFile(null);
+                setMessage(null);
+                setFile(null);
+                if (inputRef.current) inputRef.current.value = "";
+              }}
+              type="button"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -356,6 +608,9 @@ function AskBox() {
 export default function Home() {
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
+  const [claims, setClaims] = useState<Claim[] | null>(null);
+  const [claimsError, setClaimsError] = useState<string | null>(null);
+  const [openVersionId, setOpenVersionId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const product: ProductSummary | null =
@@ -371,15 +626,39 @@ export default function Home() {
     }
   }, []);
 
+  const refreshDashboard = useCallback(async () => {
+    try {
+      setDashboard(await api.dashboard());
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the dashboard could not be loaded");
+    }
+  }, []);
+
   useEffect(() => {
-    api
-      .dashboard()
-      .then(setDashboard)
-      .catch((exc) =>
-        setError(exc instanceof Error ? exc.message : "the dashboard could not be loaded"),
-      );
+    void refreshDashboard();
     void refreshDocuments();
-  }, [refreshDocuments]);
+  }, [refreshDashboard, refreshDocuments]);
+
+  // The claims of a version are read once, on the first drawer opened.
+  const toggleVersion = useCallback(
+    async (versionId: number) => {
+      setOpenVersionId((current) => (current === versionId ? null : versionId));
+      if (claims !== null) return;
+      try {
+        setClaims((await api.claims()).claims);
+      } catch (exc) {
+        setClaimsError(
+          exc instanceof Error ? exc.message : "the claims for this version could not be loaded",
+        );
+      }
+    },
+    [claims],
+  );
+
+  const afterUpload = useCallback(async () => {
+    await refreshDocuments();
+    await refreshDashboard();
+  }, [refreshDocuments, refreshDashboard]);
 
   const pending = useMemo(
     () =>
@@ -418,6 +697,8 @@ export default function Home() {
         <ProductCard product={product} />
         {product?.public_id ? <PassportQrCard publicId={product.public_id} /> : null}
 
+        <UploadPanel onUploaded={afterUpload} />
+
         <section className="rounded-lg border border-slate-800 p-5">
           <div className="flex items-baseline justify-between">
             <h2 className="text-lg font-semibold">Processing activity</h2>
@@ -431,7 +712,13 @@ export default function Home() {
           </p>
           <ProviderLine dashboard={dashboard} />
           <div className="mt-4 overflow-x-auto">
-            <ProcessingStrip documents={documents} />
+            <ProcessingStrip
+              claims={claims}
+              claimsError={claimsError}
+              documents={documents}
+              onToggleVersion={(versionId) => void toggleVersion(versionId)}
+              openVersionId={openVersionId}
+            />
           </div>
         </section>
 
