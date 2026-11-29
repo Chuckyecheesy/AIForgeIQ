@@ -966,6 +966,10 @@ def completeness_summary(session: Session, product: Product) -> dict:
         # applicability tags. Served with the product so the pickers cannot
         # drift from what manual entry validates (D-050).
         "fields": sorted(FIELD_BLOCKS),
+        # field -> passport block, so the review surface can say which part of
+        # the passport a claim feeds (identity / materials / origin /
+        # sustainability) instead of listing 25 flat field keys.
+        "field_blocks": dict(FIELD_BLOCKS),
         "scopes": list(SCOPES),
         # What the publish button would refuse right now, block by block.
         "publish_gate": publish_gate_report(session, product.id),

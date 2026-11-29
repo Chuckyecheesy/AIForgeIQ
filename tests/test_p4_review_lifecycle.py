@@ -165,6 +165,12 @@ def test_completeness_recomputes_on_verification(isolated_env):
         empty = product_summary(client, product_id)
         assert empty["completeness_pct"] == 0
         assert set(empty["blocks"]) == {"identity", "materials", "origin", "sustainability"}
+        # The review surface groups claims by passport block, so the summary
+        # must carry field -> block for the picker and the grouped list.
+        assert len(empty["field_blocks"]) == 25
+        assert empty["field_blocks"]["product_name"] == "identity"
+        assert empty["field_blocks"]["net_mass_kg"] == "materials"
+        assert empty["field_blocks"]["carbon_footprint_per_part"] == "sustainability"
 
         claim = manual_claim(client, product_id, "product_name", "Sensor bracket")
         approve(client, claim["id"])

@@ -168,6 +168,8 @@ export type ProductSummary = {
   gaps: string[];
   /** The DPP field set the review surface accepts (manual entry validates against it). */
   fields: string[];
+  /** Which passport block each field feeds; internal calculation keys are absent. */
+  field_blocks: Record<string, string>;
   /** The applicability tags (`evidence_scope`) a claim may carry. */
   scopes: string[];
   publish_gate: PublishGate;

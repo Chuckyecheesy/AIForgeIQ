@@ -1583,3 +1583,15 @@ Three properties are deliberate:
 **Evidence.** `.github/workflows/deploy.yml` parses (`yaml.safe_load`); every `run:` block in the `lambdas` job passes `bash -n`; the rollback step was executed against a stubbed `aws`/`curl` in four cases: no shift → no AWS call; gate passed → no AWS call; gate failed with a known previous version → `update-alias --name live --function-version 6`, `Rolled back` in the summary; gate failed on a just-created alias → no AWS call, remediation printed.
 
 **Not verified here.** The failure branch has not run against AWS — that would mean shipping a deliberately broken build to production. Its first real firing is the evidence to append above.
+
+## D-104 — Every claim and every conflict says which passport block it belongs to
+
+**Date:** 2026-11-29. **Fixes:** the operator could read `/evidence` as a flat list of field keys — `manufacturer`, `product_identifier`, `alloy` — with no way to tell which part of the passport a value feeds, and the conflicts panel identified a competitor by its field key alone. **Relates to:** `specs/frontend-specification.md` (`/evidence`), D-039.
+
+**Problem.** The claim list was already grouped by block, but the group heading is a scroll context, not a property of the claim: once a row was selected, or a claim was read in the detail pane or the conflicts panel, the block was nowhere on screen. `product_identifier` and `manufacturer` sat next to each other with unrelated-looking names and no shared label, and a conflict showed a value and an id with no statement of what part it belonged to.
+
+**Decision.** The block label is carried by the claim itself, not only by its position in the list. Each claim row prints a block chip next to its field key (`Identity`, `Materials`, `Origin & manufacturing`, `Sustainability`, `Internal — never public` for a calculation input), the claim detail and research-claim cards already printed the same chip, and each conflict card prints it beside the competing field — so the winner and the loser in a conflict are identified by the same label. The chip's `title` states what it means, and the section copy names the four blocks and the internal one. Grouping stays: the chip answers "what is this?", the heading answers "where am I?".
+
+**Evidence.** `npm run lint` clean; `npx tsc --noEmit` clean; `npm run build` clean (Next 15.5.29, 8 static pages). The labelling is now a test, not a screenshot: `e2e/evidence.spec.ts` reads `field_blocks` from `GET /api/products/1`, then checks the chip on **every** rendered claim row and **every** conflict card against that mapping (and pins the seeded `net_mass_kg` conflict to `Materials`) — so a row that loses its label, or a chip that drifts from the server's mapping, fails the suite. `npx playwright test e2e/evidence.spec.ts` → 4 passed (15.1 s).
+
+**Not verified here.** The deployed distribution still serves the pre-change bundle until the next `Deploy`; the Playwright run exercises `next dev` against the seeded corpus, not the CloudFront build.

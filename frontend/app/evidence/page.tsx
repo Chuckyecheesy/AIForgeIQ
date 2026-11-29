@@ -301,6 +301,41 @@ function scopeLabel(scope: string | null | undefined): string {
   return SCOPE_LABELS[scope] ?? scope;
 }
 
+/** The four passport blocks, in the order the passport prints them. */
+const BLOCK_ORDER = ["identity", "materials", "origin", "sustainability"];
+
+/** Internal calculation inputs: never public, never in the field set. */
+const INTERNAL_BLOCK = "internal";
+
+const BLOCK_LABELS: Record<string, string> = {
+  identity: "Identity",
+  materials: "Materials",
+  origin: "Origin & manufacturing",
+  sustainability: "Sustainability",
+  [INTERNAL_BLOCK]: "Internal — never public",
+};
+
+/** Which passport block a field feeds; an unmapped key is an internal input. */
+function blockOf(field: string, fieldBlocks: Record<string, string>): string {
+  return fieldBlocks[field] ?? INTERNAL_BLOCK;
+}
+
+function blockLabel(block: string): string {
+  return BLOCK_LABELS[block] ?? block;
+}
+
+/** Known blocks in passport order, then anything unexpected, internal last. */
+function orderedBlocks(present: Iterable<string>): string[] {
+  const keys = new Set(present);
+  return [
+    ...BLOCK_ORDER.filter((block) => keys.has(block)),
+    ...[...keys]
+      .filter((block) => !BLOCK_ORDER.includes(block) && block !== INTERNAL_BLOCK)
+      .sort(),
+    ...(keys.has(INTERNAL_BLOCK) ? [INTERNAL_BLOCK] : []),
+  ];
+}
+
 const ASSESSMENT_STYLES: Record<string, string> = {
   supports: "border-emerald-500/60 text-emerald-300",
   contradicts: "border-rose-500/60 text-rose-200",
@@ -497,11 +532,13 @@ function ClaimDetail({
   claim,
   focusEvidenceId,
   scopes,
+  fieldBlocks,
   onChanged,
 }: {
   claim: Claim;
   focusEvidenceId?: number | null;
   scopes: string[];
+  fieldBlocks: Record<string, string>;
   onChanged: () => Promise<void>;
 }) {
   const [units, setUnits] = useState<ClaimEvidenceUnit[] | null>(null);
@@ -654,6 +691,12 @@ function ClaimDetail({
       <header className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{claim.field_key}</span>
         <span className="text-xs text-slate-500">#{claim.id}</span>
+        <span
+          className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] uppercase tracking-wide text-slate-300"
+          title="The passport block this field feeds"
+        >
+          {blockLabel(blockOf(claim.field_key, fieldBlocks))}
+        </span>
         <span
           className={`rounded-full border px-2 py-0.5 text-xs uppercase tracking-wide ${statusStyle}`}
           title={claimStatusMeaning(claim.status)}
@@ -870,6 +913,7 @@ function ClaimsExplorer({
   initialClaimId,
   focusEvidenceId,
   scopes,
+  fieldBlocks,
   onChanged,
 }: {
   claims: Claim[];
@@ -877,6 +921,7 @@ function ClaimsExplorer({
   initialClaimId?: number | null;
   focusEvidenceId?: number | null;
   scopes: string[];
+  fieldBlocks: Record<string, string>;
   onChanged: () => Promise<void>;
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -891,12 +936,32 @@ function ClaimsExplorer({
     const needle = query.trim().toLowerCase();
     if (!needle) return claims;
     return claims.filter((claim) =>
-      [claim.field_key, claim.status, claim.evidence_scope, claimText(claim.value)]
+      [
+        claim.field_key,
+        blockLabel(blockOf(claim.field_key, fieldBlocks)),
+        claim.status,
+        claim.evidence_scope,
+        claimText(claim.value),
+      ]
         .join(" ")
         .toLowerCase()
         .includes(needle),
     );
-  }, [claims, query]);
+  }, [claims, query, fieldBlocks]);
+
+  // The list is grouped by the passport block each field feeds, so a reviewer
+  // reads "this is a materials claim" instead of guessing from a flat key.
+  const groups = useMemo(() => {
+    const buckets = new Map<string, Claim[]>();
+    for (const claim of filtered) {
+      const block = blockOf(claim.field_key, fieldBlocks);
+      buckets.set(block, [...(buckets.get(block) ?? []), claim]);
+    }
+    return orderedBlocks(buckets.keys()).map((block) => ({
+      block,
+      claims: buckets.get(block) ?? [],
+    }));
+  }, [filtered, fieldBlocks]);
 
   const selected = filtered.find((claim) => claim.id === selectedId) ?? filtered[0] ?? null;
 
@@ -909,7 +974,7 @@ function ClaimsExplorer({
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter by field, value, status…"
+            placeholder="Filter by field, block, value, status…"
             className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600"
           />
           <p className="mt-1 text-xs text-slate-500">
@@ -917,42 +982,63 @@ function ClaimsExplorer({
           </p>
         </div>
         <ul className="flex-1 overflow-y-auto">
-          {filtered.map((claim) => {
-            const active = selected?.id === claim.id;
-            const style =
-              EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
-            return (
-              <li key={claim.id}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(claim.id)}
-                  className={`block w-full border-b border-slate-900 px-3 py-2 text-left text-sm hover:bg-slate-900/60 ${
-                    active ? "bg-slate-900" : ""
-                  }`}
-                >
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{claim.field_key}</span>
-                    <span className="text-xs text-slate-500">#{claim.id}</span>
-                    <span
-                      className={`rounded-full border px-1.5 text-[10px] uppercase ${style}`}
-                      title={claimStatusMeaning(claim.status)}
-                    >
-                      {claimStatusLabel(claim.status)}
-                    </span>
-                    {claim.flagged_by_change_event ? (
-                      <span className="text-[10px] text-violet-300">
-                        change #{claim.flagged_by_change_event.change_event_id}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="mt-0.5 block truncate text-xs text-slate-400">
-                    {claimText(claim.value) || "—"}
-                    {claim.unit ? ` ${claim.unit}` : ""}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
+          {groups.map((group) => (
+            <li key={group.block}>
+              <p className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-800 bg-slate-950 px-3 py-1 text-[10px] font-semibold uppercase tracking-widest text-slate-400">
+                <span>{blockLabel(group.block)}</span>
+                <span className="font-normal normal-case tracking-normal text-slate-500">
+                  {group.claims.length}
+                </span>
+              </p>
+              <ul>
+                {group.claims.map((claim) => {
+                  const active = selected?.id === claim.id;
+                  const style =
+                    EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
+                  return (
+                    <li key={claim.id}>
+                      <button
+                        type="button"
+                        data-field={claim.field_key}
+                        data-testid="claim-row"
+                        onClick={() => setSelectedId(claim.id)}
+                        className={`block w-full border-b border-slate-900 px-3 py-2 text-left text-sm hover:bg-slate-900/60 ${
+                          active ? "bg-slate-900" : ""
+                        }`}
+                      >
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{claim.field_key}</span>
+                          <span className="text-xs text-slate-500">#{claim.id}</span>
+                          <span
+                            className="rounded-full border border-slate-700 px-1.5 text-[10px] uppercase tracking-wide text-slate-400"
+                            data-testid="claim-block"
+                            title="The passport block this field feeds"
+                          >
+                            {blockLabel(blockOf(claim.field_key, fieldBlocks))}
+                          </span>
+                          <span
+                            className={`rounded-full border px-1.5 text-[10px] uppercase ${style}`}
+                            title={claimStatusMeaning(claim.status)}
+                          >
+                            {claimStatusLabel(claim.status)}
+                          </span>
+                          {claim.flagged_by_change_event ? (
+                            <span className="text-[10px] text-violet-300">
+                              change #{claim.flagged_by_change_event.change_event_id}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 block truncate text-xs text-slate-400">
+                          {claimText(claim.value) || "—"}
+                          {claim.unit ? ` ${claim.unit}` : ""}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </li>
+          ))}
           {filtered.length === 0 ? (
             <li className="px-3 py-4 text-sm text-slate-400">No claim matches that filter.</li>
           ) : null}
@@ -962,6 +1048,7 @@ function ClaimsExplorer({
         {selected ? (
           <ClaimDetail
             claim={selected}
+            fieldBlocks={fieldBlocks}
             focusEvidenceId={focusEvidenceId}
             scopes={scopes}
             onChanged={onChanged}
@@ -981,10 +1068,12 @@ function ClaimsExplorer({
 function ConflictCard({
   conflict,
   claims,
+  fieldBlocks,
   onResolved,
 }: {
   conflict: ClaimConflictRow;
   claims: Map<number, Claim>;
+  fieldBlocks: Record<string, string>;
   onResolved: () => Promise<void>;
 }) {
   const [approvedId, setApprovedId] = useState<number | null>(null);
@@ -1018,9 +1107,22 @@ function ConflictCard({
   };
 
   return (
-    <article className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+    <article
+      className="rounded-lg border border-slate-800 bg-slate-900/60 p-4"
+      data-field={conflict.field_key ?? ""}
+      data-testid="conflict-card"
+    >
       <header className="flex flex-wrap items-baseline gap-2">
         <span className="font-medium">{conflict.field_key ?? "unknown field"}</span>
+        <span
+          className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] uppercase tracking-wide text-slate-300"
+          data-testid="conflict-block"
+          title="The passport block this field feeds"
+        >
+          {blockLabel(
+            conflict.field_key ? blockOf(conflict.field_key, fieldBlocks) : INTERNAL_BLOCK,
+          )}
+        </span>
         <span className="text-xs text-slate-500">
           conflict #{conflict.id} · {members.length} competing claim(s)
         </span>
@@ -1127,16 +1229,29 @@ function ManualClaimForm({
   fields,
   scopes,
   field,
+  fieldBlocks,
   onFieldChange,
   onCreated,
 }: {
   fields: string[];
   scopes: string[];
   field: string;
+  fieldBlocks: Record<string, string>;
   onFieldChange: (field: string) => void;
   onCreated: (claim: Claim) => void;
 }) {
   const productId = useActiveProductId();
+  const fieldGroups = useMemo(() => {
+    const buckets = new Map<string, string[]>();
+    for (const key of fields) {
+      const block = blockOf(key, fieldBlocks);
+      buckets.set(block, [...(buckets.get(block) ?? []), key]);
+    }
+    return orderedBlocks(buckets.keys()).map((block) => ({
+      block,
+      fields: buckets.get(block) ?? [],
+    }));
+  }, [fields, fieldBlocks]);
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("unknown");
   const [evidenceId, setEvidenceId] = useState("");
@@ -1229,10 +1344,14 @@ function ManualClaimForm({
             value={field}
           >
             <option value="">choose…</option>
-            {fields.map((key) => (
-              <option key={key} value={key}>
-                {key}
-              </option>
+            {fieldGroups.map((group) => (
+              <optgroup key={group.block} label={blockLabel(group.block)}>
+                {group.fields.map((key) => (
+                  <option key={key} value={key}>
+                    {key}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>
@@ -1653,8 +1772,10 @@ function EvidenceWorkspace() {
           Pick a claim to read the passage it was drawn from — verbatim from storage, with the
           matched part marked — plus the locator (page, or sheet and row and column), the evidence
           id and the unit hash. This is what approval has to mean: the number and the sentence that
-          states it, together. Passages never reach the buyer passport; only each field&apos;s source
-          name and position does.
+          states it, together. Every claim and every conflict is labelled with the passport block its
+          field feeds — Identity, Materials, Origin &amp; manufacturing, Sustainability, or Internal
+          for a calculation input that is never published. Passages never reach the buyer passport;
+          only each field&apos;s source name and position does.
         </p>
         <dl className="mt-3 grid max-w-4xl gap-2 text-xs text-slate-400 sm:grid-cols-2">
           {(
@@ -1695,6 +1816,7 @@ function EvidenceWorkspace() {
         ) : null}
         <ClaimsExplorer
           claims={claims}
+          fieldBlocks={product?.field_blocks ?? {}}
           focusEvidenceId={wantedEvidenceId}
           initialClaimId={initialClaimId}
           loading={loading}
@@ -1721,6 +1843,7 @@ function EvidenceWorkspace() {
               <ConflictCard
                 claims={claimsById}
                 conflict={conflict}
+                fieldBlocks={product?.field_blocks ?? {}}
                 key={conflict.id}
                 onResolved={load}
               />
@@ -1733,6 +1856,7 @@ function EvidenceWorkspace() {
 
       <ManualClaimForm
         field={manualField}
+        fieldBlocks={product?.field_blocks ?? {}}
         fields={product?.fields ?? []}
         onCreated={claimCreated}
         onFieldChange={setManualField}
@@ -1773,6 +1897,12 @@ function EvidenceWorkspace() {
                   <header className="flex flex-wrap items-baseline gap-2">
                     <span className="font-medium">{claim.field_key}</span>
                     <span className="text-xs text-slate-500">#{claim.id}</span>
+                    <span
+                      className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] uppercase tracking-wide text-slate-300"
+                      title="The passport block this field feeds"
+                    >
+                      {blockLabel(blockOf(claim.field_key, product?.field_blocks ?? {}))}
+                    </span>
                     <span className="rounded-full border border-slate-600 px-2 py-0.5 text-xs uppercase tracking-wide text-slate-300">
                       {claim.status}
                     </span>
