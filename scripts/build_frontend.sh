@@ -39,11 +39,13 @@ fi
 
 printf 'building with NEXT_PUBLIC_API_BASE=%s, sign-in %s\n' "$API_BASE" \
   "$([[ -n "$SUPABASE_URL" && -n "$SUPABASE_KEY" ]] && echo configured || echo 'not configured (demo surface)')"
-(cd frontend && \
-  NEXT_PUBLIC_API_BASE="$API_BASE" \
-  NEXT_PUBLIC_SUPABASE_URL="$SUPABASE_URL" \
-  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$SUPABASE_KEY" \
-  npm run build)
+# Only variables that are actually set are exported. Passing empty strings
+# would defeat `frontend/.env.local` for a local build, and CI's REQUIRE_AUTH
+# guard is what makes their absence a failure there (a runner has no .env.local).
+BUILD_ENV=(NEXT_PUBLIC_API_BASE="$API_BASE")
+[[ -n "$SUPABASE_URL" ]] && BUILD_ENV+=(NEXT_PUBLIC_SUPABASE_URL="$SUPABASE_URL")
+[[ -n "$SUPABASE_KEY" ]] && BUILD_ENV+=(NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$SUPABASE_KEY")
+(cd frontend && env "${BUILD_ENV[@]}" npm run build)
 
 if grep -rIl "localhost:8000" frontend/out >/dev/null 2>&1; then
   printf 'refusing: the export still calls http://localhost:8000 (D-093)\n' >&2
