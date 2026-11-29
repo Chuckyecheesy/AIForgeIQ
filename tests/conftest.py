@@ -83,6 +83,9 @@ def _default_database_and_upload_dirs(tmp_path, monkeypatch):
         # Opt-in Postgres run: the same suite and the same migration chain, over
         # one shared database emptied between tests. Unset means SQLite, which is
         # what every default run and credential-free CI uses.
+        # Settings treats an exported DATABASE_PATH as an explicit SQLite
+        # request, so it must be absent for the opt-in Postgres run.
+        monkeypatch.delenv("DATABASE_PATH", raising=False)
         monkeypatch.setenv("DATABASE_URL", postgres_url)
         upgrade_to_head(database_url=postgres_url)
     else:

@@ -20,6 +20,7 @@ rather than alter them.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -54,6 +55,13 @@ def database_url() -> str:
     explicit_path = config.attributes.get("database_path")
     if explicit_path:
         return _sqlite_url(explicit_path)
+    # A DATABASE_PATH exported by a script (demo.sh, dev.sh, a one-off check) is
+    # a deliberate request for that SQLite file and outranks a DATABASE_URL that
+    # happens to sit in .env; otherwise those scripts would migrate the remote
+    # database by surprise.
+    env_path = os.environ.get("DATABASE_PATH")
+    if env_path:
+        return _sqlite_url(env_path)
     explicit_url = config.attributes.get("database_url")
     settings = Settings()
     if explicit_url:

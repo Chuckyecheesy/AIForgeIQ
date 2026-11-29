@@ -1,6 +1,8 @@
+import os
 from pathlib import Path
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -55,6 +57,21 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"
+
+    @model_validator(mode="after")
+    def _explicit_path_wins(self):
+        """A DATABASE_PATH exported by a script outranks a URL from ``.env``.
+
+        ``demo.sh``, ``dev.sh`` and the test fixtures export a throwaway SQLite
+        path on purpose. Without this, a developer who has ``DATABASE_URL`` in
+        ``.env`` would have those scripts drive the remote database while their
+        own assertions read the local file — the two halves of the run would
+        disagree, which is exactly how the demo failed once.
+        """
+        if os.environ.get("DATABASE_PATH"):
+            self.database_url = None
+            self.migration_database_url = None
+        return self
 
     @property
     def chroma_persist_dir(self) -> str:

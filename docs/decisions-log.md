@@ -1073,3 +1073,17 @@ The card labels use the same humanised field names as the value rows, with acron
 **Still open for the V1.1b gate:** tenant-scoped `document_versions.sha256`, tenant-prefixed S3 object keys, per-tenant vector namespaces, `TENANCY_MODE=enforced` as the deployed default, and frontend sign-in.
 
 **Docs/specs:** `docs/supabase-setup.md` §6, `AGENTS.md` V1.1 row, `specs/database-schema.md`.
+
+## D-074 — SQLite keeps its inline cycle FKs; an exported DATABASE_PATH outranks DATABASE_URL
+
+**Date:** 2026-11-29. **Corrects D-073.** Two defects found while reviewing it, both caught by the repo's own commands.
+
+**1. SQLite lost two foreign keys.** D-073 removed `agent_runs.change_event_id` and `approval_records.reconciliation_assessment_id` from the baseline's table definitions and re-added them only on Postgres, so every migration-built SQLite database was missing constraints the models still declare. Fixed: the baseline now attaches those two constraints inline (via `append_constraint`, idempotent per process) and creates tables in list order on SQLite, exactly as V0 did; Postgres keeps the dependency-sorted path and the deferred `ALTER TABLE … ADD CONSTRAINT`. Verified by reflecting a freshly migrated SQLite file: both columns carry a foreign key, 21 tables. `tests/test_models_schema.py` gained a regression test that builds its own SQLite file through the migration chain, so the assertion holds in both run modes.
+
+**2. A script's DATABASE_PATH was being ignored.** With `DATABASE_URL` in `.env`, `demo.sh` exported a throwaway `DATABASE_PATH` that Alembic now honoured (D-073) while the app still preferred the URL — so the demo wrote to Supabase and then asserted against an empty local file. It failed on `net_mass_kg`. Fixed in two places: `migrations/env.py` treats an exported `DATABASE_PATH` as an explicit SQLite request, and `Settings` nulls both URLs when `DATABASE_PATH` is exported, so the app and the words around it agree. The Postgres test fixture drops `DATABASE_PATH` before setting `TEST_POSTGRES_URL`. Re-run: `scripts/demo.sh` → DEMO: PASS.
+
+**Incident note:** between D-073 and this fix, one `demo.sh` run against the remote database would have been possible; the failure above is why it did not pass silently. No repository data was touched, and the throwaway demo rows live in the Supabase project the owner is still setting up.
+
+**Evidence:** `uv run pytest -q` → 306 passed, 1 skipped; Postgres run (`TEST_POSTGRES_URL`) → 15 passed; `bash scripts/demo.sh` → DEMO: PASS; `uv run ruff check .` clean; fresh SQLite `alembic upgrade head` → 21 tables with both cycle FKs.
+
+**Docs/specs:** `docs/supabase-setup.md` §10 (password rotation), `specs/database-schema.md`.

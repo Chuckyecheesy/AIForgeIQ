@@ -372,20 +372,62 @@ DEFERRED_FOREIGN_KEYS = (
 )
 
 
+# SQLite cannot ALTER TABLE ADD CONSTRAINT, so the two cycle edges are attached
+# inline — exactly the shape the V0 schema always had. Postgres defers them
+# instead (DEFERRED_FOREIGN_KEYS) because it enforces references at create time.
+SQLITE_INLINE_FOREIGN_KEYS = (
+    ("agent_runs", "change_event_id", "change_events"),
+    ("approval_records", "reconciliation_assessment_id", "reconciliation_assessments"),
+)
+
+_sqlite_cycles_attached = False
+
+
+def _attach_sqlite_cycles() -> None:
+    """Give SQLite's tables the two cycle constraints before they are created.
+
+    Idempotent: the module metadata outlives a single migration when several
+    upgrades run in one process (the suite), and a duplicate constraint would
+    fail the second create.
+    """
+    global _sqlite_cycles_attached
+    if _sqlite_cycles_attached:
+        return
+    for table_name, local_column, referred in SQLITE_INLINE_FOREIGN_KEYS:
+        table = METADATA.tables[table_name]
+        already = any(
+            local_column in constraint.columns
+            for constraint in table.constraints
+            if isinstance(constraint, sa.ForeignKeyConstraint)
+        )
+        if not already:
+            table.append_constraint(
+                sa.ForeignKeyConstraint([local_column], [f"{referred}.id"])
+            )
+    _sqlite_cycles_attached = True
+
+
 def upgrade() -> None:
     bind = op.get_bind()
-    # Order matters on Postgres: it enforces references at create time, unlike
-    # SQLite. create_all sorts by dependency, and checkfirst keeps the
-    # pre-Alembic guard — an existing table is recorded, not rebuilt over live
-    # rows.
-    METADATA.create_all(bind, checkfirst=True)
 
     if bind.dialect.name == "postgresql":
-        # The two remaining cycle edges are added once every table exists. On
-        # SQLite they are simply absent: the pragma is off there, and models
-        # still declare them, so a create_all-built schema keeps them.
+        # Dependency-sorted creation, because Postgres rejects a reference to a
+        # table that does not exist yet. checkfirst keeps the pre-Alembic guard:
+        # an existing table is recorded, not rebuilt over live rows.
+        METADATA.create_all(bind, checkfirst=True)
         for name, table, referred, local_columns, remote_columns in DEFERRED_FOREIGN_KEYS:
             op.create_foreign_key(name, table, referred, local_columns, remote_columns)
+        return
+
+    # SQLite: the original V0 behaviour — inline foreign keys, list order, and
+    # the same per-table guard. create_all would refuse to sort a metadata that
+    # contains the cycles, which is why the order is explicit here.
+    _attach_sqlite_cycles()
+    existing = set(sa.inspect(bind).get_table_names())
+    for table in TABLES:
+        if table.name in existing:
+            continue
+        table.create(bind)
 
 
 def downgrade() -> None:
