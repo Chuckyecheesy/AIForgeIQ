@@ -7,7 +7,7 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 ### `/` — Knowledge Workspace (operator)
 - Product overview card (AMB-230/LH-SB-0230, manufacturer address, 10. upload target product selector).
 - Document library: table of documents with classifier tags (`doc_type`, `language`, `relevance`), version badge (v1/v2+), sha256 short, upload date; noise/privacy_blocked rows visible with parked reason (never silent).
-- **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline); `provider_status` (active `llm`/`jev` profiles, incl. rule-fallback warnings) surfaced at the edge of this strip from `GET /api/dashboard` — it reports the profiles that are answering, not the ones requested.
+- **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline); `provider_status` (active `llm`/`judge` profiles) surfaced at the edge of this strip from `GET /api/dashboard` — it reports the profiles that are answering, not the ones requested.
 - **Ask box (optional grounded answer, R16):** free-text question → `POST /api/ask` → answer text + evidence citation chips linking to the cited evidence units (drill into `/evidence`). With `LLM_PROFILE=off` the box renders the retrieval-only **search parity** view (evidence results, no answer). Cut-first under deadline pressure.
 - Upload panel (drag + file input + keyboard path); relevant version-confirmation modal when a potential new version of an existing document is detected ("already ingested" and "needs confirmation" flows inline).
 - Document detail drawer: version list, page/sheet counts, LLM/raw parse preview toggle, link to claims derived from that version.
@@ -126,7 +126,7 @@ flowchart TD
 5. **A buyer scans the QR** and sees a projection: verified values, disclosures, completeness, and source titles with page refs behind the X-Ray toggle. Never evidence text, never internal file names, never agent output.
 6. **A revised supplier document arrives.** The upload is recognized as a *possible* new version and asks the operator to confirm before anything is created. Confirmation creates the new version and a change event; the agent then reads (documents, versions, claims, evidence), writes one report, and stops.
 7. **The report changes nothing by itself.** A deterministic service flips the affected verified claims to `needs_review`; the passport keeps serving the last published snapshot until the operator re-approves and re-publishes, at which point the same `public_id` serves the new version.
-8. **Degraded mode is the same story.** With `LLM_PROFILE=off` the upload and processing beats show no auto-extracted claims, so the operator types claims in the manual-entry form (field, value, scope, optional evidence link), then approves, publishes and re-publishes exactly as above. With the `JEV_*` family unset the retrieval, review and publish paths are unchanged — Standard RAG is the default, not a fallback.
+8. **Degraded mode is the same story.** With `LLM_PROFILE=off` the upload and processing beats show no auto-extracted claims, so the operator types claims in the manual-entry form (field, value, scope, optional evidence link), then approves, publishes and re-publishes exactly as above. Retrieval, review and publish never depend on a remote provider — Standard RAG is the only path, not a fallback.
 
 ### Publish and re-publish (passport versioning)
 
@@ -153,7 +153,7 @@ The stable `public_id` in the middle is the point of the story: printed QR codes
 ## Behavior & guards
 
 - Polling cadence ~2s on processing strips; stop on terminal status; error toasts with `ingest_error`.
-- Degraded-mode parity: every operator action reachable with `LLM_PROFILE=off` and `JEV_PROFILE=rule` **or the `JEV_*` environment unset** (manual entry → approve → publish path exercised by E2E test too).
+- Degraded-mode parity: every operator action reachable with `LLM_PROFILE=off` (manual entry → approve → publish path exercised by E2E test too).
 - Optimistic status updates only for terminal-safe ops (approve/reject/edit); versioning and publish flows always round-trip server-side (immutability is server-owned).
 - All times UTC ISO-8601, rendered local.
 - No UI call path exists into `99_Misc` or privacy-blocked files; they appear only as "excluded (privacy)" rows without content.

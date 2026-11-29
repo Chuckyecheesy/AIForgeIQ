@@ -50,7 +50,7 @@ There are **seven** ingestible documents. The eighth upload in earlier drafts (a
 **2.2 Environment.** `.env` at the repo root (copy from `.env.example`):
 
 - `LLM_PROFILE=mock` — deterministic extraction; do not rehearse with `openrouter` unless you have the key and 60 s to spare per document.
-- Leave the whole `JEV_*` family unset. Standard RAG is the default; nothing Jev-related is constructed.
+- Nothing to configure: Standard RAG is the only retrieval path and constructs no remote client.
 - `PUBLIC_BASE_URL` — see §6 for the two values and why they differ.
 - Never upload `99_Misc/HR_export_contacts_DO_NOT_SHARE.xlsx`, `01_Company/Profile/capability-statement-2026-DRAFT.docx`, ISO memos, or any other privacy trap. They are excluded by policy, not by luck (`AGENTS.md`).
 
@@ -291,13 +291,13 @@ If you would rather show the gate's refusal *after* a re-approval instead, appro
 
 ## 9. Degraded-mode beat (optional, 60 s)
 
-`LLM_PROFILE=off` with the `JEV_*` family unset is the rehearsed bottom rung:
+`LLM_PROFILE=off` is the rehearsed bottom rung:
 
 1. Upload a document; it parses and indexes, but no claims are extracted.
 2. `POST /api/claims` with `{"product_id":1,"field_key":"net_mass_kg","value":"1.42","evidence_scope":"product_level"}` — manual entry, status `needs_review`.
 3. Approve it, publish. Same gate, same allow-listed projection, same QR.
 
-Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives with every provider off.
+Nothing in Acts 1–8 depends on OpenRouter; the whole story survives with every provider off.
 
 ## 10. If something goes wrong
 

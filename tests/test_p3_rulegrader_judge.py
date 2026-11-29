@@ -2,9 +2,8 @@
 
 Contract under test (``specs/rag-pipeline.md`` §RuleGrader,
 ``specs/architecture.md`` provider JSIs):
-``backend.app.providers.judge.RuleGrader`` fills the ``JevProvider.judge``
-position when Jev is disabled. Its support assessment is a pure, network-free
-function of the inputs that maps a support score onto
+``backend.app.providers.judge.RuleGrader`` is the judge. Its support assessment
+is a pure, network-free function of the inputs that maps a support score onto
 ``supports | contradicts | insufficient`` via fixed cut lines, and records
 ``assessed_by="rulegrader"``. It is used by the ingestion graph to link a
 candidate claim value to an evidence unit.

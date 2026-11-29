@@ -37,7 +37,7 @@ FastAPI on `:8000` (interactive docs `/docs`). Multipart uploads; JSON elsewhere
 | `GET /api/passport/{public_id}/qr.png` | QR PNG encoding `${PUBLIC_BASE_URL}/passport/{public_id}` (image/png, no auth, served from stable public_id; always targets the latest version). |
 | `GET /api/change-events` | List change events for a product (status, versions, timestamps). |
 | `GET /api/change-events/{id}` | Change-event detail: impact_report + agent_run trace stub (iteration summaries; full trace via `agent_runs.id` if needed for the Change Impact Center UI). |
-| `GET /api/dashboard` | Operator landing summary (products, processing activity, open conflicts/gaps, unpublishable blocks) + `provider_status` block reporting the active profiles (`{llm, jev}` — including a rule-fallback warning when `JEV_PROFILE=jev` was requested but keys/verification were missing) — convenience composition of the above. |
+| `GET /api/dashboard` | Operator landing summary (products, processing activity, open conflicts/gaps, unpublishable blocks) + `provider_status` block reporting the active profiles (`{llm, judge}`) — convenience composition of the above. |
 
 The list is V0-complete; a mock LLM profile exists so every endpoint is testable offline. CORS: Next.js origin allowed.
 
@@ -75,8 +75,8 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "processing":{ "documents":7, "versions":8, "pending_versions":0,
                  "by_status":{ "complete":6, "parked":1 } },
   "open_conflicts":1, "unpublishable_blocks":["origin"],
-  "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule",
-                       "warnings":["JEV_PROFILE=jev requested, but the Jev contract is unverified: …"] } }
+  "provider_status":{ "llm":"mock|openrouter|off", "judge":"rulegrader",
+                       "warnings":[] } }
 // publish gate failure
 { "detail":"publish gate: block Origin has no verified claim" }
 // POST /api/ask — request (internal operator endpoint, R16)
@@ -87,11 +87,11 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "citations":[42],            // ids inside the selected context, and only those
   "stripped_citations":[],     // ids the provider named outside it (removed from the answer)
   "provider":"mock|openrouter|off",
-  "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule|jev" } }
+  "provider_status":{ "llm":"mock|openrouter|off", "judge":"rulegrader" } }
 // POST /api/ask — response (LLM_PROFILE=off → search parity; evidence = retrieval results)
 { "answer":null, "result":"provider_off",
   "evidence":[…same shape as /api/search results…],
-  "provider":"off", "provider_status":{ "llm":"off", "jev":"rule|jev" } }
+  "provider":"off", "provider_status":{ "llm":"off", "judge":"rulegrader" } }
 ```
 
 ## Response conventions

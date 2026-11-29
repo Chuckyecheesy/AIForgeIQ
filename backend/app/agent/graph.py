@@ -226,7 +226,6 @@ def run_investigation(
         change_event_id=event.id,
         created_at=utcnow(),
         llm_profile=settings.llm_profile,
-        jev_profile=settings.jev_profile,
     )
     session.add(run)
     session.flush()

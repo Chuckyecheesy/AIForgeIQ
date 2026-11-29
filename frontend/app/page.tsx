@@ -177,7 +177,7 @@ function ProviderLine({ dashboard }: { dashboard: DashboardSummary | null }) {
     <div className="mt-3 space-y-1 text-xs">
       <p className="text-slate-500">
         Active providers · llm: <span className="text-slate-300">{status.llm}</span> · judge:{" "}
-        <span className="text-slate-300">{status.jev}</span> · {dashboard.processing.pending_versions}{" "}
+        <span className="text-slate-300">{status.judge}</span> · {dashboard.processing.pending_versions}{" "}
         version(s) in flight
       </p>
       {(status.warnings ?? []).map((warning) => (
@@ -320,7 +320,7 @@ function AskBox() {
             </p>
           ) : null}
           <p className="text-xs text-slate-500">
-            provider: {response.provider_status.llm} · judge: {response.provider_status.jev}
+            provider: {response.provider_status.llm} · judge: {response.provider_status.judge}
           </p>
           {response.citations.length ? (
             <p className="flex flex-wrap items-center gap-2 text-xs">

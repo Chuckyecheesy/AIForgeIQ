@@ -13,7 +13,10 @@ def _write_pdf(target_dir: Path, filename: str, pages: list[list[str]]) -> Path:
         pdf.add_page()
         pdf.set_font("Helvetica", size=11)
         for line in lines:
-            pdf.multi_cell(0, 6, line)
+            # multi_cell defaults to new_x=RIGHT, which leaves the cursor at the
+            # right edge and makes the next full-width call fail. Return to the
+            # left margin explicitly so this works outside pytest's patch.
+            pdf.multi_cell(0, 6, line, new_x="LMARGIN", new_y="NEXT")
     path = target_dir / filename
     pdf.output(str(path))
     return path
