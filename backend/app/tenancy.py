@@ -120,6 +120,25 @@ def require_admin(principal: Principal) -> Principal:
     return require_role(principal, *ADMIN_ROLES)
 
 
+def actor_for(principal: Principal, requested: str | None = None) -> str | None:
+    """Who is recorded on a decision: the resolved identity, not the request.
+
+    Once a session resolved the caller, its name *is* the identity — the verified
+    email, or the subject when the provider sent none. Anything the body says
+    about the actor is ignored, because a reviewer whose name is on the audit row
+    must be the reviewer who made the call, not whoever signed the JSON.
+
+    The demo principal has no identity to record (V0 has no accounts), so the
+    body's actor is returned unchanged and ``review.ensure_human_actor`` keeps
+    its default and its agent refusal (AT-016).
+    """
+    if principal.source != DEMO:
+        name = (principal.name or "").strip()
+        if name:
+            return name
+    return requested
+
+
 # -- ownership -----------------------------------------------------------
 def owns_product(principal: Principal, product: Product | None) -> bool:
     if product is None:

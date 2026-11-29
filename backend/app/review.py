@@ -318,7 +318,9 @@ def manual_entry(
                 claim_id=claim.id,
                 evidence_id=evidence_id,
                 assessment="supports",
-                assessed_by="operator",
+                # The person who linked the passage, not a placeholder: the same
+                # identity rule approvals follow (D-082).
+                assessed_by=operator,
                 assessment_meta={"source": "manual_link", "operator": operator},
             )
         )

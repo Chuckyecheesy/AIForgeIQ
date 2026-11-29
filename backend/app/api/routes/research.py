@@ -192,7 +192,7 @@ def create_claim_from_research_source(
             unit=body.unit,
             evidence_scope=body.evidence_scope,
             product_id=body.product_id,
-            actor=body.actor,
+            actor=tenancy.actor_for(principal, body.actor),
         )
         return JSONResponse(review.serialize_claim(session, claim), status_code=201)
     except review.ReviewError as exc:

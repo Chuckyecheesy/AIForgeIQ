@@ -79,7 +79,7 @@ def approve_calculation(request: Request, calculation_id: int, body: ApproveCalc
             tenancy.owned_calculation(session, principal, calculation_id)
         except ReviewError as exc:
             return _error(exc)
-        actor = body.actor if body is not None else None
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
         row = calculations.approve_calculation(session, calculation_id, actor=actor)
         return JSONResponse(calculations.serialize_calculation(session, row))
     except calculations.CalculationError as exc:
