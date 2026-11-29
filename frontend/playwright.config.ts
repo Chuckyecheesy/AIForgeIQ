@@ -43,6 +43,13 @@ export default defineConfig({
       env: {
         NEXT_PUBLIC_API_BASE: BACKEND,
         NEXT_PUBLIC_PRODUCT_ID: "1",
+        // A developer's .env.local configures the real identity provider, which
+        // puts a sign-in gate in front of the four operator routes; the suite
+        // drives the demo surface, where the API resolves the seeded tenant
+        // without a token. An exported empty value outranks .env.local, and
+        // `authConfigured` is Boolean(url && key), so both must be blank.
+        NEXT_PUBLIC_SUPABASE_URL: "",
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "",
       },
     },
   ],

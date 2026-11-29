@@ -47,7 +47,9 @@ test.describe("Knowledge Workspace", () => {
   test("navigates to Evidence Intelligence", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("navigation").getByRole("link", { name: "Evidence Intelligence" }).click();
-    await expect(page).toHaveURL(/\/evidence$/);
+    // `trailingSlash: true` (D-070) makes the route resolve at `/evidence/`,
+    // which is also what the static export writes (`evidence/index.html`).
+    await expect(page).toHaveURL(/\/evidence\/?$/);
     await expect(
       page.getByRole("heading", { name: "Evidence Reconciliation" }),
     ).toBeVisible();

@@ -149,6 +149,11 @@ function handler(event) {
 
 This is what keeps printed passports, QR codes and `qr_target` working: they all address `/passport/<public_id>`, which stays the public URL. Only the internal route moves to the query form (D-070 item 4).
 
+The repository carries both halves of the frontend deploy:
+
+- `scripts/cloudfront_passport_rewrite.js` — this function, as source. `aws cloudfront create-function … --function-code fileb://scripts/cloudfront_passport_rewrite.js`, then `publish-function`.
+- `scripts/deploy_frontend.sh` — `FRONTEND_BUCKET=… DISTRIBUTION_ID=… scripts/deploy_frontend.sh` syncs `frontend/out` and issues a `/*` invalidation. It refuses an account other than `EXPECTED_AWS_ACCOUNT` (D-089) and honours `DRY_RUN=1`. HTML and route `.txt` payloads are uploaded with `max-age=0,must-revalidate` while `_next/static` is immutable, so a redeploy is visible without waiting out a TTL (D-091).
+
 ---
 
 ## 5. Lambda — `aiforgeiq-api`
