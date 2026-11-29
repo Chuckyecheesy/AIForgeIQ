@@ -466,3 +466,38 @@ Deploying code does not publish a passport and does not change any Lambda config
 **The export reports its own build, and a release can move an alias (D-101).** `scripts/build_frontend.sh` inlines `NEXT_PUBLIC_BUILD_SHA` and writes `frontend/out/version.json`; `frontend/components/BuildWatcher.tsx` reloads an open tab when `/version.json` reports a newer build (once per build, and never under `next dev`), and `scripts/deploy_frontend.sh` revalidates `version.json` with the HTML and polls the distribution until the edge serves the build it just uploaded — failing if it does not. On the API side, setting the repository variable `API_ALIAS` (e.g. `live`) makes the deploy publish an immutable version and move that alias to it, so a rollback is `update-alias` rather than a rebuild; without it the `$LATEST` behaviour and the D-100 convergence gate are unchanged. Moving the alias into the request path is a one-time infrastructure step, **in this order** (the permission and the repoint both name an alias that must already exist): (1) re-run `scripts/create_github_oidc_role.sh` so the deploy role may publish versions and manage aliases; (2) set the repository variable `API_ALIAS=live`; (3) run one `Deploy` (target `api`), which publishes a version and creates `live`; (4) `aws lambda add-permission --function-name aiforgeiq-api --region us-east-2 --qualifier live --statement-id apigw-live --action lambda:InvokeFunction --principal apigateway.amazonaws.com`; (5) point the HTTP API's Lambda integration URI at `…:function:aiforgeiq-api:live/invocations`. Only step 5 changes which code serves requests, and until it is done the deploy's alias work is inert.
 
 **A deploy finishes only when the new build is the one answering (D-100).** `update-function-code` returns before every execution environment has turned over, so a warm container can keep serving the previous build while `/api/health` happily answers `200` from either version — that is how a deploy went green while the dashboard answered `401` on every call. `scripts/build_lambda_packages.sh` therefore stamps `aiforgeiq_build.py` (`BUILD_SHA`, defaulting to `git rev-parse HEAD`) into each package, `/api/health` reports `{status, build, auth: {tenancy, provider}}`, and the workflow polls the distribution for up to four minutes until `build` equals `$GITHUB_SHA`. It then refuses a health body whose `provider` is not `configured` (a signed-in call would 401) and an operator route that does not answer `401` without a token. A run that cannot reach that state fails with the last health body printed, instead of reporting success for a site nobody can sign in to.
+
+### One-time setup vs every deploy
+
+**None of the alias steps are per-deploy.** They are one-time for this account/repository, or once when a capability is added; a normal release needs no console work at all.
+
+| Done once | When it would be touched again |
+| --- | --- |
+| OIDC provider + deploy role (`scripts/create_github_oidc_role.sh`) | only when the role's permissions change (as they did for alias support, D-101) |
+| Repository secret/variables (`AWS_ROLE_ARN`, buckets, distribution, `API_ALIAS`) | only when the infrastructure changes |
+| Alias `live`, `add-permission --qualifier live`, API Gateway URI → alias | once, after the first alias deploy; never again |
+
+**Every release is: merge to `main`, then run the workflow.**
+
+1. Merge the change (CI must be green; `deploy.yml` refuses any ref other than `main`).
+2. Actions → **Deploy** → *Run workflow*, target `all` (or `frontend`, `api`, `ingest`). Equivalent: `gh workflow run Deploy -f target=all`.
+3. That is the whole procedure. The run builds and stamps both packages, builds the export with `/version.json`, uploads and invalidates, publishes a Lambda version and moves `live`, then refuses to finish until `/api/health` reports **that commit** with `provider=configured`, and an unauthenticated operator route answers `401`. A run that cannot reach that state fails and prints the live health body.
+
+No console editing, no manual cache invalidation, no version bump, no `add-permission`, no integration edits.
+
+**Verify a release (optional, two lines).**
+
+```
+curl -s https://<domain>/api/health   | jq -r .build
+curl -s https://<domain>/version.json | jq -r .build
+```
+
+Both should equal `git rev-parse HEAD` on `main`. An open tab compares the same two ids itself and reloads once when they differ (D-101), so nobody has to be told to hard-refresh.
+
+**Rollback.**
+
+- **API, after the alias is in the request path:** `aws lambda update-alias --function-name aiforgeiq-api --name live --function-version <previous>` — seconds, no rebuild, no console.
+- **API, before that repoint (traffic still on `$LATEST`):** revert the commit and run **Deploy** again; the convergence gate turns a broken release red instead of green, so it cannot be mistaken for success.
+- **Frontend:** revert and run **Deploy**; `_next/static` is content-hashed and immutable, so the previous export is fully restorable, and HTML/`version.json` are revalidated on every request.
+
+A release is never fixed by hand-editing the bucket or a Lambda in the console — those changes are invisible to the next deploy and to the gate.
