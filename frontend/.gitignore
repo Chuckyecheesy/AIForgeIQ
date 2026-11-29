@@ -12,3 +12,6 @@ yarn-error.log*
 .env*.local
 .vercel
 *.tsbuildinfo
+# Playwright: runner output and the fixture copies a run writes under e2e/
+/test-results/
+/e2e/.data/
