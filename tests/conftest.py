@@ -46,9 +46,16 @@ def _truncate_postgres(url: str) -> None:
     SQLite gets a fresh file per test; a Postgres run reuses one database, so
     the rows have to go. ``alembic_version`` is kept, which makes the next
     ``upgrade_to_head`` a version read rather than a rebuild.
+
+    Guarded twice on purpose: the session-start check is the one that stops a
+    misconfigured run before it writes anything, and this one keeps a future
+    caller from reaching a bare TRUNCATE.
     """
     from sqlalchemy import create_engine, text
 
+    from tests.postgres_harness import assert_test_database
+
+    assert_test_database(url)
     engine = create_engine(url)
     try:
         with engine.begin() as connection:
@@ -66,6 +73,25 @@ def _truncate_postgres(url: str) -> None:
                 connection.execute(text(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE"))
     finally:
         engine.dispose()
+
+
+def pytest_configure(config):
+    """Refuse an unmarked TEST_POSTGRES_URL before any fixture can write.
+
+    The check lives here rather than in the fixture on purpose: the session has
+    to stop before the migration chain or the first test touches the database,
+    and a ``pytest.exit`` from a fixture is reported as an internal error. From
+    ``pytest_configure`` it is a clean, deliberate stop with a non-zero status.
+    """
+    url = os.environ.get("TEST_POSTGRES_URL")
+    if not url:
+        return
+    from tests.postgres_harness import UnsafeDatabaseError, assert_test_database
+
+    try:
+        assert_test_database(url)
+    except UnsafeDatabaseError as exc:
+        pytest.exit(f"TEST_POSTGRES_URL refused: {exc}", returncode=2)
 
 
 @pytest.fixture(autouse=True)

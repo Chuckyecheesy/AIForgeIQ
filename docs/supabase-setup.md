@@ -289,6 +289,14 @@ connections are dropped and must reconnect.
    (`DATABASE_URL`, D-067) and, once it exists, the Lambda environment. Nothing else should hold
    it — the `supabase` CLI, the frontend and the publishable key never do.
 
+**The Postgres test suites empty the database they are pointed at.** `tests/conftest.py`
+truncates every table in `public` between tests, so `TEST_POSTGRES_URL` must name a scratch
+database — never this project's. The harness now refuses an unmarked one: the database name must
+contain `test` (`postgres_test`, `aiforgeiq_test`), or the run must set
+`TEST_POSTGRES_ALLOW_TRUNCATE=1` deliberately. Pointed at the project database it stops before the
+first test with `TEST_POSTGRES_URL refused: database 'postgres' is not marked as a test database`
+and exit status 2.
+
 **If the password was exposed:** rotation is sufficient. The credential grants database access only;
 it does not grant the Supabase account, the project's API keys, or AWS. Confirm `.env` was never
 committed (`git log --all -- .env` returns nothing), and do not reuse the exposed value anywhere.
