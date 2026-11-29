@@ -41,16 +41,14 @@ Copy `.env.example` to `.env`. Key switches:
 | Var | Purpose |
 | --- | --- |
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Generative LLM provider (structured claim extraction, agent reasoning) |
-| `JEV_API_URL`, `JEV_API_KEY` | **Optional** Jev enhancement provider (RAG-Jev mode). Verify against official TypeSafe AI docs before use; unset means Standard RAG only (default, RuleGrader judge + StandardReranker) |
 | `LLM_PROFILE` | `mock` \| `openrouter` \| `off` — deterministic MockLLM for tests; `off` = degraded mode |
-| `JEV_PROFILE` | `rule` (default; also when unset) \| `jev` — RuleGrader fallback is deterministic and API-free |
 | `RAG_CONTEXT_TOKEN_BUDGET` | **Optional** — token budget for whole-unit context selection (default `6000`) |
 | `WEB_RESEARCH_PROFILE` | `off` (default) \| `webrouter` — external web research via Nimbleway WebRouter. `off` imports nothing and makes no network call; `NIMBLE_API_KEY` (read by the `webrouter` package itself) is optional because its base install uses keyless tiers |
 | `WEB_RESEARCH_PROVIDER` | `auto` (default) or a pinned backend slug (`nimble`, `tavily`, `exa`, `firecrawl`, …) — `auto` may rotate between keyless backends, so pin one when a run's recorded provider must be reproducible. The panel at `/research` lists the selectable backends |
 | `PUBLIC_BASE_URL` | Base URL encoded into passport QR codes |
 | `DATABASE_PATH`, `UPLOAD_DIR` | SQLite DB path, upload root (both under gitignored `data/`) |
 
-Degraded ladder: Standard RAG is the default and runs with the entire `JEV_*` family unset; OpenRouter off → manual claim entry; all providers off → ingestion + Standard RAG search (+ `/api/ask` search parity) + evidence inspection + manual verify/publish still work end-to-end.
+Degraded ladder: Standard RAG is the only retrieval path and needs no remote provider; OpenRouter off → manual claim entry; all providers off → ingestion + Standard RAG search (+ `/api/ask` search parity) + evidence inspection + manual verify/publish still work end-to-end.
 
 ## Ports
 

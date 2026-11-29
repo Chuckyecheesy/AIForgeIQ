@@ -550,7 +550,29 @@ The card labels use the same humanised field names as the value rows, with acron
 
 **Checks (2026-11-28):** `cd backend && uv run pytest ../tests/test_p4_passport.py ../tests/test_p7_buyer_source_line.py -q` → green, including `test_under_review_fields_are_filed_under_their_block` (the grouped fields partition `gap_disclosures` exactly, identity holds `product_identifier`, sustainability holds `carbon_footprint_per_kg`, materials empty), the frontend contract that the page groups by block and keeps the flat fallback, and `test_under_review_card_keeps_acronyms_capitalised`; `uv run pytest ../tests -q` → 216 passed; `uv run ruff check .` → clean; `cd frontend && npm run lint && npm run build` → clean. Screenshots on the re-ingested demo passport (`docs/screenshots/`): `p7-passport-under-review-by-block.png` (the four cards, `HS code` capitalised), `p7-passport-disclosures-phone.png`, `p7-passport-whole-material-phone.png`, `p7-passport-supplier-typical-phone.png`.
 
-> **Numbering note:** D-042 and D-043 belong to the companion change set (the Jev removal and the workspace table) and merge alongside this branch; the gap is intentional, not a lost decision.
+## D-042 — Jev removed: one retrieval architecture, one deterministic judge
+
+**Decision:** The optional Jev/TypeSafe AI enhancement is removed from the product, not merely left disabled.
+1. `JEV_PROFILE`, `JEV_API_URL`, `JEV_API_KEY` and the `TYPESAFE_API_KEY` non-variable are gone from `Settings`, `.env.example` and the docs; no Jev HTTP client, no `JevProvider`, no `JevReranker`.
+2. `get_judge()` takes no settings and always returns `RuleGrader`; `provider_status` reports `{llm, judge}` with `judge = "rulegrader"`, and the dashboard's "requested Jev profile was a fallback" warning is deleted (there is nothing to fall back from).
+3. `agent_runs.jev_profile` is dropped from the model and the change-event payload; the frontend shows only `llm_profile`.
+4. `tests/test_no_jev_init_when_disabled.py` becomes `tests/test_no_provider_client_when_disabled.py`: same no-network guarantee (HTTP clients and sockets patched to raise while `LLM_PROFILE=off`), without the Jev-specific environment setup.
+5. The specs and runbook now describe Standard RAG as the only retrieval architecture; D-003/D-010's optional enhancement mode and D-004's Jev rung are superseded in that respect.
+
+**Rationale:** A configuration switch that can never activate its own mode is dead weight and a source of false claims about the system's capabilities. Removal matches the owner's decision (2026-11-28) and simplifies both the deployment story and the demo: retrieval is BM25+vector+RRF+StandardReranker, support assessment is RuleGrader, and nothing in either path can open a network connection.
+
+**Note:** existing local SQLite files keep the nullable `agent_runs.jev_profile` column (SQLite has no drop-in migration here; `create_all` simply stops writing it). Fresh databases do not create it. `assessed_by` historically may contain `"jev"` in old rows; new rows only ever record `rulegrader|llm|operator`.
+
+**Result (2026-11-28):** `cd backend && uv run pytest` → **213 passed**; `uv run ruff check .` clean.
+**Date:** 2026-11-28. **Supersedes:** the optional-enhancement half of D-003/D-010, the Jev rung of D-004, and the Jev clauses of D-013.
+
+## D-043 — Keep document version numbers out of the workspace summary table
+
+**Date:** 2026-11-28.
+
+**Decision:** The Knowledge Workspace processing table omits the `v1`/`v2` column. It is a summary of document processing state, where the per-version ingest status already communicates what needs attention. Version numbers and lineage remain stored and visible in evidence provenance, document detail, and change-impact views, where they explain which source or revision is involved. This changes presentation only; version detection, immutable version rows, and change events are unchanged.
+
+**Rationale:** A first-upload label such as `v1` does not add useful context in the initial processing summary and can read like a product release number. Operators can inspect version lineage where it matters for tracing or comparing revisions.
 
 ## D-044 — The change-impact beat is reachable from the operator surface
 

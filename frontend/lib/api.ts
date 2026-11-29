@@ -237,7 +237,7 @@ export type AskResponse = {
   citations: number[];
   stripped_citations: number[];
   provider: string;
-  provider_status: { llm: string; jev: string };
+  provider_status: { llm: string; judge: string };
 };
 
 export type DocumentVersionRow = {
@@ -374,7 +374,7 @@ export type ChangeEventApply = {
 /** The provider profiles that are actually answering (not merely requested). */
 export type ProviderStatus = {
   llm: string;
-  jev: string;
+  judge: string;
   warnings?: string[];
 };
 

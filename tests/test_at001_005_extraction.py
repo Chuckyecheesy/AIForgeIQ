@@ -155,7 +155,7 @@ def test_at003_provenance_chain(isolated_env):
             "unit_hash",
         }.issubset(unit.keys()), unit
         assert unit.get("assessment") in {"supports", "contradicts", "insufficient"}
-        assert unit.get("assessed_by") in {"rulegrader", "jev", "llm", "operator"}
+        assert unit.get("assessed_by") in {"rulegrader", "llm", "operator"}
         assert "recycl" in (unit.get("verbatim_text") or "").lower()
 
         con = connect()

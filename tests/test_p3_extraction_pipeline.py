@@ -143,8 +143,8 @@ def test_claim_evidence_records_rulegrader_assessment(isolated_env):
                     "insufficient",
                 }, unit
                 assert unit.get("assessed_by") == "rulegrader", (
-                    "with the JEV_* environment unset the judge must be the "
-                    "deterministic RuleGrader, got %r" % (unit.get("assessed_by"),)
+                    "the judge must be the deterministic RuleGrader, got %r"
+                    % (unit.get("assessed_by"),)
                 )
 
 

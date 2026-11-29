@@ -42,7 +42,7 @@ FastAPI on `:8000` (interactive docs `/docs`). Multipart uploads; JSON elsewhere
 | `POST /api/change-events/{id}/investigate` | **Human-triggered investigation (D-044):** runs the bounded read-only agent loop (≤6 iterations, 6 read-only tools) for one `pending_confirmation` event → one `agent_runs` row (trace) and `change_events.impact_report`; status `investigating` → `report_ready`. Returns `{change_event_id, status, agent_run:{id, iterations_used, outcome, llm_profile}}`. `404` unknown event; `409` when the event is not `pending_confirmation`, or the report fails schema/ID validation (a failed run puts the event back to `pending_confirmation` so it can be retried). Never approves, verifies or publishes anything. |
 | `POST /api/change-events/{id}/apply` | **Human-triggered deterministic apply (D-044):** the report's `affected_claims` / `flip_to_needs_review` targets move `verified → needs_review`, with one append-only `claim_status_history` row per flip stamped with the `change_event_id`, and `affected_claim_ids` set. Returns `{change_event_id, status, flipped_claim_ids, affected_claim_ids}`. Idempotent: a second call flips nothing and returns `[]`. `404` unknown event; `409` no persisted report. The event becomes `resolved` only once every id in `affected_claim_ids` is `verified | rejected` again. A `cross_document` event with `recency.basis="none"` has no flip target: the call is a no-op (`flipped_claim_ids: []`) and the event stays `report_ready` until `…/resolve` acknowledges the contradiction. Never verifies, never publishes. |
 | `POST /api/change-events/{id}/resolve` | **Human acknowledgement of an unresolved contradiction (D-048 addendum):** `{reason, actor?}` closes a `report_ready` event that has **no flip target** (`affected_claim_ids` empty — the `recency.basis="none"` case): status → `resolved`, `resolved_at` set, `resolution = {outcome:"contradiction_acknowledged", basis:"none", reason, actor}`. `reason` is required (`400` blank); agent/llm actor → `403`; `409` unless the event is `kind=cross_document` **and** `recency.basis="none"`, when it is not `report_ready`, or when it still has affected claims to decide (a revision or an ordered pair is resolved by deciding its claims, never by acknowledgement). Requires **no** `claim_conflicts` row — the conflict may never have been created. Flips, verifies and publishes nothing. |
-| `GET /api/dashboard` | Operator landing summary (products, processing activity, open conflicts/gaps, unpublishable blocks) + `provider_status` block reporting the active profiles (`{llm, jev}` — including a rule-fallback warning when `JEV_PROFILE=jev` was requested but keys/verification were missing) — convenience composition of the above. |
+| `GET /api/dashboard` | Operator landing summary (products, processing activity, open conflicts/gaps, unpublishable blocks) + `provider_status` block reporting the active profiles (`{llm, judge}`) — convenience composition of the above. |
 
 The list is V0-complete; a mock LLM profile exists so every endpoint is testable offline. CORS: Next.js origin allowed.
 
@@ -80,8 +80,8 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "processing":{ "documents":7, "versions":8, "pending_versions":0,
                  "by_status":{ "complete":6, "parked":1 } },
   "open_conflicts":1, "unpublishable_blocks":["origin"],
-  "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule",
-                       "warnings":["JEV_PROFILE=jev requested, but the Jev contract is unverified: …"] } }
+  "provider_status":{ "llm":"mock|openrouter|off", "judge":"rulegrader",
+                       "warnings":[] } }
 // publish gate failure
 { "detail":"publish gate: block Origin has no verified claim" }
 // POST /api/ask — request (internal operator endpoint, R16)
@@ -92,11 +92,11 @@ The list is V0-complete; a mock LLM profile exists so every endpoint is testable
   "citations":[42],            // ids inside the selected context, and only those
   "stripped_citations":[],     // ids the provider named outside it (removed from the answer)
   "provider":"mock|openrouter|off",
-  "provider_status":{ "llm":"mock|openrouter|off", "jev":"rule|jev" } }
+  "provider_status":{ "llm":"mock|openrouter|off", "judge":"rulegrader" } }
 // POST /api/ask — response (LLM_PROFILE=off → search parity; evidence = retrieval results)
 { "answer":null, "result":"provider_off",
   "evidence":[…same shape as /api/search results…],
-  "provider":"off", "provider_status":{ "llm":"off", "jev":"rule|jev" } }
+  "provider":"off", "provider_status":{ "llm":"off", "judge":"rulegrader" } }
 ```
 
 ## Response conventions

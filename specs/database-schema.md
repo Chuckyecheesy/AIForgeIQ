@@ -29,7 +29,7 @@ Version matching key: normalized(`title`) + `doc_type` + `counterparty` — see 
 Multiple competing claims per `field_key` persist; the conflict is data (see `claim_conflicts`), not an error.
 
 ### claim_evidence
-`id` PK · `claim_id` FK · `evidence_id` FK · `assessment` ∈ `supports|contradicts|insufficient` · `assessed_by` ∈ `rulegrader|jev|llm|operator` · `assessment_meta` JSON (probabilities/scores) · `created_at`.
+`id` PK · `claim_id` FK · `evidence_id` FK · `assessment` ∈ `supports|contradicts|insufficient` · `assessed_by` ∈ `rulegrader|llm|operator` · `assessment_meta` JSON (probabilities/scores) · `created_at`.
 
 ### claim_conflicts
 `id` PK · `product_id` FK · `field_key` · `claim_ids` JSON (≥2) · `detected_at` · `resolved_at` nullable · `resolution` JSON (`{"approved_claim_id":…, "rejected_claim_ids":[…], "operator_reason":"…"}`). Competing claims stay in history; resolution records human decision.

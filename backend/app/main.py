@@ -131,7 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.upload_dir = settings.upload_dir
     app.state.llm_provider = get_llm_provider(settings)
-    app.state.judge = get_judge(settings)
+    app.state.judge = get_judge()
     # Web research stays off unless WEB_RESEARCH_PROFILE=webrouter: under the
     # default the factory returns the no-network stand-in (D-027).
     web_research_provider = get_web_research_provider(settings)

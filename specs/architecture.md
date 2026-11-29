@@ -5,14 +5,14 @@
 - **frontend/** — Next.js 15 + TypeScript + Tailwind. Port `:3000`. Four experiences (see `specs/frontend-specification.md`) + public passport route (no auth; URL-space separation).
 - **backend/** — FastAPI on `:8000` (uvicorn), SQLAlchemy 2.x on **SQLite** (`data/db.sqlite`), Pydantic schemas everywhere. See `specs/api-specification.md`.
 - **Bounded pipelines (LangGraph-shaped; LangGraph itself is not a V0 dependency — D-045)** — two:
-  - `ingestion_graph`: parse → classify (doc_type, relevance, PII gate) → extract claims (LLM or skip when `LLM_PROFILE=off`) → retrieve via Standard RAG → link evidence + support assessment (RuleGrader default, optional Jev judge) → validate (conflicts / gaps / applicability).
+  - `ingestion_graph`: parse → classify (doc_type, relevance, PII gate) → extract claims (LLM or skip when `LLM_PROFILE=off`) → retrieve via Standard RAG → link evidence + support assessment (RuleGrader) → validate (conflicts / gaps / applicability).
   - `agent_graph` (Change Impact Agent): a planner (`backend/app/agent/planner.py`) chooses the next of the 6 read-only tools, one per iteration, ≤6 iterations, observing each result → structured impact report. `RulePlanner` under `LLM_PROFILE=mock|off`; a model planner under `LLM_PROFILE=openrouter`. The report write is never a planner choice. See `specs/autonomous-change-impact-agent.md`.
-- **Retrieval (Standard RAG; optional RAG-Jev enhancement)** — rank-bm25 + sentence-transformers `all-MiniLM-L6-v2` embeddings in a persistent **Chroma** collection (`data/chroma`) with metadata filters; RRF fusion (k=60); standard rerank; deterministic ContextSelector. Jev is an optional enhancement (`JEV_PROFILE=jev`, docs-verified first) in the rerank/judge positions, never initialized when disabled. See `specs/rag-pipeline.md`.
+- **Retrieval (Standard RAG)** — rank-bm25 + sentence-transformers `all-MiniLM-L6-v2` embeddings in a persistent **Chroma** collection (`data/chroma`) with metadata filters; RRF fusion (k=60); StandardReranker; deterministic ContextSelector. No remote client is constructed. See `specs/rag-pipeline.md`.
 - **Parsers** — PyMuPDF (PDF page text blocks), openpyxl (XLSX sheet/row/cell), httpx (webpage fetch, demo mock site), plaintext fallback. See `specs/document-ingestion.md`.
 - **Providers (JSIs, one interface, env-switched):**
   - `LLMProvider.extract_claims(units, part_number, doc_type)` → OpenRouter (`LLM_PROFILE=openrouter`: strict JSON schema over the 25-field set, `temperature: 0`, `provider.require_parameters`, every candidate bound to a supplied `evidence_unit_id`, deterministic fallback on outage — D-021) | deterministic MockLLM (`mock`) | unavailable (`off` → auto-extraction skipped; manual entry path).
-  - `JevProvider.judge(question, context, format)` → Jev via HTTP (`JEV_PROFILE=jev`, **docs-verified before wiring**) | RuleGrader (`rule`, default; also the default when `JEV_PROFILE`/the whole `JEV_*` family is unset). Calibrated-probability-compatible output shape for both.
-  - `Reranker.rerank(query, units) → reranked units` → StandardReranker (deterministic, zero-network; default) | JevReranker (`JEV_PROFILE=jev`, lazy init, docs-verified; never initialized when disabled). The same interface keeps a future cross-encoder drop-in legal (D-011).
+  - `RuleGrader.assess_support(question, unit_text, candidate_value)` → supports/contradicts/insufficient (deterministic, network-free; the only judge).
+  - `Reranker.rerank(query, units) → reranked units` → StandardReranker (deterministic, zero-network; the only reranker). The same interface keeps a future cross-encoder drop-in legal (D-011).
 - **QR** — Python `qrcode` lib; PNG endpoint encodes `${PUBLIC_BASE_URL}/passport/{public_id}`.
 
 ## Deterministic core (non-negotiable separation)
@@ -43,10 +43,10 @@ FastAPI `:8000` (docs at `/docs`), Next.js `:3000`. Directories: `backend/`, `fr
 
 ## Degraded ladder (feasibility beats richness)
 
-1. `LLM_PROFILE=openrouter` + optional `JEV_PROFILE=jev` — full pipeline; enhanced mode (Jev endpoint docs-verified first).
-2. `JEV_PROFILE=rule` **(default)** — **Standard RAG fully active**; RuleGrader judges; demo unaffected.
+1. `LLM_PROFILE=openrouter` — full pipeline (model extraction; retrieval and judging stay deterministic).
+2. `LLM_PROFILE=mock` **(default)** — **Standard RAG fully active**; deterministic extraction; RuleGrader judges; demo unaffected.
 3. `LLM_PROFILE=off` → auto-extraction skips; operator enters claims manually against versioned sources; retrieval/search and `/api/ask` search-parity still live.
-4. All providers off and the **entire `JEV_*` env family unset** → ingestion + BM25/vector search + evidence inspection + manual verify/publish. **R12 path; rehearsed and test-covered.**
+4. All providers off → ingestion + BM25/vector search + evidence inspection + manual verify/publish. **R12 path; rehearsed and test-covered.**
 
 ## Security/safety baseline (brief §7–8)
 
@@ -57,4 +57,4 @@ FastAPI `:8000` (docs at `/docs`), Next.js `:3000`. Directories: `backend/`, `fr
 
 ## Risks & cut-order (from plan Part F)
 
-Jev unverifiable → never wired; Standard RAG unaffected (RuleGrader stays in the same interface position as the deterministic judge). OpenRouter flaky → MockLLM rehearsal + cached demo DB snapshot. Time crunch cuts, in reverse priority: (0) `/api/ask` grounded-answer feature, (1) Chroma semantic → BM25-only, (2) agent iterations 6→2, (3) UI polish. **Never cut:** approval gate, allow-list projection, provenance, versioning, QR.
+OpenRouter flaky → MockLLM rehearsal + cached demo DB snapshot. Time crunch cuts, in reverse priority: (0) `/api/ask` grounded-answer feature, (1) Chroma semantic → BM25-only, (2) agent iterations 6→2, (3) UI polish. **Never cut:** approval gate, allow-list projection, provenance, versioning, QR.
