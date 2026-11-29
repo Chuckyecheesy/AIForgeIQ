@@ -10,6 +10,7 @@ import {
   type Claim,
   type ClaimConflictRow,
   type ClaimEvidenceUnit,
+  type EvidenceOption,
   type ProductSummary,
   type PublishResult,
   type ReconciliationAssessment,
@@ -482,31 +483,86 @@ function EvidenceUnitCard({ unit, value }: { unit: ClaimEvidenceUnit; value: str
 }
 
 /** One claim and the passages it cites: the whole point of "verified". */
-function ClaimDetail({ claim }: { claim: Claim }) {
+function ClaimDetail({
+  claim,
+  onChanged,
+}: {
+  claim: Claim;
+  onChanged: () => Promise<void>;
+}) {
   const [units, setUnits] = useState<ClaimEvidenceUnit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const loadUnits = useCallback(async () => {
+    setError(null);
+    try {
+      setUnits((await api.claimEvidence(claim.id)).evidence);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the cited passage could not be loaded");
+    }
+  }, [claim.id]);
 
   useEffect(() => {
-    let cancelled = false;
     setUnits(null);
-    setError(null);
-    api
-      .claimEvidence(claim.id)
-      .then((response) => {
-        if (!cancelled) setUnits(response.evidence);
-      })
-      .catch((exc) => {
-        if (!cancelled) {
-          setError(exc instanceof Error ? exc.message : "the cited passage could not be loaded");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [claim.id]);
+    void loadUnits();
+  }, [loadUnits]);
 
   const value = claimText(claim.value);
   const statusStyle = EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
+
+  const decide = async (action: "approve" | "reject") => {
+    setBusy(action);
+    setError(null);
+    setNote(null);
+    try {
+      const updated = await api.claimAction(claim.id, action, {
+        actor: "operator",
+        human_name: "operator",
+        reason: action === "reject" ? reason.trim() : undefined,
+      });
+      setNote(
+        action === "approve"
+          ? `Claim #${claim.id} is now ${claimStatusLabel(updated.status)}.`
+          : `Claim #${claim.id} was rejected with your reason; it stays in the history and is never published.`,
+      );
+      setReason("");
+      await onChanged();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the claim action failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const assess = async (
+    evidenceId: number,
+    assessment: "supports" | "contradicts" | "insufficient",
+  ) => {
+    setBusy(`evidence-${evidenceId}-${assessment}`);
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.assessEvidence(claim.id, evidenceId, {
+        assessment,
+        reason: reason.trim() || undefined,
+        actor: "operator",
+      });
+      setNote(
+        `Evidence #${evidenceId} marked ${assessment} — the claim is now ${claimStatusLabel(
+          result.claim_status,
+        )}.`,
+      );
+      setReason("");
+      await Promise.all([loadUnits(), onChanged()]);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the evidence assessment failed");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <div>
@@ -538,6 +594,39 @@ function ClaimDetail({ claim }: { claim: Claim }) {
         {claim.unit ? ` ${claim.unit}` : ""}
       </p>
 
+      <div className="mt-3 rounded border border-slate-800 bg-slate-950/60 p-3">
+        <p className="text-xs text-slate-500">
+          Human decision. Approving makes this claim verified; rejecting needs a reason and is final
+          for this claim — a replacement must be entered as a new claim. The passages below are
+          judged separately: refusing one returns a verified claim to review.
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            className="min-w-[14rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600"
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="Reason (required to reject, or to refuse a passage)"
+            value={reason}
+          />
+          <button
+            className="rounded border border-emerald-600/60 px-3 py-1 text-sm text-emerald-300 disabled:opacity-40"
+            disabled={busy !== null}
+            onClick={() => void decide("approve")}
+            type="button"
+          >
+            {busy === "approve" ? "Approving…" : "Approve claim"}
+          </button>
+          <button
+            className="rounded border border-rose-600/60 px-3 py-1 text-sm text-rose-300 disabled:opacity-40"
+            disabled={busy !== null || reason.trim().length === 0}
+            onClick={() => void decide("reject")}
+            type="button"
+          >
+            {busy === "reject" ? "Rejecting…" : "Reject claim"}
+          </button>
+        </div>
+        {note ? <p className="mt-2 text-xs text-emerald-300">{note}</p> : null}
+      </div>
+
       {units === null && !error ? (
         <p className="mt-3 text-sm text-slate-400">Loading the cited passage…</p>
       ) : null}
@@ -553,7 +642,31 @@ function ClaimDetail({ claim }: { claim: Claim }) {
         </p>
       ) : null}
       {units?.map((unit) => (
-        <EvidenceUnitCard key={unit.evidence_id} unit={unit} value={value} />
+        <div key={unit.evidence_id}>
+          <EvidenceUnitCard unit={unit} value={value} />
+          <div className="ml-3 flex flex-wrap items-center gap-2 pb-2 text-xs">
+            <span className="text-slate-500">Judge this passage:</span>
+            {(
+              [
+                ["supports", "Supports the value"],
+                ["contradicts", "Contradicts it"],
+                ["insufficient", "Does not support it"],
+              ] as const
+            ).map(([assessment, label]) => (
+              <button
+                key={assessment}
+                className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 disabled:opacity-40"
+                disabled={
+                  busy !== null || (assessment !== "supports" && reason.trim().length === 0)
+                }
+                onClick={() => void assess(unit.evidence_id, assessment)}
+                type="button"
+              >
+                {busy === `evidence-${unit.evidence_id}-${assessment}` ? "Saving…" : label}
+              </button>
+            ))}
+          </div>
+        </div>
       ))}
     </div>
   );
@@ -563,10 +676,12 @@ function ClaimsExplorer({
   claims,
   loading,
   initialClaimId,
+  onChanged,
 }: {
   claims: Claim[];
   loading: boolean;
   initialClaimId?: number | null;
+  onChanged: () => Promise<void>;
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -649,7 +764,7 @@ function ClaimsExplorer({
       </div>
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
         {selected ? (
-          <ClaimDetail claim={selected} />
+          <ClaimDetail claim={selected} onChanged={onChanged} />
         ) : (
           <p className="text-sm text-slate-400">No claims yet — upload a document or enter one.</p>
         )}
@@ -823,9 +938,31 @@ function ManualClaimForm({
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("unknown");
   const [evidenceId, setEvidenceId] = useState("");
+  const [evidenceQuery, setEvidenceQuery] = useState("");
+  const [options, setOptions] = useState<EvidenceOption[] | null>(null);
+  const [selectedUnit, setSelectedUnit] = useState<EvidenceOption | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+
+  // The picker reads the product's own corpus: ingested documents and the
+  // web-research documents stored for it (D-051).
+  const searchEvidence = async () => {
+    setSearching(true);
+    setSearchError(null);
+    try {
+      setOptions(
+        (await api.evidence({ q: evidenceQuery.trim(), productId: PRODUCT_ID }))
+          .evidence_units,
+      );
+    } catch (exc) {
+      setSearchError(exc instanceof Error ? exc.message : "evidence could not be loaded");
+    } finally {
+      setSearching(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -862,6 +999,9 @@ function ManualClaimForm({
       );
       setValue("");
       setEvidenceId("");
+      setSelectedUnit(null);
+      setOptions(null);
+      setEvidenceQuery("");
       onCreated(claim);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "the claim could not be created");
@@ -922,7 +1062,10 @@ function ManualClaimForm({
           <input
             className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-600"
             inputMode="numeric"
-            onChange={(event) => setEvidenceId(event.target.value)}
+            onChange={(event) => {
+              setEvidenceId(event.target.value);
+              setSelectedUnit(null);
+            }}
             placeholder="e.g. 412"
             value={evidenceId}
           />
@@ -937,6 +1080,96 @@ function ManualClaimForm({
           </button>
         </div>
       </form>
+
+      <div className="mt-3 rounded-lg border border-slate-800 bg-slate-900/40 p-3">
+        <p className="text-sm text-slate-300">Link the passage this claim comes from</p>
+        <p className="mt-1 max-w-3xl text-xs text-slate-500">
+          Search the evidence this product already has — its ingested documents and its
+          web-research sources — and pick the passage you read. A claim with no unit is an operator
+          assertion (uncited), and a block cannot be published on external research alone.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <input
+            className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-600"
+            onChange={(event) => setEvidenceQuery(event.target.value)}
+            placeholder="search the passage text (e.g. recycled content)"
+            value={evidenceQuery}
+          />
+          <button
+            className="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300 disabled:opacity-40"
+            disabled={searching}
+            onClick={() => void searchEvidence()}
+            type="button"
+          >
+            {searching ? "Searching…" : "Search evidence"}
+          </button>
+        </div>
+        {searchError ? (
+          <p className="mt-2 text-xs text-rose-300">{searchError}</p>
+        ) : null}
+        {selectedUnit ? (
+          <p className="mt-2 text-xs text-emerald-300">
+            Citing evidence #{selectedUnit.evidence_id} ·{" "}
+            {selectedUnit.document_title ?? "unknown document"}
+            {selectedUnit.doc_type ? ` · ${selectedUnit.doc_type}` : ""}
+            {selectedUnit.external_research ? " · external research" : ""} —{" "}
+            <button
+              className="underline"
+              onClick={() => {
+                setSelectedUnit(null);
+                setEvidenceId("");
+              }}
+              type="button"
+            >
+              clear
+            </button>
+          </p>
+        ) : (
+          <p className="mt-2 text-xs text-slate-500">
+            {evidenceId.trim()
+              ? `Citing evidence #${evidenceId.trim()} (typed by id)`
+              : "No evidence unit linked — this claim will be uncited."}
+          </p>
+        )}
+        {options ? (
+          options.length ? (
+            <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+              {options.map((unit) => (
+                <li key={unit.evidence_id}>
+                  <button
+                    className="w-full rounded border border-slate-800 px-2 py-1 text-left text-xs hover:border-slate-600"
+                    onClick={() => {
+                      setEvidenceId(String(unit.evidence_id));
+                      setSelectedUnit(unit);
+                    }}
+                    type="button"
+                  >
+                    <span className="font-mono text-sky-300">#{unit.evidence_id}</span>{" "}
+                    <span className="text-slate-300">
+                      {unit.document_title ?? "unknown document"}
+                    </span>
+                    {unit.doc_type ? (
+                      <span className="text-slate-500"> · {unit.doc_type}</span>
+                    ) : null}
+                    {unit.external_research ? (
+                      <span className="text-violet-300"> · external research</span>
+                    ) : null}
+                    <span className="block text-slate-500">
+                      {locatorChips(unit.locator, unit.locator_type).join(" · ")}
+                    </span>
+                    <span className="mt-0.5 block text-slate-400">{unit.snippet}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-xs text-slate-500">
+              No evidence matches that text for this product.
+            </p>
+          )
+        ) : null}
+      </div>
+
       {note ? (
         <p className="mt-2 text-xs text-emerald-300">{note}</p>
       ) : null}
@@ -1230,7 +1463,12 @@ export default function EvidencePage() {
           <em>Supplier-declared</em>, depending on whether it speaks for the product or only for the
           supplier&apos;s material — a machine-extracted claim appears nowhere on it.
         </p>
-        <ClaimsExplorer claims={claims} loading={loading} initialClaimId={initialClaimId} />
+        <ClaimsExplorer
+          claims={claims}
+          initialClaimId={initialClaimId}
+          loading={loading}
+          onChanged={load}
+        />
       </section>
 
       <section className="mt-10 max-w-5xl">

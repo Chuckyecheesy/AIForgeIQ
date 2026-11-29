@@ -702,3 +702,32 @@ The card labels use the same humanised field names as the value rows, with acron
 **Docs updated:** `specs/api-specification.md` (new `GET /api/claim-conflicts` row; `fields`/`scopes` on the product summary). `specs/frontend-specification.md` already specifies these controls, so it needed no change.
 
 **Checks (2026-11-29):** `cd backend && uv run pytest -q` → **241 passed** (exit 0), including the new `tests/test_review_surface_api.py` (vocabulary, manual entry over the served fields, and open-conflict listing → resolve → empty listing against a conflict produced by real ingestion); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → compiled, 7/7 pages. The UI was not clicked through in a browser.
+
+## D-051 — Manual claims cite the product's own evidence: ingested documents or web research
+
+**Date:** 2026-11-29. **Fixes:** manual claim entry accepted only a typed evidence-unit id, so the operator had no way to find the passage to cite; and the rule that a manual claim may cite either an ingested document or a web-research source was implicit.
+
+**Logic (the note this entry exists for):**
+1. **One evidence store, two sources.** Web research is ingested as a document with `doc_type="web_research"` and its pages become immutable evidence units exactly like PDF/XLSX pages. A manual claim therefore cites an `evidence.id` from either source, and provenance (document version, locator, hash, verbatim text) is identical.
+2. **The picker reads stored evidence, not the retrieval index.** `GET /api/evidence?product_id=&q=&limit=` joins `evidence → document_versions → documents`, scopes to the product, and filters `evidence.text` when `q` is given. It does not call Standard RAG: the question is "which passage did I read?", not "which passages rank for a query", and it must work for a version whose ingest has not yet flipped to `complete` (indexed only after `linking`). The snippet is centred on the match so a page-sized unit shows why it matched.
+3. **Scope is the product's corpus.** Documents are selected by `documents.product_id`; another product's evidence never appears, so a claim cannot borrow a different product's passage. A document uploaded without a product link is not offered (and remains reachable by typed id, which `manual_entry` already accepts).
+4. **External support is labelled, not excluded.** `external_research` is true for `web_research`; the form marks it and restates that a block cannot publish on external research alone. The picker never auto-selects a unit: no link means an uncited operator assertion, which the publish gate counts as uncited rather than as internal support.
+5. **The id field stays.** The picker fills the same evidence-unit id the API takes; a reviewer arriving from `/change` or `/evidence` can still type the id directly.
+
+**Docs/API:** `specs/api-specification.md` (`GET /api/evidence`), `specs/frontend-specification.md` (manual-entry bullet). Tests: `tests/test_evidence_picker_api.py` — product scoping (two products, distinct bytes), text filter with a match-centred snippet, the external flag, and a manual claim citing a picked unit.
+
+**Checks (2026-11-29):** `cd backend && uv run pytest -q` → **245 passed** (exit 0); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → 7/7 pages. The picker was not clicked through in a browser.
+
+## D-052 — The claim and its evidence each have a human accept/reject step
+
+**Date:** 2026-11-29. **Verified, then completed:** the claim loop existed server-side (`approve` → `verified`, `reject` with a required reason → `rejected`, history + audit row, rejected claims never re-approved), but the UI only exposed those actions inside reconciliation cards. A claim with no reconciliation assessment — the first claim for a field, a manual claim, a research claim — had no accept/reject control anywhere, even though its passages were shown. And `specs/rag-pipeline.md` promised "operator decisions write `claim_evidence.assessment` overrides" while no endpoint wrote that column.
+
+**Decision:**
+1. **Claim decision lives with the claim.** `ClaimDetail` now carries Approve and Reject (reason required, disabled without it). Approve flips the claim to `verified`; Reject flips it to `rejected`, is final for that claim (a replacement is a new claim, `409` otherwise), and keeps both in `claim_status_history` and `approval_records`.
+2. **Evidence is judged separately, per link.** `POST /api/claims/{id}/evidence/{evidence_id}/assessment` sets `claim_evidence.assessment` to `supports | contradicts | insufficient` with `assessed_by` = the operator and `assessment_meta.previous_assessment` preserved. A non-supporting verdict requires a reason and returns a **verified** claim to `needs_review` (history code `evidence_assessment_override`), so a published value cannot keep resting on support a person has withdrawn. Confirming `supports` never verifies the claim by itself — only the claim decision does.
+3. **Agent actors are refused** on both paths (`ensure_human_actor`), matching AT-016.
+4. **The UI shows the material before the decision:** value, status, scope, origin, and for every unit the document, version, locator chips, hash, the RuleGrader assessment with `assessed_by`, and the verbatim passage with the matched value marked. The reason field is shared: it is required for Reject and for a non-supporting passage verdict.
+
+**Docs/API:** `specs/api-specification.md` (new assessment row), `specs/frontend-specification.md` (claim-detail decision + passage judgment). Tests: `tests/test_claim_evidence_loop.py` (approve; blank reject 400; reject then approve 409; blank non-support 400; withdrawn support flips a verified claim to `needs_review` with the history code; supports does not verify; agent 403).
+
+**Checks (2026-11-29):** `cd backend && uv run pytest -q` → **247 passed** (exit 0); `uv run ruff check .` → clean; `cd frontend && npm run lint` → clean; `npm run build` → 7/7 pages. The controls were not clicked through in a browser.

@@ -297,6 +297,20 @@ export type UploadResult =
       change_event_id?: number;
     };
 
+/** One evidence unit a manual claim may cite (`GET /api/evidence`). */
+export type EvidenceOption = {
+  evidence_id: number;
+  document_id: number;
+  document_title: string | null;
+  doc_type: string | null;
+  version_id: number;
+  version_no: number;
+  locator_type: string | null;
+  locator: Record<string, unknown>;
+  snippet: string;
+  external_research: boolean;
+};
+
 /** One open conflict group (`GET /api/claim-conflicts`). */
 export type ClaimConflictRow = {
   id: number;
@@ -584,6 +598,13 @@ export const api = {
     if (options?.confirmAsNewVersion) body.append("confirm_as_new_version", "true");
     return callMultipart<UploadResult>("/api/documents/upload", body);
   },
+  evidence: (params?: { q?: string; productId?: number; limit?: number }) => {
+    const search = new URLSearchParams();
+    if (params?.q) search.set("q", params.q);
+    search.set("product_id", String(params?.productId ?? PRODUCT_ID));
+    search.set("limit", String(params?.limit ?? 20));
+    return call<{ evidence_units: EvidenceOption[] }>(`/api/evidence?${search.toString()}`);
+  },
   createClaim: (body: {
     product_id: number;
     field_key: string;
@@ -637,6 +658,18 @@ export const api = {
     }),
   claimAction: (claimId: number, action: string, body: unknown) =>
     post<Claim>(`/api/claims/${claimId}/${action}`, body),
+  assessEvidence: (
+    claimId: number,
+    evidenceId: number,
+    body: { assessment: string; reason?: string; actor?: string },
+  ) =>
+    post<{
+      claim_id: number;
+      evidence_id: number;
+      assessment: string;
+      assessed_by: string | null;
+      claim_status: string;
+    }>(`/api/claims/${claimId}/evidence/${evidenceId}/assessment`, body),
   approveCalculation: (calculationId: number) =>
     post<Calculation>(`/api/calculations/${calculationId}/approve`, {
       actor: "operator",

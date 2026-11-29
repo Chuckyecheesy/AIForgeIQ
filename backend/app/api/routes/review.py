@@ -36,6 +36,12 @@ class ActionRequest(BaseModel):
     human_name: str | None = None
 
 
+class EvidenceAssessmentRequest(BaseModel):
+    assessment: str
+    reason: str | None = None
+    actor: str | None = None
+
+
 class ConflictResolutionRequest(BaseModel):
     approved_claim_id: int
     rejected_claim_ids: list[int] = Field(default_factory=list)
@@ -169,6 +175,38 @@ def defer_claim(request: Request, claim_id: int, body: ActionRequest | None = No
             session, claim_id, reason, actor=actor, human_name=human_name
         )
         return JSONResponse(review.serialize_claim(session, claim))
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
+@router.post("/api/claims/{claim_id}/evidence/{evidence_id}/assessment")
+def assess_claim_evidence(
+    request: Request,
+    claim_id: int,
+    evidence_id: int,
+    body: EvidenceAssessmentRequest,
+):
+    session = request.app.state.session_factory()
+    try:
+        link, claim = review.assess_claim_evidence(
+            session,
+            claim_id,
+            evidence_id,
+            assessment=body.assessment,
+            reason=body.reason,
+            actor=body.actor,
+        )
+        return JSONResponse(
+            {
+                "claim_id": claim.id,
+                "evidence_id": link.evidence_id,
+                "assessment": link.assessment,
+                "assessed_by": link.assessed_by,
+                "claim_status": claim.status,
+            }
+        )
     except review.ReviewError as exc:
         return _error(exc)
     finally:

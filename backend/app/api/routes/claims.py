@@ -133,6 +133,78 @@ def _claim_payload(
     }
 
 
+def _passage_preview(text: str | None, needle: str = "") -> str:
+    """Opening snippet, centred on the search hit when there is one.
+
+    A page-sized unit can carry the match far past the preview window; the
+    picker must show why a result matched, not just its first characters.
+    """
+    collapsed = " ".join((text or "").split())
+    if not collapsed:
+        return ""
+    hit = collapsed.lower().find(needle.lower()) if needle else -1
+    start = hit - PREVIEW_CHARS // 2 if hit > PREVIEW_CHARS // 2 else 0
+    window = collapsed[start : start + PREVIEW_CHARS]
+    return (
+        ("…" if start > 0 else "")
+        + window
+        + ("…" if start + PREVIEW_CHARS < len(collapsed) else "")
+    )
+
+
+@router.get("/api/evidence")
+def pick_product_evidence(
+    request: Request,
+    product_id: int | None = Query(default=None),
+    q: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    """Evidence units a manual claim may cite (D-051).
+
+    Scope is the product's own corpus: its ingested documents **and** the
+    web-research documents stored for it. Both are immutable evidence rows, so
+    a manual claim cites a passage either way; ``external_research`` tells the
+    reviewer that a block cannot publish on that support alone.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        statement = (
+            select(Evidence, DocumentVersion, Document)
+            .join(DocumentVersion, Evidence.document_version_id == DocumentVersion.id)
+            .join(Document, DocumentVersion.document_id == Document.id)
+        )
+        if product_id is not None:
+            statement = statement.where(Document.product_id == int(product_id))
+        needle = q.strip()
+        if needle:
+            statement = statement.where(Evidence.text.ilike(f"%{needle}%"))
+        rows = session.execute(
+            statement.order_by(Evidence.id.desc()).limit(limit)
+        ).all()
+        return {
+            "evidence_units": [
+                {
+                    "evidence_id": evidence.id,
+                    "document_id": document.id,
+                    "document_title": document.title,
+                    "doc_type": document.doc_type,
+                    "version_id": version.id,
+                    "version_no": version.version_no,
+                    "locator_type": evidence.locator_type,
+                    "locator": evidence.locator
+                    if isinstance(evidence.locator, dict)
+                    else {},
+                    "snippet": _passage_preview(evidence.text, needle),
+                    "external_research": document.doc_type
+                    == EXTERNAL_RESEARCH_DOC_TYPE,
+                }
+                for evidence, version, document in rows
+            ]
+        }
+    finally:
+        session.close()
+
+
 @router.get("/api/products/{product_id}/claims")
 def list_claims(
     request: Request,
