@@ -193,16 +193,28 @@ jobs:
             # deploy keeps the $LATEST behaviour, and the convergence check
             # below still waits for the new build to answer.
             if [ -n "${API_ALIAS:-}" ] && [ "$name" = "api" ]; then
+              # Record what a rollback would restore *before* anything moves
+              # (D-102): the gates below run after the shift, so a build that
+              # fails them is already the one a repointed API Gateway serves.
+              # `none` means this run is creating the alias.
+              echo "ALIAS_FUNCTION=$fn" >> "$GITHUB_ENV"
+              prev="$(aws lambda get-alias --function-name "$fn" --name "$API_ALIAS" \
+                --query FunctionVersion --output text 2>/dev/null || true)"
+              echo "ALIAS_PREV_VERSION=${prev:-none}" >> "$GITHUB_ENV"
               version="$(aws lambda publish-version --function-name "$fn" \
                 --query Version --output text)"
-              if aws lambda get-alias --function-name "$fn" --name "$API_ALIAS" >/dev/null 2>&1; then
+              if [ -n "${prev:-}" ]; then
                 aws lambda update-alias --function-name "$fn" --name "$API_ALIAS" \
                   --function-version "$version" --query '{Alias:AliasName,Version:FunctionVersion}' --output json
               else
                 aws lambda create-alias --function-name "$fn" --name "$API_ALIAS" \
                   --function-version "$version" --query '{Alias:AliasName,Version:FunctionVersion}' --output json
               fi
-              echo "$fn: alias $API_ALIAS -> version $version (one-time: API Gateway must target the alias ARN, see specs/v1/lambda-s3-setup.md §14)"
+              {
+                echo "ALIAS_MOVED=1"
+                echo "ALIAS_MOVED_VERSION=$version"
+              } >> "$GITHUB_ENV"
+              echo "$fn: alias $API_ALIAS -> version $version (rollback target: ${prev:-none}; one-time: API Gateway must target the alias ARN, see specs/v1/lambda-s3-setup.md §14)"
             fi
             aws lambda get-function-configuration --function-name "$fn" \
               --query '{Handler:Handler,CodeSize:CodeSize,State:State,LastUpdateStatus:LastUpdateStatus}' \
@@ -275,6 +287,64 @@ jobs:
             exit 1
           fi
           echo "operator routes refuse an unauthenticated call with 401"
+          # Reached only when both gates passed. The rollback step keys on this so
+          # an unrelated later failure cannot undo a good release (D-102).
+          echo "GATE_PASSED=1" >> "$GITHUB_ENV"
+
+      - name: Move the alias back when the gate failed
+        # D-102. The alias is shifted immediately after the version is published,
+        # so a build that then fails convergence or the auth check is already the
+        # one a repointed API Gateway would serve. This step puts the previous
+        # version back and waits until the edge stops reporting the failed build,
+        # so a red run leaves the same code serving as before it started.
+        if: failure()
+        env:
+          DOMAIN: ${{ vars.DISTRIBUTION_DOMAIN }}
+          API_ALIAS: ${{ vars.API_ALIAS }}
+          API_FUNCTION: ${{ vars.API_FUNCTION }}
+        run: |
+          set -euo pipefail
+          if [ "${ALIAS_MOVED:-}" != "1" ]; then
+            echo "no alias shift happened in this run — nothing to roll back"
+            exit 0
+          fi
+          fn="${ALIAS_FUNCTION:-$API_FUNCTION}"
+          if [ "${GATE_PASSED:-}" = "1" ]; then
+            echo "the build passed both gates; a later step failed, so $fn:$API_ALIAS stays on version ${ALIAS_MOVED_VERSION}"
+            exit 0
+          fi
+          echo "::error::the gate failed after $API_ALIAS moved to version ${ALIAS_MOVED_VERSION}"
+          if [ -z "${ALIAS_PREV_VERSION:-}" ] || [ "$ALIAS_PREV_VERSION" = "none" ]; then
+            # Nothing to restore: this run created the alias. Deleting it would
+            # break a repointed integration, so leave it and say what to do.
+            echo "::error::this run created $fn:$API_ALIAS, so there is no earlier version to restore, and it still names ${ALIAS_MOVED_VERSION}"
+            echo "before traffic uses the alias, point it at a version that passed the gate:"
+            echo "  aws lambda update-alias --function-name $fn --name $API_ALIAS --function-version <good-version>"
+            exit 0
+          fi
+          aws lambda update-alias --function-name "$fn" --name "$API_ALIAS" \
+            --function-version "$ALIAS_PREV_VERSION" \
+            --query '{Alias:AliasName,Version:FunctionVersion}' --output json
+          echo "build ${GITHUB_SHA} failed its gate; $fn:$API_ALIAS restored to version $ALIAS_PREV_VERSION"
+          # Containers of the failed version finish their turn before the edge
+          # reports the restored build; that is the evidence this worked.
+          got=""
+          for attempt in $(seq 1 12); do
+            body="$(curl -sS "https://$DOMAIN/api/health" || true)"
+            got="$(printf '%s' "$body" | jq -r '.build // empty' 2>/dev/null || true)"
+            echo "attempt $attempt after rollback: live build '${got:-<none>}'"
+            if [ "$got" != "$GITHUB_SHA" ]; then
+              break
+            fi
+            sleep 5
+          done
+          {
+            echo "### Rolled back"
+            echo
+            echo "\`${GITHUB_SHA}\` failed the gate; \`$fn:$API_ALIAS\` was moved back to version \`${ALIAS_PREV_VERSION}\`."
+            echo
+            echo "Last health: \`${got:-<none>}\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Put the live URLs in the run summary
         env:

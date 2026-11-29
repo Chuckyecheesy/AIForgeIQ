@@ -481,7 +481,7 @@ Deploying code does not publish a passport and does not change any Lambda config
 
 1. Merge the change (CI must be green; `deploy.yml` refuses any ref other than `main`).
 2. Actions → **Deploy** → *Run workflow*, target `all` (or `frontend`, `api`, `ingest`). Equivalent: `gh workflow run Deploy -f target=all`.
-3. That is the whole procedure. The run builds and stamps both packages, builds the export with `/version.json`, uploads and invalidates, publishes a Lambda version and moves `live`, then refuses to finish until `/api/health` reports **that commit** with `provider=configured`, and an unauthenticated operator route answers `401`. A run that cannot reach that state fails and prints the live health body.
+3. That is the whole procedure. The run builds and stamps both packages, builds the export with `/version.json`, uploads and invalidates, publishes a Lambda version and moves `live`, then refuses to finish until `/api/health` reports **that commit** with `provider=configured`, and an unauthenticated operator route answers `401`. A run that cannot reach that state fails, prints the live health body, and — when `API_ALIAS` is set — moves the alias back to the version that was serving before it started (D-102).
 
 No console editing, no manual cache invalidation, no version bump, no `add-permission`, no integration edits.
 
@@ -496,7 +496,7 @@ Both should equal `git rev-parse HEAD` on `main`. An open tab compares the same 
 
 **Rollback.**
 
-- **API, after the alias is in the request path:** `aws lambda update-alias --function-name aiforgeiq-api --name live --function-version <previous>` — seconds, no rebuild, no console.
+- **API, after the alias is in the request path — automatic (D-102):** the deploy records the alias's version before shifting it, and if the convergence or auth gate then fails it moves `live` back itself, polls `/api/health` until the edge stops reporting the failed commit, and writes a "Rolled back" block into the run summary. A red run therefore leaves the previous version serving without anyone acting. The manual form, for a rollback the workflow cannot know about, is `aws lambda update-alias --function-name aiforgeiq-api --name live --function-version <previous>` — seconds, no rebuild, no console. If a run created the alias for the first time, there is no previous version and the step refuses to delete it (that would break a repointed integration); it prints the exact `update-alias` to use instead.
 - **API, before that repoint (traffic still on `$LATEST`):** revert the commit and run **Deploy** again; the convergence gate turns a broken release red instead of green, so it cannot be mistaken for success.
 - **Frontend:** revert and run **Deploy**; `_next/static` is content-hashed and immutable, so the previous export is fully restorable, and HTML/`version.json` are revalidated on every request.
 
