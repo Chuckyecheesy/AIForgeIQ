@@ -71,21 +71,19 @@ jobs:
             echo "Live site: https://${{ vars.DISTRIBUTION_DOMAIN }}/"
             echo
             echo "API health: https://${{ vars.DISTRIBUTION_DOMAIN }}/api/health"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "### Deploy \`${{ inputs.target }}\` from \`${GITHUB_REF}\`" >> "$GITHUB_STEP_SUMMARY"
 
   frontend:
     name: frontend → S3 + CloudFront
     needs: guard
     if: ${{ inputs.target == 'all' || inputs.target == 'frontend' }}
-    # The `production` environment is what puts the clickable link on the run
-    # page: GitHub shows a "View deployment" button from `environment.url`, and
-    # records the deployment under the repository's Deployments. The environment
-    # is created on first use with no protection rules; add approvals there if
-    # the site ever needs a manual gate.
-    environment:
-      name: production
-      url: ${{ vars.DISTRIBUTION_DOMAIN != '' && format('https://{0}/', vars.DISTRIBUTION_DOMAIN) || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+    # Deliberately no `environment:` here. Declaring one rewrites the OIDC `sub`
+    # to `repo:<owner>@<id>/<repo>@<id>:environment:<name>` — no ref — so the
+    # role's trust policy stops matching and every deploy is denied (the run that
+    # proved it: 46275353359). It would also make that subject reachable from any
+    # branch that declares the same environment. The URL is surfaced in the run
+    # summary instead, which needs no extra AWS trust.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -135,7 +133,7 @@ jobs:
             echo "| Operator dashboard | https://$DOMAIN/ |"
             echo "| Public passport | https://$DOMAIN/passport/?public_id=<id> |"
             echo "| API health | https://$DOMAIN/api/health |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   lambdas:
     name: packages → Lambda
@@ -223,4 +221,4 @@ jobs:
             echo "| --- | --- |"
             echo "| Operator dashboard | https://$DOMAIN/ |"
             echo "| API health | https://$DOMAIN/api/health |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
