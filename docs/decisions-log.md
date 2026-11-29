@@ -932,3 +932,18 @@ The card labels use the same humanised field names as the value rows, with acron
 **Verification:** `Base.metadata.sorted_tables` prints all 19 tables with no warning; a fresh database runs `alembic upgrade head` with no warning and `alembic check` reports "No new upgrade operations detected"; `uv run ruff check .` clean; full suite and `scripts/demo.sh` green (below).
 
 **Docs/specs:** `specs/v1/production-architecture.md` (§V1.1a progress), `specs/v1/v1.0-decision-brief.md` (D2 prerequisite marked fixed), `backend/app/models.py`, `tests/test_v11_enforced_mode.py`.
+
+## D-066 — D2 is Supabase Pro (owner override of the brief's Neon recommendation)
+
+**Date:** 2026-11-29. **V1.0 decision, recorded during brief review.** The owner selected Supabase for managed Postgres, overriding the brief's Neon Launch recommendation. This records the choice and its constraints; no code, dependency or account was touched.
+
+**Decision:**
+1. **Supabase Pro ($25/month), not Free.** The Free tier pauses a project after seven days of inactivity, which disqualifies it as a preview or demo environment; Pro includes daily backups retained for seven days, 8 GB disk per project and the pooler.
+2. **Two connection paths.** The Lambda application connects through Supavisor's transaction-mode pooler; Alembic migrations use the direct/session connection. Transaction pooling does not preserve the session-level behaviour migrations depend on and needs care with prepared statements, so migrations must not run through the pooled port.
+3. **RLS stays a follow-on.** Supabase exposes Postgres RLS directly, but the prerequisite is unchanged: denormalize `tenant_id` onto tenant-owned tables and set `app.tenant_id` per transaction. The vendor does not remove that work.
+4. **Migration rehearsal is weaker than the alternative.** Neon's copy-on-write branches were the reason for that recommendation; with Supabase, rehearsal runs against a throwaway project or a restored backup. The Alembic cycle fix (D-065) and the tenant-scoped `document_versions.sha256` uniqueness remain the first migration tasks.
+5. **D1, D3, D4 and D5 remain open.** D2 was the only row decided here.
+
+**Why the override is recorded rather than debated:** the two managed options differ by about $5/month at pilot size and both satisfy the boundary (SQLAlchemy behind a connection string, no vendor API in business logic). The owner's vendor preference is the deciding factor, and the constraints above are what keeps the choice reversible.
+
+**Docs/specs:** `specs/v1/v1.0-decision-brief.md` (D2 recommendation and sign-off row).
