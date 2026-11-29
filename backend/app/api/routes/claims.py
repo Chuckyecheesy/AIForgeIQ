@@ -25,6 +25,11 @@ router = APIRouter()
 
 # How much of each cited passage the review surface shows next to a claim.
 PREVIEW_CHARS = 160
+# A unit at or under this length is a line or a cell, not a page.
+SHORT_UNIT_CHARS = 120
+# The picker ranks a bounded window of matches, not the whole corpus.
+_SORT_WINDOW_FACTOR = 5
+_SORT_WINDOW_CAP = 200
 
 
 def _iso(value):
@@ -142,23 +147,110 @@ def _claim_payload(
     }
 
 
-def _passage_preview(text: str | None, needle: str = "") -> str:
-    """Opening snippet, centred on the search hit when there is one.
+def _collapse(text: str | None) -> str:
+    return " ".join((text or "").split())
 
-    A page-sized unit can carry the match far past the preview window; the
-    picker must show why a result matched, not just its first characters.
+
+# Sentence and line boundaries: the unit to cite is the one that holds the hit.
+_BOUNDARIES = ".\n!?;"
+
+
+def _is_boundary(raw: str, index: int) -> bool:
+    """A sentence terminator, not the dot inside a number like ``1.0``."""
+    return raw[index] in _BOUNDARIES and (
+        index + 1 >= len(raw) or raw[index + 1].isspace()
+    )
+
+
+def _line_bounds(raw: str, hit: int) -> tuple[int, int]:
+    """The sentence (or line) around ``hit``, in the stored text's own offsets."""
+    start = hit
+    while start > 0 and raw[start - 1] != "\n" and not _is_boundary(raw, start - 1):
+        start -= 1
+    end = hit
+    while end < len(raw):
+        if raw[end] == "\n":
+            end += 1
+            break
+        if _is_boundary(raw, end):
+            end += 1  # keep the terminator
+            break
+        end += 1
+    return start, end
+
+
+def _word_start(raw: str, index: int) -> int:
+    """Step back to a word boundary, so an excerpt never opens mid-word.
+
+    Only whitespace ends a word here: ``0.5`` and ``(Quebec)`` are tokens, so a
+    period inside a number is not a place to start a citation.
     """
-    collapsed = " ".join((text or "").split())
+    index = max(0, min(index, len(raw)))
+    while index > 0 and not raw[index - 1].isspace():
+        index -= 1
+    return index
+
+
+def _word_end(raw: str, index: int) -> int:
+    index = max(0, min(index, len(raw)))
+    while index < len(raw) and not raw[index].isspace():
+        index += 1
+    return index
+
+
+def _passage_excerpt(text: str | None, needle: str = "") -> str:
+    """The line or sentence carrying the match — the part worth citing.
+
+    A page-sized unit spends most of its text on the rest of the page, so a
+    window panned over the whole unit pasted boilerplate into the citation
+    (D-106). The excerpt is a contiguous slice of the stored passage, cut at
+    the sentence or line that holds the hit and trimmed at a word boundary only
+    when that is still longer than ``PREVIEW_CHARS``. It is never reworded;
+    ``…`` marks a slice that continues.
+    """
+    raw = text or ""
+    collapsed = _collapse(raw)
     if not collapsed:
         return ""
-    hit = collapsed.lower().find(needle.lower()) if needle else -1
-    start = hit - PREVIEW_CHARS // 2 if hit > PREVIEW_CHARS // 2 else 0
-    window = collapsed[start : start + PREVIEW_CHARS]
-    return (
-        ("…" if start > 0 else "")
-        + window
-        + ("…" if start + PREVIEW_CHARS < len(collapsed) else "")
+    hit = raw.lower().find(needle.lower()) if needle else -1
+    if hit < 0:
+        # No query, or no hit in this unit: the opening is all there is to show.
+        return collapsed[:PREVIEW_CHARS] + ("…" if len(collapsed) > PREVIEW_CHARS else "")
+    start, end = _line_bounds(raw, hit)
+    if len(_collapse(raw[start:end])) > PREVIEW_CHARS:
+        # The sentence itself is a page: keep the window around the hit, but
+        # land on word boundaries.
+        half = PREVIEW_CHARS // 2
+        start = _word_start(raw, hit - half)
+        end = _word_end(raw, hit + len(needle) + half)
+    return ("…" if start > 0 else "") + _collapse(raw[start:end]) + (
+        "…" if end < len(raw) else ""
     )
+
+
+def _match_order(text: str | None, needle: str, evidence_id: int) -> tuple[int, int, int]:
+    """Which candidate is the stronger citation, deterministically (D-106).
+
+    0 the unit *is* the value (a spreadsheet cell), 1 a unit that opens with it
+    (a labelled line), 2 a short line that contains it, 3 a page or drawing
+    that merely contains it, 4 no hit at all. Shorter units win inside a tier,
+    and the newest id breaks the remaining ties — so an exact cell is offered
+    before the page that happens to mention it.
+    """
+    body = _collapse(text)
+    low = body.lower()
+    hit = low.find(needle.lower()) if needle else -1
+    if hit < 0:
+        tier = 4
+    elif hit == 0 and low.strip(" .:;,") == needle.lower().strip(" .:;,"):
+        tier = 0
+    elif hit == 0:
+        tier = 1
+    elif len(body) <= SHORT_UNIT_CHARS:
+        tier = 2
+    else:
+        tier = 3
+    return (tier, len(body), -evidence_id)
 
 
 @router.get("/api/evidence")
@@ -197,11 +289,27 @@ def pick_product_evidence(
         needle = q.strip()
         if needle:
             statement = statement.where(Evidence.text.ilike(f"%{needle}%"))
+        window = min(limit * _SORT_WINDOW_FACTOR, _SORT_WINDOW_CAP)
         rows = session.execute(
-            statement.order_by(Evidence.id.desc()).limit(limit)
+            statement.order_by(Evidence.id.desc()).limit(window)
         ).all()
-        return {
-            "evidence_units": [
+        # No query means browsing, not matching: newest first stays the order.
+        ranked = (
+            sorted(rows, key=lambda row: _match_order(row[0].text, needle, row[0].id))
+            if needle
+            else rows
+        )
+        units: list[dict] = []
+        seen: set[tuple[int, str]] = set()
+        for evidence, version, document in ranked:
+            snippet = _passage_excerpt(evidence.text, needle)
+            # The same sentence from another version of the same document is not
+            # a second choice: the ranked order already put the newest first.
+            key = (document.id, snippet.strip("…").strip().lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            units.append(
                 {
                     "evidence_id": evidence.id,
                     "document_id": document.id,
@@ -213,13 +321,14 @@ def pick_product_evidence(
                     "locator": evidence.locator
                     if isinstance(evidence.locator, dict)
                     else {},
-                    "snippet": _passage_preview(evidence.text, needle),
+                    "snippet": snippet,
                     "external_research": document.doc_type
                     == EXTERNAL_RESEARCH_DOC_TYPE,
                 }
-                for evidence, version, document in rows
-            ]
-        }
+            )
+            if len(units) >= limit:
+                break
+        return {"evidence_units": units}
     finally:
         session.close()
 

@@ -819,6 +819,7 @@ function ClaimDetail({
           <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
             {evidenceOptions.map((option) => {
               const picked = pendingEvidence.includes(option.evidence_id);
+              const where = locatorChips(option.locator ?? {}, option.locator_type);
               return (
                 <li key={option.evidence_id}>
                   <button
@@ -838,6 +839,7 @@ function ClaimDetail({
                   >
                     <span className="block">
                       #{option.evidence_id} · {option.document_title}
+                      {where.length ? ` · ${where.slice(0, 3).join(" · ")}` : ""}
                       {option.external_research ? " · external research" : ""}
                     </span>
                     <span className="mt-0.5 block text-slate-500">{option.snippet}</span>
