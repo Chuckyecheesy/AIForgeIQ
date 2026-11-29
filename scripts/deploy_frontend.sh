@@ -58,7 +58,7 @@ aws s3 sync "$OUT" "s3://$BUCKET" --delete \
 #    this pass only updates metadata on keys that already exist.
 aws s3 cp "$OUT" "s3://$BUCKET" --recursive \
   --cache-control "public,max-age=0,must-revalidate" \
-  --exclude "*" --include "*.html" --include "*.txt" $DRY
+  --exclude "*" --include "*.html" --include "*.txt" --include "version.json" $DRY
 
 if [[ "$DRY_RUN" == "1" ]]; then
   printf 'dry run: no objects uploaded, no invalidation issued\n'
@@ -73,4 +73,28 @@ printf 'invalidation %s issued for /*\n' "$INVALIDATION"
 DOMAIN="$(aws cloudfront get-distribution --id "$DISTRO" \
   --query 'Distribution.DomainName' --output text)"
 printf 'live at  https://%s/\n' "$DOMAIN"
+
+# The deployment URL must recognise this build — not keep serving the previous
+# export while the invalidation settles. `/version.json` is written by
+# `scripts/build_frontend.sh` and revalidated on every request, so this is the
+# same fact a stale tab checks before it reloads (D-101). A deploy that cannot
+# converge fails here instead of looking successful.
+if [[ -n "${BUILD_SHA:-}" && "$DRY_RUN" != "1" ]]; then
+  printf 'waiting for the edge to report build %s\n' "$BUILD_SHA"
+  SEEN=""
+  for attempt in $(seq 1 12); do
+    SEEN="$(curl -sS "https://$DOMAIN/version.json?ts=$(date +%s)" 2>/dev/null || true)"
+    if printf '%s' "$SEEN" | grep -Fq "\"build\": \"$BUILD_SHA\""; then
+      printf 'edge is serving build %s (after %ss)\n' "$BUILD_SHA" "$((attempt * 5))"
+      break
+    fi
+    sleep 5
+  done
+  if ! printf '%s' "$SEEN" | grep -Fq "\"build\": \"$BUILD_SHA\""; then
+    printf 'refusing: the edge never served build %s; last /version.json: %s\n' \
+      "$BUILD_SHA" "${SEEN:-<no response>}" >&2
+    exit 1
+  fi
+fi
+
 printf 'check:   curl -s -o /dev/null -w "%%{http_code}\\n" https://%s/api/health\n' "$DOMAIN"

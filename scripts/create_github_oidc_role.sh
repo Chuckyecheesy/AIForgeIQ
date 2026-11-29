@@ -112,10 +112,13 @@ aws iam put-role-policy --role-name "$ROLE" --policy-name "${ROLE}-access" \
   "Action":["cloudfront:CreateInvalidation","cloudfront:GetInvalidation","cloudfront:GetDistribution"],
   "Resource":"arn:aws:cloudfront::$ACCOUNT:distribution/$DISTRIBUTION_ID"},
  {"Sid":"UpdateFunctions","Effect":"Allow",
-  "Action":["lambda:GetFunction","lambda:GetFunctionConfiguration","lambda:UpdateFunctionCode"],
+  "Action":["lambda:GetFunction","lambda:GetFunctionConfiguration","lambda:UpdateFunctionCode",
+            "lambda:PublishVersion","lambda:GetAlias","lambda:CreateAlias","lambda:UpdateAlias"],
   "Resource":[
     "arn:aws:lambda:*:$ACCOUNT:function:$API_FUNCTION",
-    "arn:aws:lambda:*:$ACCOUNT:function:$INGEST_FUNCTION"
+    "arn:aws:lambda:*:$ACCOUNT:function:$API_FUNCTION:*",
+    "arn:aws:lambda:*:$ACCOUNT:function:$INGEST_FUNCTION",
+    "arn:aws:lambda:*:$ACCOUNT:function:$INGEST_FUNCTION:*"
   ]}
 ]}
 JSON
@@ -134,6 +137,7 @@ Add to GitHub → Settings → Secrets and variables → Actions:
   var     DISTRIBUTION_ID     $DISTRIBUTION_ID
   var     API_FUNCTION        $API_FUNCTION
   var     INGEST_FUNCTION     $INGEST_FUNCTION
+  var     API_ALIAS           live   (optional; publish-version + atomic alias shift, D-101)
   var     DISTRIBUTION_DOMAIN dxxxxxxxxxxxxx.cloudfront.net  (no scheme; the smoke test's host)
   var     NEXT_PUBLIC_SUPABASE_URL                 https://<ref>.supabase.co
   var     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY     <publishable key>  (inlined into the bundle)

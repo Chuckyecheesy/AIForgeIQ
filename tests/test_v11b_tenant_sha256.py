@@ -43,7 +43,14 @@ def _auth(token: str) -> dict:
 
 @pytest.fixture
 def client():
-    app = create_app(Settings(_env_file=None, tenancy_mode="enforced"))
+    # Enforced mode pairs with a provider (D-100); the resolver below is local.
+    app = create_app(
+        Settings(
+            _env_file=None,
+            tenancy_mode="enforced",
+            supabase_url="https://example.supabase.co",
+        )
+    )
     app.state.principal_resolver = build_resolver(app.state.session_factory, _verify)
     with TestClient(app) as test_client:
         yield test_client

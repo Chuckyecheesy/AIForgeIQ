@@ -105,6 +105,7 @@ jobs:
         # them (`REQUIRE_AUTH=1`) rather than deploying a signed-out site.
         env:
           REQUIRE_AUTH: "1"
+          BUILD_SHA: ${{ github.sha }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
         run: bash scripts/build_frontend.sh
@@ -117,6 +118,7 @@ jobs:
 
       - name: Sync and invalidate
         env:
+          BUILD_SHA: ${{ github.sha }}
           FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
           DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
         run: bash scripts/deploy_frontend.sh
@@ -170,6 +172,7 @@ jobs:
           DOCS_BUCKET: ${{ vars.DOCS_BUCKET }}
           API_FUNCTION: ${{ vars.API_FUNCTION }}
           INGEST_FUNCTION: ${{ vars.INGEST_FUNCTION }}
+          API_ALIAS: ${{ vars.API_ALIAS }}
           TARGET: ${{ inputs.target }}
           PKGS: ${{ runner.temp }}/pkgs
         run: |
@@ -183,6 +186,24 @@ jobs:
               --query 'FunctionArn' --output text
             # A code update and a config update cannot overlap; wait for it to settle.
             aws lambda wait function-updated --function-name "$fn"
+            # Atomic release (D-101): publish the build as an immutable version
+            # and move the `live` alias to it. Traffic only ever runs a version
+            # the alias names, so a warm container cannot keep serving the
+            # previous build after the release returns. Without API_ALIAS the
+            # deploy keeps the $LATEST behaviour, and the convergence check
+            # below still waits for the new build to answer.
+            if [ -n "${API_ALIAS:-}" ] && [ "$name" = "api" ]; then
+              version="$(aws lambda publish-version --function-name "$fn" \
+                --query Version --output text)"
+              if aws lambda get-alias --function-name "$fn" --name "$API_ALIAS" >/dev/null 2>&1; then
+                aws lambda update-alias --function-name "$fn" --name "$API_ALIAS" \
+                  --function-version "$version" --query '{Alias:AliasName,Version:FunctionVersion}' --output json
+              else
+                aws lambda create-alias --function-name "$fn" --name "$API_ALIAS" \
+                  --function-version "$version" --query '{Alias:AliasName,Version:FunctionVersion}' --output json
+              fi
+              echo "$fn: alias $API_ALIAS -> version $version (one-time: API Gateway must target the alias ARN, see specs/v1/lambda-s3-setup.md §14)"
+            fi
             aws lambda get-function-configuration --function-name "$fn" \
               --query '{Handler:Handler,CodeSize:CodeSize,State:State,LastUpdateStatus:LastUpdateStatus}' \
               --output json
@@ -209,6 +230,51 @@ jobs:
             echo "::error::/api/health answered $code after the deploy"
             exit 1
           fi
+
+      - name: Wait for the new build to be the one answering
+        # `update-function-code` returns before every execution environment has
+        # turned over: a warm container can keep serving the previous build, and
+        # `/api/health` answers 200 from either one. That is how a deploy went
+        # green while the dashboard answered 401 on every call (2026-11-29,
+        # D-100). The package reports the commit it was built from, so this step
+        # finishes only when the edge serves *this* run's build, and it fails
+        # with the live health body when it does not.
+        if: ${{ inputs.target == 'all' || inputs.target == 'api' }}
+        env:
+          DOMAIN: ${{ vars.DISTRIBUTION_DOMAIN }}
+        run: |
+          set -euo pipefail
+          want="$GITHUB_SHA"
+          body=""
+          for attempt in $(seq 1 24); do
+            body="$(curl -sS "https://$DOMAIN/api/health" || true)"
+            got="$(printf '%s' "$body" | jq -r '.build // empty' 2>/dev/null || true)"
+            if [ "$got" = "$want" ]; then
+              echo "build $got is answering after $((attempt * 10))s"
+              break
+            fi
+            echo "attempt $attempt: live build '${got:-<none>}', waiting for $want"
+            sleep 10
+          done
+          got="$(printf '%s' "$body" | jq -r '.build // empty' 2>/dev/null || true)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::the edge never served build $want; last /api/health: $body"
+            exit 1
+          fi
+          # A build that answers but cannot resolve anyone is the failure this
+          # gate exists for: health is deliberately public.
+          tenancy="$(printf '%s' "$body" | jq -r '.auth.tenancy // empty')"
+          provider="$(printf '%s' "$body" | jq -r '.auth.provider // empty')"
+          if [ "$tenancy" != "enforced" ] || [ "$provider" != "configured" ]; then
+            echo "::error::health reports tenancy=$tenancy provider=$provider; a signed-in call would answer 401"
+            exit 1
+          fi
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "https://$DOMAIN/api/products/1")"
+          if [ "$code" != "401" ]; then
+            echo "::error::an operator route answered $code without a token; auth is not enforced"
+            exit 1
+          fi
+          echo "operator routes refuse an unauthenticated call with 401"
 
       - name: Put the live URLs in the run summary
         env:

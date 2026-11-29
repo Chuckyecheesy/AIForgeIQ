@@ -1,6 +1,8 @@
-"""Bounded Change Impact Agent loop.
+"""Bounded Change Impact Agent loop, compiled as a LangGraph ``StateGraph``.
 
-Each iteration is one read-only tool call recorded in ``agent_runs.trace``. A
+Each iteration is one read-only tool call recorded in ``agent_runs.trace``.
+``plan`` asks the planner, ``act`` performs the read, and ``report`` is the run's
+only write — the last node is fixed, so no plan can place a write mid-run. A
 planner (``backend/app/agent/planner.py``) chooses the next tool and observes its
 result: the rule policy under ``LLM_PROFILE=mock|off``, a chat model under
 ``LLM_PROFILE=openrouter``. The run is bounded by
@@ -19,7 +21,9 @@ The loop never approves, publishes or mutates a claim. Applying the report is
 
 from __future__ import annotations
 
+import operator
 from datetime import UTC, datetime
+from typing import Annotated, Any, TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -330,6 +334,130 @@ def close_unfinished_runs(session: Session, change_event_id: int, error: str) ->
     return len(stale)
 
 
+class AgentGraphState(TypedDict):
+    """What flows between the graph's nodes.
+
+    ``trace`` carries an append reducer: a node returns the entries it added and
+    the channel concatenates them, so one iteration cannot erase another's record.
+    The investigation object is the loop's working memory (what it has read),
+    mutated by ``act`` exactly as the hand-written loop mutated it.
+    """
+
+    investigation: InvestigationState
+    trace: Annotated[list[dict], operator.add]
+    step: dict[str, Any] | None
+    report: dict[str, Any] | None
+
+
+def build_graph(
+    *,
+    event: ChangeEvent,
+    tools: ChangeImpactTools,
+    run: AgentRun,
+    session: Session,
+    planner: Planner,
+    budget: int,
+    reads_affordable: int,
+):
+    """Compile the bounded loop: plan → act → plan … or plan → report → END.
+
+    ``plan`` asks the planner for one read-only step, ``act`` performs it and
+    checkpoints the trace, and ``report`` is the run's only write. The budget is
+    the edge out of the loop: once the affordable reads are spent (or the planner
+    finishes), ``plan`` routes to ``report`` with whatever was actually read. The
+    write is a node, never a planner choice, so no plan can put it mid-run
+    (AGENTS.md policy 7, AT-016).
+    """
+    from langgraph.graph import END, START, StateGraph
+
+    def plan(state: AgentGraphState) -> dict[str, Any]:
+        if len(state["trace"]) >= reads_affordable:
+            return {"step": None}
+        return {"step": planner.choose(state["investigation"])}
+
+    def act(state: AgentGraphState) -> dict[str, Any]:
+        investigation = state["investigation"]
+        step = state.get("step") or {}
+        tool = step["tool"]
+        tool_input = step.get("input") or {}
+        try:
+            output = _run_tool(tools, investigation, tool, tool_input)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            # A malformed or impossible step is observed and recorded; it never
+            # aborts the investigation, and it never becomes a claim.
+            output = {"error": f"{type(exc).__name__}: {exc}"}
+        investigation.done.append(tool)
+        entry = {
+            "iteration": len(state["trace"]) + 1,
+            "tool": tool,
+            "input": tool_input,
+            "output": output,
+            "planner": planner.name,
+        }
+        # Checkpoint after every iteration: a worker that dies here leaves a
+        # readable trace instead of an empty run row (AT-019).
+        trace = [*state["trace"], entry]
+        run.trace = trace
+        run.iterations_used = len(trace)
+        session.commit()
+        return {"trace": [entry]}
+
+    def write_report(state: AgentGraphState) -> dict[str, Any]:
+        investigation = state["investigation"]
+        trace = list(state["trace"])
+        # Both sides of the revision are what a diff needs; otherwise the budget
+        # must have covered the documented reads.
+        complete = bool(investigation.old_claims and investigation.new_claims) or (
+            len(trace) >= REQUIRED_READS
+        )
+        if complete:
+            payload = _build_report(
+                event,
+                old_claims=investigation.old_claims,
+                new_claims=investigation.new_claims,
+            )
+        else:
+            payload = _exhausted_report(event, budget)
+        entry = {
+            "iteration": len(trace) + 1,
+            "tool": "generate_impact_report",
+            "planner": planner.name,
+            "input": {
+                "change_event_id": int(event.id),
+                "changed_fields": [
+                    item["field_key"] for item in payload["changed_values"]
+                ],
+            },
+            "output": {
+                "outcome": payload["outcome"],
+                "affected_claims": len(payload["affected_claims"]),
+            },
+        }
+        trace.append(entry)
+        payload["iterations_used"] = len(trace)
+        run.trace = trace
+        run.iterations_used = len(trace)
+        tools.generate_impact_report(payload)
+        run.finished_at = utcnow()
+        run.outcome = payload["outcome"]
+        event.status = "report_ready"
+        session.commit()
+        return {"trace": [entry], "report": payload}
+
+    def after_plan(state: AgentGraphState) -> str:
+        return "act" if state.get("step") else "report"
+
+    graph = StateGraph(AgentGraphState)
+    graph.add_node("plan", plan)
+    graph.add_node("act", act)
+    graph.add_node("report", write_report)
+    graph.add_edge(START, "plan")
+    graph.add_conditional_edges("plan", after_plan, {"act": "act", "report": "report"})
+    graph.add_edge("act", "plan")
+    graph.add_edge("report", END)
+    return graph.compile()
+
+
 def run_investigation(
     session: Session,
     change_event_id: int,
@@ -366,13 +494,12 @@ def run_investigation(
     product_id = document.product_id if document is not None else None
     # Bound to the event's product: the agent's tools cannot read across it.
     tools = ChangeImpactTools(session, product_id=product_id)
-    trace: list[dict] = []
 
     # The report write is the final iteration; the rest of the budget pays for reads.
     budget = max(1, min(int(iteration_budget), MAX_ITERATIONS))
     reads_affordable = budget - 1
 
-    state = InvestigationState(
+    investigation = InvestigationState(
         document_id=int(event.document_id),
         product_id=product_id,
         old_version_id=event.old_version_id,
@@ -380,68 +507,19 @@ def run_investigation(
     )
     chosen_planner = planner or get_planner(settings)
 
-    # The planner decides what to read next; the budget decides how long it may.
-    while len(trace) < reads_affordable:
-        step = chosen_planner.choose(state)
-        if step is None:
-            break
-        tool = step["tool"]
-        tool_input = step.get("input") or {}
-        try:
-            output = _run_tool(tools, state, tool, tool_input)
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-            # A malformed or impossible step is observed and recorded; it never
-            # aborts the investigation, and it never becomes a claim.
-            output = {"error": f"{type(exc).__name__}: {exc}"}
-        state.done.append(tool)
-        trace.append(
-            {
-                "iteration": len(trace) + 1,
-                "tool": tool,
-                "input": tool_input,
-                "output": output,
-                "planner": chosen_planner.name,
-            }
-        )
-        # Checkpoint after every iteration: a worker that dies here leaves a
-        # readable trace instead of an empty run row (AT-019).
-        run.trace = list(trace)
-        run.iterations_used = len(trace)
-        session.commit()
-
-    # Both sides of the revision are what a diff needs; otherwise the budget must
-    # have covered the documented reads.
-    complete = bool(state.old_claims and state.new_claims) or len(trace) >= REQUIRED_READS
-    if complete:
-        report = _build_report(
-            event, old_claims=state.old_claims, new_claims=state.new_claims
-        )
-    else:
-        report = _exhausted_report(event, budget)
-
-    trace.append(
-        {
-            "iteration": len(trace) + 1,
-            "tool": "generate_impact_report",
-            "planner": chosen_planner.name,
-            "input": {
-                "change_event_id": int(event.id),
-                "changed_fields": [entry["field_key"] for entry in report["changed_values"]],
-            },
-            "output": {
-                "outcome": report["outcome"],
-                "affected_claims": len(report["affected_claims"]),
-            },
-        }
+    graph = build_graph(
+        event=event,
+        tools=tools,
+        run=run,
+        session=session,
+        planner=chosen_planner,
+        budget=budget,
+        reads_affordable=reads_affordable,
     )
-    report["iterations_used"] = len(trace)
-
-    tools.generate_impact_report(report)
-
-    run.finished_at = utcnow()
-    run.iterations_used = len(trace)
-    run.trace = trace
-    run.outcome = report["outcome"]
-    event.status = "report_ready"
-    session.commit()
+    # The bound is the investigation budget's, not LangGraph's recursion limit;
+    # the limit is only there so a runaway plan raises instead of looping.
+    graph.invoke(
+        {"investigation": investigation, "trace": [], "step": None, "report": None},
+        config={"recursion_limit": max(6, reads_affordable * 2 + REQUIRED_READS + 2)},
+    )
     return run
