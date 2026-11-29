@@ -339,6 +339,28 @@ def seed_change_event(client, product_id: int) -> None:
         print(f"   revision upload answered {response.status_code}: {response.text[:200]}")
 
 
+RESEARCH_QUERY = "6061-T6 aluminium recycled content declaration origin France"
+RESEARCH_TOPIC = "origin"
+
+
+def reusable_research_run(runs: list[dict]) -> dict | None:
+    """A recorded run of this exact query that actually acquired something.
+
+    Only ``ok`` is a success: ``provider_off``, ``no_results`` and
+    ``provider_error`` all mean the attempt produced no sources, and reusing one
+    of those would make the seed skip research forever on a database whose only
+    attempt failed.
+    """
+    return next(
+        (
+            run
+            for run in runs
+            if run.get("query") == RESEARCH_QUERY and run.get("status") == "ok"
+        ),
+        None,
+    )
+
+
 def seed_research(client, product_id: int, timeout_seconds: float = 120.0) -> None:
     """Run one provider query with a hard wall-clock bound.
 
@@ -351,6 +373,18 @@ def seed_research(client, product_id: int, timeout_seconds: float = 120.0) -> No
     import signal
 
     print("== external research ==")
+    # The provider is a third party: a re-run must not spend a query on a run the
+    # list already holds. Match the recorded run itself, not a flag, so a seed
+    # against a fresh database still researches once.
+    existing = client.get(f"/api/research?product_id={product_id}&topic={RESEARCH_TOPIC}")
+    if existing.status_code == 200:
+        recorded = reusable_research_run(existing.json().get("runs") or [])
+        if recorded is not None:
+            print(
+                f"   run #{recorded['id']} already recorded for this query "
+                f"({recorded.get('status')}); not querying the provider again"
+            )
+            return
 
     def _expire(signum, frame):  # signal handler signature
         raise TimeoutError(f"research did not answer within {timeout_seconds:.0f}s")
@@ -361,9 +395,9 @@ def seed_research(client, product_id: int, timeout_seconds: float = 120.0) -> No
         response = client.post(
             "/api/research",
             json={
-                "query": "6061-T6 aluminium recycled content declaration origin France",
+                "query": RESEARCH_QUERY,
                 "product_id": product_id,
-                "topic": "origin",
+                "topic": RESEARCH_TOPIC,
                 "max_results": 2,
                 "provider": "auto",
             },
