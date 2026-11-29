@@ -422,3 +422,29 @@ Items 2, 4, 5, 6 and 7 need a document in the bucket and the ingest function, an
 | Supabase | $0 free tier / $25 Pro |
 
 Fixed ceilings worth knowing: Lambda synchronous payload **6 MB** (10 MB at API Gateway) — irrelevant because uploads bypass both; API Gateway integration timeout **30 s**; CloudFront origin response timeout **60 s**; zip deployment **250 MB unzipped**.
+
+---
+
+## 14. Continuous deployment (GitHub Actions)
+
+`ci.yml` and `story.yml` answer "is this change good"; `.github/workflows/deploy.yml` answers "put it in front of users". They are deliberately separate files: a red CI must never be able to deploy, so `deploy.yml` is `workflow_dispatch` only, refuses any ref other than `main` (no override — merge first, then deploy), and holds its own concurrency group.
+
+**Authentication is GitHub OIDC, not access keys.** The workflow requests `id-token: write` and assumes an IAM role, so the repository holds exactly one secret and there is no long-lived key to rotate or leak. `scripts/create_github_oidc_role.sh` creates the provider (if absent) and the role, whose trust policy names one repository, one branch and the `sts.amazonaws.com` audience — a token from a fork or a feature branch assumes nothing. The role's inline policy is only what the scripts call: list/read/write/delete on the web bucket, `s3:PutObject` under the documents bucket's `deploy/` prefix, `CreateInvalidation` on one distribution, and `UpdateFunctionCode` on the two functions.
+
+**Repository configuration** (Settings → Secrets and variables → Actions):
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| secret | `AWS_ROLE_ARN` | `arn:aws:iam::<account>:role/aiforgeiq-github-deploy` |
+| variable | `AWS_REGION` | `us-east-2` |
+| variable | `DOCS_BUCKET` | `aiforgeiq-docs-<account>-us-east-2-b` |
+| variable | `FRONTEND_BUCKET` | `aiforgeiq-web-<account>-us-east-2` |
+| variable | `DISTRIBUTION_ID` | the CloudFront distribution id |
+| variable | `API_FUNCTION` | `aiforgeiq-api` |
+| variable | `INGEST_FUNCTION` | `aiforgeiq-ingest` |
+
+Only `AWS_ROLE_ARN` is a secret; the rest are names, which is why they are variables and stay readable in the UI. No database URL, no Supabase key and no AWS access key belongs in GitHub: the Lambda functions already hold their environment, and a deploy only replaces code.
+
+**The workflow runs the same scripts a developer runs**, so CI and a workstation cannot drift: `scripts/build_frontend.sh` (builds with a same-origin API base and fails if `localhost:8000` survives — D-093), `scripts/deploy_frontend.sh` (account guard, split cache headers, `/*` invalidation — D-089/D-091), and `scripts/build_lambda_packages.sh` (the §8 recipe with its assertions — D-090). Nothing in the workflow re-implements a step; the only inline bash is the per-function update loop, because "which function" is the one thing the input chooses.
+
+Deploying code does not publish a passport and does not change any Lambda configuration: the environment lives in the console, and publication stays a human action in the product (AT-013/AT-016). A CD run therefore cannot make anything public on its own.
