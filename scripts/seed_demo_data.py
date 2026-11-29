@@ -64,6 +64,15 @@ REVISION = "04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf"
 SECOND_TENANT_NAME = "Northline Instruments (Example) Ltd."
 SECOND_PART_NUMBER = "NLI-410"
 SECOND_DOCUMENT = "03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2025.pdf"
+# The publish gate wants a verified claim in each passport block. The datasheet
+# supplies materials and sustainability; identity and origin are the operator's
+# own assertions for this product, entered through the manual-claim path.
+SECOND_BLOCK_CLAIMS = (
+    ("identity", "product_name", "Stainless instrument housing"),
+    ("materials", "main_materials", None),
+    ("origin", "country_of_manufacture", "Canada"),
+    ("sustainability", "recycled_content", None),
+)
 
 
 def text(value) -> str:
@@ -553,8 +562,115 @@ def tenant_resolver(manufacturer_id: int, name: str):
     return resolve
 
 
-def seed_second_tenant(client, settings) -> tuple[int, int]:
-    """Give manufacturer 2 a document, evidence and one approved claim."""
+def manual_claim(client, product_id: int, field_key: str, value) -> int:
+    response = client.post(
+        "/api/claims",
+        json={
+            "product_id": product_id,
+            "field_key": field_key,
+            "value": value,
+            "evidence_scope": "product_level",
+        },
+    )
+    if response.status_code != 201:
+        raise RuntimeError(f"manual claim {field_key}: {response.status_code} {response.text}")
+    return int(response.json()["id"])
+
+
+def ensure_verified_claim(client, product_id: int, field_key: str, manual_value) -> bool:
+    """Leave one verified claim for this field, extracted or operator-entered."""
+    listing = claims(client, product_id)
+    existing = pick(listing, field_key)
+    if existing is None:
+        if manual_value is None:
+            print(f"   no {field_key} claim and no manual value: block left uncovered")
+            return False
+        claim_id = manual_claim(client, product_id, field_key, manual_value)
+        existing = next(
+            item for item in claims(client, product_id) if int(item["id"]) == claim_id
+        )
+    return approve(client, existing)
+
+
+def publish_second_passport(client, product_id: int) -> str | None:
+    """Publish once; a re-run finds the version already there."""
+    product = client.get(f"/api/products/{product_id}").json()
+    public_id = product.get("public_id")
+    if public_id and client.get(f"/api/passport/{public_id}").status_code == 200:
+        print(f"   already published · public_id {public_id}")
+        return public_id
+    response = client.post(
+        f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
+    )
+    if response.status_code != 201:
+        print(f"   publish refused: {response.status_code} {response.text[:300]}")
+        return None
+    public_id = response.json()["payload"]["public_id"]
+    print(f"   published v{response.json()['version_no']} · public_id {public_id}")
+    return public_id
+
+
+def open_second_revision(client, product_id: int, relative: str) -> int | None:
+    """A second immutable version of tenant 2's document, which opens an event."""
+    path = CORPUS / relative
+    events = client.get(f"/api/change-events?product_id={product_id}").json()["change_events"]
+    documents = client.get("/api/documents").json()["documents"]
+    target = next((doc for doc in documents if doc["title"] == path.stem), None)
+    if target is None:
+        print("   tenant 2's document is not ingested, no change event")
+        return None
+    if len(target["versions"]) > 1:
+        print(f"   revision already stored · change event #{events[0]['id'] if events else '?'}")
+        return int(events[0]["id"]) if events else None
+
+    revised = path.read_bytes() + b"\n% second-tenant revision for the isolation fixture\n"
+    response = upload(client, relative, product_id, payload=revised)
+    if response.status_code == 200 and response.json().get("result") == "already_ingested":
+        print("   revision already ingested")
+    elif response.status_code == 200 and response.json().get("result") == "needs_confirmation":
+        matched = next(
+            (
+                entry
+                for entry in response.json()["matched_documents"]
+                if entry["document_id"] == target["id"]
+            ),
+            None,
+        )
+        if matched is None:
+            print("   no matching document for the revision")
+            return int(events[0]["id"]) if events else None
+        confirmed = client.post(
+            "/api/documents/upload",
+            files={"file": (path.name, revised)},
+            data={
+                "product_id": str(product_id),
+                "same_logical_document_id": str(matched["document_id"]),
+                "confirm_as_new_version": "true",
+            },
+        )
+        if confirmed.status_code != 201:
+            print(f"   revision refused: {confirmed.status_code} {confirmed.text[:200]}")
+            return int(events[0]["id"]) if events else None
+        version_id = confirmed.json()["version_id"]
+        client.post(f"/api/products/{product_id}/process")
+        wait_for_ingestion(client, [version_id])
+        print(f"   revised version {version_id} stored")
+    else:
+        print(f"   revision upload answered {response.status_code}: {response.text[:200]}")
+
+    events = client.get(f"/api/change-events?product_id={product_id}").json()["change_events"]
+    latest = events[0] if events else None
+    print(f"   change event #{latest['id'] if latest else '?'} ({latest['status'] if latest else 'none'})")
+    return int(latest["id"]) if latest else None
+
+
+def seed_second_tenant(client, settings) -> dict:
+    """Manufacturer 2: a document, a published passport and a change event.
+
+    Every step is the operator's own API path under a resolved tenant-2 principal,
+    so both sides of the isolation boundary hold real rows — claims, a published
+    passport version and a change event — for the AT-017 probes to aim at.
+    """
     print("== second manufacturer (isolation fixture) ==")
     manufacturer_id, product_id = ensure_second_tenant(settings)
     print(f"   manufacturer {manufacturer_id} · product {product_id} ({SECOND_PART_NUMBER})")
@@ -578,26 +694,44 @@ def seed_second_tenant(client, settings) -> tuple[int, int]:
         done = sum(1 for value in statuses.values() if value == "complete")
         print(f"   ingestion finished: {done} complete")
 
-        listing = claims(client, product_id)
-        # One human approval through the API, so the tenant owns a verified claim
-        # (and therefore a row an isolation check can try to reach from outside).
-        approved = approve(client, pick(listing, "product_name") or (listing[0] if listing else None))
-        print(f"   claims: {len(listing)} · approved this run: {int(approved)}")
+        approved = 0
+        for block, field_key, manual_value in SECOND_BLOCK_CLAIMS:
+            before = len([c for c in claims(client, product_id) if c["status"] == "verified"])
+            ensure_verified_claim(client, product_id, field_key, manual_value)
+            after = len([c for c in claims(client, product_id) if c["status"] == "verified"])
+            print(f"   {block}: {field_key} verified (+{after - before})")
+            approved += after - before
+        print(f"   claims: {len(claims(client, product_id))} · approved this run: {approved}")
+
+        client.post(f"/api/products/{product_id}/recalculate")
+        public_id = publish_second_passport(client, product_id)
+        change_event_id = open_second_revision(client, product_id, SECOND_DOCUMENT)
     finally:
         app.state.principal_resolver = previous
-    return manufacturer_id, product_id
+    return {
+        "manufacturer_id": manufacturer_id,
+        "product_id": product_id,
+        "public_id": public_id,
+        "change_event_id": change_event_id,
+    }
 
 
-def verify_isolation(client, first_product: int, second: tuple[int, int]) -> list[str]:
+def verify_isolation(client, first_product: int, second: dict) -> list[str]:
     """The AT-017 property, on the seeded rows, through the API.
 
     Two server-resolved principals, no client-supplied tenant: each asks for the
-    other's rows by id and must be told they do not exist.
+    other's rows by id — products, claims, documents, retrieval, passport
+    versions and change events — and must be told they do not exist.
     """
     print("== tenant isolation (seeded rows, server-resolved principals) ==")
-    from backend.app.models import DocumentVersion, Product
+    from sqlalchemy import select
 
-    second_manufacturer, second_product = second
+    from backend.app.models import ChangeEvent, Document, DocumentVersion, Product
+
+    second_manufacturer = int(second["manufacturer_id"])
+    second_product = int(second["product_id"])
+    second_public_id = second.get("public_id")
+    second_event_id = second.get("change_event_id")
     failures: list[str] = []
 
     def check(label: str, condition: bool, detail: str = "") -> None:
@@ -609,6 +743,13 @@ def verify_isolation(client, first_product: int, second: tuple[int, int]) -> lis
     session = app.state.session_factory()
     try:
         first_manufacturer = int(session.get(Product, first_product).manufacturer_id)
+        first_event = session.scalars(
+            select(ChangeEvent)
+            .join(Document, ChangeEvent.document_id == Document.id)
+            .where(Document.product_id == first_product)
+            .order_by(ChangeEvent.id)
+        ).first()
+        first_event_id = int(first_event.id) if first_event else None
         versions = session.query(DocumentVersion).all()
         second_ids = {
             int(row.id) for row in versions if int(row.manufacturer_id) == second_manufacturer
@@ -649,6 +790,34 @@ def verify_isolation(client, first_product: int, second: tuple[int, int]) -> lis
             bool(second_listed) and second_listed <= second_ids,
             f"tenant 2 sees {len(second_listed)} of its {len(second_ids)} version(s)",
         )
+        check(
+            "isolation · tenant 2 cannot read tenant 1's passport preview",
+            client.get(f"/api/products/{first_product}/passport").status_code == 404,
+        )
+        if first_event_id is not None:
+            check(
+                "isolation · tenant 2 cannot read tenant 1's change event",
+                client.get(f"/api/change-events/{first_event_id}").status_code == 404,
+            )
+        if second_public_id:
+            check(
+                "isolation · tenant 2's own passport version is published",
+                client.get(f"/api/passport/{second_public_id}").status_code == 200,
+                f"public_id {second_public_id}",
+            )
+        else:
+            check("isolation · tenant 2's own passport version is published", False, "not published")
+        if second_event_id is not None:
+            visible = client.get(f"/api/change-events?product_id={second_product}").json()[
+                "change_events"
+            ]
+            check(
+                "isolation · tenant 2's change event is visible to tenant 2",
+                any(int(event["id"]) == int(second_event_id) for event in visible),
+                f"event #{second_event_id}",
+            )
+        else:
+            check("isolation · tenant 2's change event is visible to tenant 2", False, "no event")
 
         app.state.principal_resolver = tenant_resolver(first_manufacturer, "seed:first-tenant")
         check(
@@ -665,6 +834,15 @@ def verify_isolation(client, first_product: int, second: tuple[int, int]) -> lis
             not (first_listed & second_ids),
             f"tenant 1 sees {len(first_listed)} version(s), none of tenant 2's {len(second_ids)}",
         )
+        check(
+            "isolation · tenant 1 cannot read tenant 2's passport preview",
+            client.get(f"/api/products/{second_product}/passport").status_code == 404,
+        )
+        if second_event_id is not None:
+            check(
+                "isolation · tenant 1 cannot read tenant 2's change event",
+                client.get(f"/api/change-events/{second_event_id}").status_code == 404,
+            )
         # Two documented shapes (D-076): an upload is ``{tenant}/{version}_{file}``
         # and a web-research source is ``research/{tenant}/…``.
         def belongs_to(key: str, manufacturer_id: int) -> bool:
@@ -725,8 +903,9 @@ def main() -> int:
             print(f"   passport:  /passport/{payload['public_id']}")
             print(f"   buyer URL: {settings.public_base_url}/passport/{payload['public_id']}")
         print(
-            f"   second tenant: manufacturer {second[0]} · product {second[1]} "
-            f"({SECOND_PART_NUMBER})"
+            f"   second tenant: manufacturer {second['manufacturer_id']} · "
+            f"product {second['product_id']} ({SECOND_PART_NUMBER}) · "
+            f"passport {second.get('public_id')} · change event {second.get('change_event_id')}"
         )
 
         failures = verify(client, product_id, payload)
