@@ -229,3 +229,90 @@ def test_demo_mode_still_serves_the_single_seeded_tenant():
         response = client.get(f"/api/products/{first['product_id']}/claims")
         assert response.status_code == 200, response.text
         assert client.get("/api/documents").status_code == 200
+
+
+def test_edit_cannot_cite_another_tenants_evidence():
+    with make_client() as client:
+        first, second = _two_tenants(client)
+        _act_as(client, second["manufacturer_id"])
+
+        foreign = client.post(
+            f"/api/claims/{second['claim_id']}/edit",
+            json={"value": 36.0, "evidence_ids": [first["evidence_id"]]},
+        )
+        assert foreign.status_code == 404, foreign.text
+
+        con = _connect()
+        try:
+            linked = con.execute(
+                "SELECT evidence_id FROM claim_evidence WHERE claim_id = ?",
+                (second["claim_id"],),
+            ).fetchall()
+        finally:
+            con.close()
+        assert first["evidence_id"] not in {int(row["evidence_id"]) for row in linked}
+
+        own = client.post(
+            f"/api/claims/{second['claim_id']}/edit",
+            json={"value": 36.0, "evidence_ids": [second["evidence_id"]]},
+        )
+        assert own.status_code == 200, own.text
+
+
+def test_assessment_refuses_another_tenants_evidence_even_when_linked():
+    """A stale cross-tenant link (from before the guard) must not be assessable."""
+    with make_client() as client:
+        first, second = _two_tenants(client)
+        con = _connect()
+        try:
+            con.execute(
+                "INSERT INTO claim_evidence (claim_id, evidence_id, assessment) "
+                "VALUES (?, ?, 'supports')",
+                (second["claim_id"], first["evidence_id"]),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        _act_as(client, second["manufacturer_id"])
+        foreign = client.post(
+            f"/api/claims/{second['claim_id']}/evidence/"
+            f"{first['evidence_id']}/assessment",
+            json={"assessment": "contradicts", "reason": "not my source"},
+        )
+        assert foreign.status_code == 404, foreign.text
+
+        own = client.post(
+            f"/api/claims/{second['claim_id']}/evidence/"
+            f"{second['evidence_id']}/assessment",
+            json={"assessment": "supports"},
+        )
+        assert own.status_code == 200, own.text
+
+
+def test_manual_claim_cannot_cite_another_tenants_evidence():
+    with make_client() as client:
+        first, second = _two_tenants(client)
+        _act_as(client, second["manufacturer_id"])
+
+        foreign = client.post(
+            "/api/claims",
+            json={
+                "product_id": second["product_id"],
+                "field_key": "recycled_content",
+                "value": 30,
+                "evidence_id": first["evidence_id"],
+            },
+        )
+        assert foreign.status_code == 404, foreign.text
+
+        own = client.post(
+            "/api/claims",
+            json={
+                "product_id": second["product_id"],
+                "field_key": "recycled_content",
+                "value": 30,
+                "evidence_id": second["evidence_id"],
+            },
+        )
+        assert own.status_code == 201, own.text

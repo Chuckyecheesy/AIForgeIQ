@@ -178,6 +178,19 @@ def owned_evidence(session: Session, principal: Principal, evidence_id) -> Evide
     return evidence
 
 
+def require_owned_evidence(
+    session: Session, principal: Principal, evidence_ids
+) -> None:
+    """Every cited evidence unit must be the caller's; a foreign id is 404.
+
+    A write that cites evidence is a citation into a corpus, so accepting an id
+    the caller cannot read would copy another tenant's passage into a claim (and
+    from there into a review surface, a passport draft or a report).
+    """
+    for evidence_id in sorted({int(item) for item in (evidence_ids or [])}):
+        owned_evidence(session, principal, evidence_id)
+
+
 def owned_conflict(
     session: Session, principal: Principal, conflict_id
 ) -> ClaimConflict:

@@ -77,6 +77,8 @@ def create_manual_claim(request: Request, body: ManualClaimRequest):
         principal = tenancy.get_principal(request, session)
         tenancy.require_write(principal)
         product = tenancy.owned_product(session, principal, body.product_id)
+        if body.evidence_id is not None:
+            tenancy.owned_evidence(session, principal, body.evidence_id)
         claim = review.manual_entry(
             session,
             product=product,
@@ -135,7 +137,10 @@ def edit_claim(request: Request, claim_id: int, body: ActionRequest | None = Non
         human_name = body.human_name if body is not None else None
         evidence_ids = body.evidence_ids if body is not None else []
         evidence_scope = body.evidence_scope if body is not None else None
-        _claim_for_write(request, session, claim_id)
+        principal = tenancy.get_principal(request, session)
+        tenancy.claim_for_write(session, principal, claim_id)
+        # A citation must point into the caller's own corpus.
+        tenancy.require_owned_evidence(session, principal, evidence_ids)
         claim = review.edit_claim(
             session,
             claim_id,
@@ -216,7 +221,9 @@ def assess_claim_evidence(
 ):
     session = request.app.state.session_factory()
     try:
-        _claim_for_write(request, session, claim_id)
+        principal = tenancy.get_principal(request, session)
+        tenancy.claim_for_write(session, principal, claim_id)
+        tenancy.owned_evidence(session, principal, evidence_id)
         link, claim = review.assess_claim_evidence(
             session,
             claim_id,

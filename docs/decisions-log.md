@@ -893,3 +893,18 @@ The card labels use the same humanised field names as the value rows, with acron
 **Verification:** `tests/test_v11_remaining_scope.py` (6 tests) seeds two manufacturers with a product, spec document, external research document, claims, a provisional calculation, a reconciliation assessment and a research run, then acts as the second tenant: calculations list/get/approve are limited to its own (404 across, 403 for `read-only`), reconciliation list/detail 404 across, the dashboard names only its own products and counts only its own documents/versions while the unscoped demo sees both, research runs list/act only inside the tenant and a foreign or missing product is refused before any provider call, research source claims 404 on foreign evidence and 403 for `read-only`, and the document list carries only its own documents and versions. That makes 21 V1.1a tests across the three modules.
 
 **Docs/specs:** `AGENTS.md` (V1.1 row), `specs/v1/production-architecture.md` (§V1.1a progress), `backend/app/tenancy.py`, `backend/app/api/routes/{calculations,reconciliation,research,dashboard}.py`.
+
+## D-063 — A claim's citation must point into the caller's own corpus
+
+**Date:** 2026-11-29. **V1.1 slice (AT-017), security fix.** `POST /api/claims/{id}/edit` accepted any evidence id: the claim was ownership-checked, but each cited unit was only checked for *existence*, so an operator could attach another tenant's passage to their own claim and from there render it in review, a passport draft or an agent report. The manual-claim route had the same hole through `evidence_id`, and the evidence assessment route trusted a `claim_evidence` link without asking whose evidence it was.
+
+**Decision:**
+1. **`tenancy.require_owned_evidence`** checks every cited evidence id against the caller's tenant and answers 404 for a foreign one — the same no-oracle rule as the rest of the surface.
+2. **Edit** resolves the claim, then every id in `evidence_ids`, before calling `review.edit_claim`; a foreign citation changes nothing (the service is never reached).
+3. **Assessment** checks both the claim and the evidence unit, so a stale cross-tenant `claim_evidence` row cannot be assessed — the link's existence is not authorization.
+4. **Manual claim entry** checks `evidence_id` the same way, because it is the same write path by another door.
+5. **Demo unchanged:** with an unscoped principal the checks pass exactly as before, and no V0 test or `scripts/demo.sh` step changed.
+
+**Verification:** `tests/test_v11_tenancy.py` grows three tests: editing with a foreign evidence id is 404 and adds no `claim_evidence` row (then the own-evidence edit succeeds); an assessment of a foreign unit is 404 even with a link inserted by hand, while the own unit assesses; a manual claim citing foreign evidence is 404 while the own citation creates a `needs_review` claim.
+
+**Docs/specs:** `specs/v1/production-architecture.md` (§V1.1a progress), `backend/app/tenancy.py`, `backend/app/api/routes/review.py`.
