@@ -99,9 +99,12 @@ def process_version(app, version_id: int) -> str:
         bm25_index.add(new_units)
         vector_index.add(new_units)
         if product is not None:
-            # Keep the tenant's own index current; a fresh upload must be
-            # searchable by the tenant without a restart.
-            tenancy.tenant_index_for_units(app, int(product.manufacturer_id), new_units)
+            # Keep the tenant's own indexes current; a fresh upload must be
+            # searchable by the tenant without a restart, and the tenant's
+            # vectors live in its own collection (D-077).
+            tenant_id = int(product.manufacturer_id)
+            vector_index.for_tenant(tenant_id).add(new_units)
+            tenancy.tenant_index_for_units(app, tenant_id, new_units)
 
     with Session(engine) as session:
         current = session.get(DocumentVersion, version_id)

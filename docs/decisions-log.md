@@ -1110,3 +1110,27 @@ Unowned documents (V0 demo noise, `product_id` NULL) have a NULL tenant and ther
 **Still open for the V1.1b gate:** tenant-prefixed S3 object keys, per-tenant vector namespaces, `TENANCY_MODE=enforced` as the deployed default, frontend sign-in.
 
 **Docs/specs:** `specs/database-schema.md` §document_versions, `AGENTS.md` V1.1 row.
+
+## D-076 — Object keys are tenant-prefixed
+
+**Date:** 2026-11-29. **Closes the storage half of AT-017.** `storage_key` was `{version_id}_{filename}` — one flat namespace — so a path could not tell you whose bytes it was, a bucket listing mixed every manufacturer, and object-level isolation depended entirely on the database row being scoped.
+
+**Design:** the key starts with the owning manufacturer id: `{manufacturer_id}/{version_id}_{filename}` for uploads (research pages keep their `research/` segment: `research/{manufacturer_id}/{version_id}_{name}`). Unowned V0 demo documents land under `unowned/`. The prefix comes from the same product the version belongs to, so it cannot disagree with the row that scopes the version, and `document_versions.manufacturer_id` (D-075) already carries the tenant for the unique constraint.
+
+Rows written before this decision keep their old keys: `storage_key` is an opaque locator, so old and new keys are read the same way and no data move is needed. The prefix becomes a hard boundary when the S3 migration lands (presigned URLs scoped to a prefix), which is why it is done now rather than with that move.
+
+**Ingestion fix:** `_filename_for_version` used to strip a leading `{version_id}_`; it now takes `Path(storage_key).name` first, so a prefixed key still parses to the same filename.
+
+**Evidence:** `tests/test_v11b_tenant_sha256.py` asserts both tenants' identical uploads get keys under their own id prefix and that the bytes exist at those distinct paths; `tests/test_p3_privacy_suite.py` now searches the upload tree recursively, so a retained privacy trap cannot hide behind a prefix. Full suite **313 passed, 1 skipped**; demo PASS.
+
+## D-077 — Per-tenant vector collections, and no demo principal behind a real provider
+
+**Date:** 2026-11-29. **Closes the retrieval half of AT-017 and the enforced-default item of the V1.1b gate.**
+
+**Vector namespaces.** The vector leg shared one Chroma collection; a scoped query was protected only by the authoritative evidence-id set applied after the search. A missing filter in a future route would have turned that into a cross-tenant read, and a foreign corpus could dominate the candidate list before filtering (the same recall hole the per-tenant BM25 indexes removed in D-061). `VectorIndex.for_tenant(tenant_id)` now returns a cached view over its own collection, `evidence_units_tenant_{id}`: writes go to the tenant's collection (ingestion and research, alongside the global one the demo principal still uses) and reads pick the collection from the resolved principal's tenant, threaded through `/api/search`, `/api/ask` and the change-impact agent's `search_documents` tool. At startup `prime_tenant_vectors` fills a cold tenant collection from Postgres (count-checked, upsert), because the vector store is a derived index and a fresh process would otherwise serve scoped queries against nothing.
+
+**Enforced default.** `TENANCY_MODE=demo` is only safe because no provider is configured: the principal is one seeded tenant. With `SUPABASE_URL` set, falling back to it would serve that tenant to any caller, so `create_app` now refuses to start when `SUPABASE_URL` is set and `tenancy_mode` is not `enforced`. Local development and the suite are unaffected (no provider configured, demo stays the default); the deployed Lambda sets `TENANCY_MODE=enforced` in its environment.
+
+**Evidence:** `tests/test_retrieval_indexing.py::test_vector_index_tenant_views_are_separate_collections` (one tenant's id never appears in the other's collection; the unscoped collection stays untouched); `tests/test_v11b_enforced_default.py` (demo+provider raises, enforced+provider starts and installs the resolver, demo without a provider stays available). Full suite **313 passed, 1 skipped**; ruff clean; demo PASS.
+
+**Still open for the V1.1b gate:** frontend sign-in — the published frontend has no auth surface, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` is not configured, and `lib/api.ts` still hardcodes `PRODUCT_ID`, so a signed-in tenant's product cannot be chosen yet.

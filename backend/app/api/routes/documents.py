@@ -112,7 +112,11 @@ def _store_version(
     db.add(version)
     db.flush()
 
-    storage_key = f"{version.id}_{filename}"
+    # Tenant-prefixed object key (D-076): a guessed path stays inside the
+    # caller's own prefix, and a bucket listing groups by manufacturer. Unowned
+    # (V0 demo) uploads land under "unowned/".
+    object_prefix = manufacturer_id if manufacturer_id is not None else "unowned"
+    storage_key = f"{object_prefix}/{version.id}_{filename}"
     version.storage_key = storage_key
     storage_path = Path(request.app.state.upload_dir) / storage_key
     storage_path.parent.mkdir(parents=True, exist_ok=True)

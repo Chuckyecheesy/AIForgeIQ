@@ -104,6 +104,7 @@ def search(
     token_budget: int | None = None,
     apply_context: bool = False,
     allowed_evidence_ids: set[str] | None = None,
+    tenant_id: int | None = None,
 ) -> list[dict]:
     query = _normalize_query(query)
     if not query:
@@ -128,8 +129,14 @@ def search(
         bm25_ids = [uid for uid in bm25_ids if uid in allowed]
     bm25_ids = bm25_ids[:candidate_limit]
 
-    # Vector leg — Chroma metadata filter for product; doc_type via allowed set.
-    vector_ids = vector_index.search(
+    # Vector leg — the tenant's own collection (D-076), metadata filter for
+    # product, doc_type via the allowed set.
+    vector_leg = (
+        vector_index.for_tenant(int(tenant_id))
+        if tenant_id is not None
+        else vector_index
+    )
+    vector_ids = vector_leg.search(
         query, top_k=candidate_limit, filters=_vector_where(product_id)
     )
     if allowed is not None:

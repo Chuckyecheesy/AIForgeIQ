@@ -92,9 +92,34 @@ class VectorIndex:
             path=persist_dir,
             settings=ChromaSettings(anonymized_telemetry=False),
         )
+        self.collection_name = collection_name
         self._collection = self._client.get_or_create_collection(
             name=collection_name, metadata={"hnsw:space": "cosine"}
         )
+        # One collection per tenant (D-076): a scoped query never reads, ranks or
+        # even opens another manufacturer's vectors, so isolation does not rest
+        # on a metadata filter that a later code path could forget to apply.
+        self._tenant_views: dict[int, VectorIndex] = {}
+
+    def for_tenant(self, tenant_id: int) -> VectorIndex:
+        """This index's view of one tenant's own collection (cached per process)."""
+        tenant_id = int(tenant_id)
+        view = self._tenant_views.get(tenant_id)
+        if view is None:
+            view = VectorIndex.__new__(VectorIndex)
+            view.persist_dir = self.persist_dir
+            view.embedder = self.embedder
+            view._client = self._client
+            view._tenant_views = self._tenant_views
+            view.collection_name = f"{self.collection_name}_tenant_{tenant_id}"
+            view._collection = self._client.get_or_create_collection(
+                name=view.collection_name, metadata={"hnsw:space": "cosine"}
+            )
+            self._tenant_views[tenant_id] = view
+        return view
+
+    def count(self) -> int:
+        return int(self._collection.count())
 
     def _embed_query(self, query: str) -> list[float]:
         return [float(x) for x in self.embedder(query)]

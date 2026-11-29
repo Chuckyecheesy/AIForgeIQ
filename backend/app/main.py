@@ -113,7 +113,11 @@ async def lifespan(app: FastAPI):
         # One index per manufacturer: a scoped query never ranks another
         # tenant's corpus (V1.1a, D-061). The demo (unscoped) principal keeps
         # the single global index V0 had.
-        tenant_indexes = tenancy.rebuild_tenant_indexes(db)
+        tenant_units = tenancy.units_by_tenant(db)
+        tenant_indexes = tenancy.rebuild_tenant_indexes(db, units=tenant_units)
+        # The vector leg is one collection per tenant (D-077); a fresh process
+        # must not serve a scoped query against an empty collection.
+        tenancy.prime_tenant_vectors(vector_index, tenant_units)
     finally:
         db.close()
 
@@ -150,6 +154,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings.database_path, database_url=settings.database_url)
     session_factory = make_session_factory(engine)
+
+    # A configured identity provider means a real deployment: falling back to
+    # the demo principal there would serve one seeded tenant to anyone. The
+    # local default stays demo because SUPABASE_URL is unset (D-077).
+    if settings.supabase_url and settings.tenancy_mode != "enforced":
+        raise RuntimeError(
+            "TENANCY_MODE=enforced is required when SUPABASE_URL is set: "
+            "a configured provider must not fall back to the demo principal"
+        )
 
     app = FastAPI(title="AIForgeIQ API", lifespan=lifespan)
     app.state.settings = settings
