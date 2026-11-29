@@ -78,6 +78,17 @@ For phone-scannable QR codes, set `PUBLIC_BASE_URL=http://<your-LAN-IP>:3000`.
 
 From `backend/`: `uv run pytest` and `uv run ruff check .`. From `frontend/`: `npm run lint`, `npm run build`. Acceptance tests AT-001–016 run on clearly-labeled synthetic fixtures (the real-corpus demo is separate).
 
+### Browserless managed browsers (optional)
+
+One Playwright workflow is connected to [Browserless](https://docs.browserless.io/baas/quick-start): the public-page example in `frontend/browserless/smoke.spec.ts`, run through `frontend/playwright.browserless.config.ts`. It runs only when the token is exported, because Playwright reads the process environment and never `.env`:
+
+```bash
+export BROWSERLESS_TOKEN=...        # https://browserless.io/account/
+cd frontend && npm run e2e:browserless
+```
+
+The endpoint is `wss://production-sfo.browserless.io/chromium/playwright` — the Playwright-native protocol path, not CDP — and `BROWSERLESS_ENDPOINT` in that config is the one constant to change for London or Amsterdam. The workflow has its own config so the example needs no account beyond the token: `playwright.config.ts` starts the throwaway stack, and a managed browser in the cloud cannot reach the `127.0.0.1` pages that suite drives, so `npm run e2e` keeps the bundled browser.
+
 Real-corpus gate (Phase 3, offline, throwaway DB): `uv run --project backend python scripts/verify_real_corpus.py` uploads the six real Avonbrook AMB-230 documents and asserts verbatim provenance, the 1.24 vs 1.42 kg conflict, the `[TBD]` gaps, French provenance and AMB-230 product scoping. Exit code 0 = gate passes.
 
 ## Scope note

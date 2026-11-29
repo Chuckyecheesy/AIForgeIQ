@@ -35,6 +35,8 @@ Postgres and auth are Supabase (D-068/D-072), secrets arrive from GitHub Actions
 
 **Region:** one region for both functions and both buckets, `us-east-2`. An S3 notification cannot cross regions, and neither can an OAC-signed origin.
 
+**Deployed name (2026-11-29, D-089):** the pilot's documents bucket is `aiforgeiq-docs-029678959482-us-east-2-b`. S3 bucket names are global, and the canonical name above was held for several minutes by a bucket created in another AWS account, so the deployment took a `-b` suffix; the IAM policy in §7 and `S3_BUCKET` on both functions name the suffixed bucket literally. A fresh environment can use the canonical name.
+
 ---
 
 ## 2. S3 bucket — documents
@@ -119,14 +121,14 @@ Deploy is `aws s3 sync frontend/out/ s3://aiforgeiq-web-…/ --delete` followed 
 | Origin 1 (default) | S3 REST endpoint of the web bucket, **Origin access control (OAC)**, sign requests |
 | Origin 2 | `https://<api-id>.execute-api.us-east-2.amazonaws.com`, **HTTPS only** |
 | Default behavior `*` | Origin 1; cache policy **CachingOptimized**; no cookies/headers forwarded |
-| Behavior `/api/*` | Origin 2; cache policy **CachingDisabled**; origin request policy **AllViewer** (forwards `Authorization`, query, cookies, body); allowed methods GET/HEAD/OPTIONS/PUT/POST/PATCH/DELETE |
+| Behavior `/api/*` | Origin 2; cache policy **CachingDisabled**; origin request policy **AllViewerExceptHostHeader** (forwards `Authorization`, query, cookies, body — and leaves `Host` to CloudFront); allowed methods GET/HEAD/OPTIONS/PUT/POST/PATCH/DELETE |
 | Compress objects | on |
 | Viewer protocol policy | Redirect HTTP → HTTPS |
 | Custom error responses | 403 and 404 → `/index.html`, response code **200**, TTL 0 |
 | Alternate domain name | optional; needs an ACM certificate in **us-east-1** |
 | Function | `passport-rewrite` on default behavior, **viewer request** |
 
-**AllViewer on `/api/*` is not optional:** without it CloudFront strips `Authorization` and every request is a 401.
+**`AllViewerExceptHostHeader` on `/api/*` is not optional, and `AllViewer` is the wrong choice.** `AllViewer` forwards the viewer's `Host` header too, and API Gateway answers `403 {"message":"Forbidden"}` for a Host it does not own — observed on 2026-11-29, recorded in D-092. It reads like an auth failure and is a header failure. With no origin request policy at all, CloudFront strips `Authorization` and every operator call is a `401` instead.
 
 **`passport-rewrite`** (CloudFront Functions, runtime `cloudfront-js-2.0`):
 
@@ -146,6 +148,13 @@ function handler(event) {
 ```
 
 This is what keeps printed passports, QR codes and `qr_target` working: they all address `/passport/<public_id>`, which stays the public URL. Only the internal route moves to the query form (D-070 item 4).
+
+The repository carries both halves of the frontend deploy:
+
+- `scripts/cloudfront_passport_rewrite.js` — this function, as source. `aws cloudfront create-function … --function-code fileb://scripts/cloudfront_passport_rewrite.js`, then `publish-function`.
+- `scripts/deploy_frontend.sh` — `FRONTEND_BUCKET=… DISTRIBUTION_ID=… scripts/deploy_frontend.sh` syncs `frontend/out` and issues a `/*` invalidation. It refuses an account other than `EXPECTED_AWS_ACCOUNT` (D-089) and honours `DRY_RUN=1`. HTML and route `.txt` payloads are uploaded with `max-age=0,must-revalidate` while `_next/static` is immutable, so a redeploy is visible without waiting out a TTL (D-091).
+
+**The export is built by `scripts/build_frontend.sh`, not by a bare `npm run build`.** Next gives `.env.local` precedence over `.env.production`, so a workstation build baked `NEXT_PUBLIC_API_BASE=http://localhost:8000` into the bundle; served from `https://<distribution>/` that is a mixed-content request to the viewer's own machine, and every panel renders **`Failed to fetch`** with a `200` health endpoint behind it (D-093). The script builds with a same-origin base (`"/"`, stripped to `""` by `lib/api.ts` so fetches hit `/api/...` on the page's own origin) and fails if `localhost:8000` survives into `out/`.
 
 ---
 
@@ -180,13 +189,21 @@ Create function → **Author from scratch**.
 | `PUBLIC_BASE_URL` | `https://<distribution-domain>` — this string is baked into the published QR code |
 | `S3_BUCKET` | `aiforgeiq-docs-<account-id>-us-east-2` |
 | `S3_REGION` | `us-east-2` |
+| `VECTOR_INDEX` | `off` — the package carries no Chroma, so search is BM25-only (D-088) |
 | `LLM_PROFILE` | `openrouter`, or `off` for the degraded path |
-| `OPENROUTER_API_KEY` | injected from GitHub Actions secrets at deploy |
+| `OPENROUTER_API_KEY` | the provider key, entered in the function's environment — **never** a GitHub secret (see the note below) |
+| `OPENROUTER_MODEL` | `qwen/qwen3.8-27b` — the measured default (D-021); omit to accept it |
+| `OPENROUTER_REASONING_ENABLED` | `false` — reasoning was both costlier and less complete on the AMB-230 sample (D-021 addendum) |
+| `OPENROUTER_TIMEOUT_SECONDS` | `20` — **below** this function's 29 s ceiling, so a slow upstream degrades to the deterministic excerpt instead of being cut off by API Gateway |
 | `UPLOAD_DIR` | `/tmp/uploads` — scratch only; `S3_BUCKET` is what stores documents |
 
 **Do not set `DATABASE_PATH`.** `Settings._explicit_path_wins` nulls `database_url` whenever it is exported: one stray variable and the function silently serves a local SQLite file.
 
 **Do not set `JOBS_CONSUMER`.** `handler.py` builds its Settings with `jobs_consumer=False`; a Lambda must not own a polling thread.
+
+**The generative provider is configured in the environment, not at deploy time.** §14's workflow replaces code only — it does not touch environment variables — so `OPENROUTER_API_KEY` is pasted into the console on **both** functions and is never stored in GitHub. Both matter: `aiforgeiq-api` answers `POST /api/ask`, and `aiforgeiq-ingest` performs extraction, so a key on the API function alone leaves every upload extracting with the deterministic rule extractor while only Ask uses the model. `LLM_PROFILE=openrouter` on both functions is the switch; with the key absent the factory logs a warning and returns `OffLLM` (manual claim entry only) rather than failing, and `GET /api/dashboard`'s `provider_status.llm` reports what is actually answering — which is how a live provider is confirmed without reading logs.
+
+The provider's own timeout is set per function because their ceilings differ: **20 s** here (inside the 29 s API Gateway limit, so `OpenRouterLLM`'s failure path returns the deterministic excerpt of the best-supported unit) and **120 s** on `aiforgeiq-ingest`, which has 900 s and needs to survive a full document's extraction.
 
 **No Function URL.** The API is reachable only through API Gateway, which is what the dashboard calls.
 
@@ -205,6 +222,8 @@ Create function → **Author from scratch**.
 | Reserved concurrency | 2–5 (each invocation drains the queue; too many is wasted) |
 | Trigger | S3 `aiforgeiq-docs-…`, `ObjectCreated:*`, suffixes `.pdf`, `.xlsx` |
 | Environment | identical to §5 |
+
+`scripts/create_ingest_function.sh` provisions everything above — execution role with an inline `s3:GetObject`/`s3:DeleteObject` policy, the function on the API's environment map, the two-suffix bucket notification (S3 allows one suffix per filter, so `.pdf` and `.xlsx` need one configuration each), and `INGEST_FUNCTION_NAME` on `aiforgeiq-api`. It is idempotent, refuses the wrong account, and merges the API's environment rather than replacing it — a `--environment` call with a fresh map would silently drop `DATABASE_URL`. Run it from CloudShell after both packages are in `deploy/`; the console fields above are what it performs and what to inspect when a step fails.
 
 The handler treats the notification as a hint: it resolves the key to its `document_versions` row, calls `enqueue_ingest` (idempotency key `ingest:version:<id>`, so a redelivered event cannot start a second run), then drains. A key with no row is logged and dropped — S3 can deliver before the upload transaction commits, and the redelivery finds the row once it has.
 
@@ -230,19 +249,70 @@ The handler treats the notification as a hint: it resolves the key to its `docum
 
 ## 8. Packaging
 
-Both functions share one zip. From the repository root:
+**Two packages, neither containing Chroma** (D-088). The full dependency set measures **610 MB** unzipped against Lambda's 250 MB limit, so each function gets a pinned set instead of the lock-wide graph: the API omits `pymupdf` and `chromadb`; ingest omits `chromadb`, omits `webrouter`/`qrcode` and adds `pymupdf` installed with `--no-deps` (its 2.x metadata pulls `onnxruntime` for a layout feature this parser never loads — verified with the module blocked and a real PDF/XLSX parsed).
 
 ```bash
 cd backend
-uv export --frozen --no-dev --no-emit-project -o /tmp/req.txt
-uv pip install --python-platform x86_64-manylinux_2_28 --target /tmp/lambda \
-  -r /tmp/req.txt
-cd .. && cp -r backend handler.py /tmp/lambda/ && cd /tmp/lambda && zip -qr ../aiforgeiq.zip .
+# 1. Pinned sets, versions taken from the frozen lock (uv export --frozen
+#    --no-dev --no-emit-project | grep -E '^(name)==').
+#    Common: fastapi sqlalchemy pydantic pydantic-settings httpx python-multipart
+#            rank-bm25 psycopg[binary] pyjwt[crypto] mangum boto3 openpyxl alembic
+#    API:    common + qrcode[pil] + webrouter
+#    Ingest: common only
+uv pip install --python-platform x86_64-manylinux_2_28 --python-version 3.13 \
+  --target /tmp/pkg_api --no-cache -r /tmp/req_api.txt
+uv pip install --python-platform x86_64-manylinux_2_28 --python-version 3.13 \
+  --target /tmp/pkg_ingest --no-cache -r /tmp/req_ingest.txt
+uv pip install --python-platform x86_64-manylinux_2_28 --python-version 3.13 \
+  --target /tmp/pkg_ingest --no-cache --no-deps "pymupdf==2.2"
+
+# 2. Code by name. NEVER `cp -r backend`: backend/.venv is 631 MB and would be
+#    zipped with it, and migrations/, seed.py and the caches are not runtime.
+cd ..
+for d in /tmp/pkg_api /tmp/pkg_ingest; do
+  tar -cf - --exclude='__pycache__' handler.py backend/__init__.py backend/app \
+    | tar -xf - -C "$d"
+done
+
+# 3. Strip package metadata (43 MB) and the ONNX layout engine (50 MB) —
+#    except psycopg's. psycopg/version.py reads importlib.metadata and falls
+#    back to "0.0.0.0" when its distribution is missing, and SQLAlchemy's
+#    postgresql+psycopg dialect refuses a DBAPI below 3.0.2. Dropping it
+#    fails the first invocation with a database configured (D-090).
+find /tmp/pkg_api /tmp/pkg_ingest -name '*.dist-info' ! -name 'psycopg*' \
+  -prune -exec rm -rf {} +
+rm -rf /tmp/pkg_ingest/pymupdf/layout
+
+# 3a. Assert the metadata that has to survive actually survived. Without this
+#     the failure is invisible until DATABASE_URL is set on a deployed function.
+for d in /tmp/pkg_api /tmp/pkg_ingest; do
+  PYTHONPATH="$d" python3 -S -c \
+    "from importlib import metadata; print(metadata.version('psycopg'))"
+done   # must print the pinned version, never 0.0.0.0
+
+# 4. Zip.
+(cd /tmp/pkg_api && zip -qr ../aiforgeiq-api.zip .)
+(cd /tmp/pkg_ingest && zip -qr ../aiforgeiq-ingest.zip .)
 ```
 
-`--python-platform` is what makes the wheel set correct: a macOS build produces `pymupdf`/`onnxruntime`/`psycopg` wheels the Lambda cannot load. Verify the size against the **250 MB unzipped / 50 MB zipped** limit before uploading; `chromadb` (which pulls `onnxruntime`) plus `pymupdf` is the pair that can breach it. Two things to measure rather than assume: the unzipped size, and whether the PyMuPDF wheel imports under AL2023 at all — its own docs warn that its manylinux builds break on systems with older glibc than they were built against.
+**Measured 2026-11-29** (D-088; re-measured in D-090 once psycopg's metadata was restored):
 
-If the zip does not fit, the fallback is a container image (10 GB limit), which needs **ECR** — a policy-10 service that has not been approved, so measure first.
+| Package | Unzipped | Zipped | Files |
+| --- | --- | --- | --- |
+| `aiforgeiq-api.zip` | **179.1 MB** (183,360 KB) | 60.7 MiB | 5,848 |
+| `aiforgeiq-ingest.zip` | **201.2 MB** (206,020 KB) | 74.9 MiB | 4,668 |
+
+Both clear the **250 MB unzipped** ceiling. Both exceed the **50 MB** `--zip-file` upload limit, so neither is uploaded directly — copy each to the documents bucket and deploy from there:
+
+```bash
+aws s3 cp aiforgeiq-api.zip s3://aiforgeiq-docs-<account-id>-us-east-2/deploy/aiforgeiq-api.zip
+aws lambda update-function-code --function-name aiforgeiq-api --region us-east-2 \
+  --s3-bucket aiforgeiq-docs-<account-id>-us-east-2 --s3-key deploy/aiforgeiq-api.zip
+```
+
+`--python-platform` is what makes the wheel set correct: a macOS build produces `pymupdf`/`psycopg` wheels the Lambda cannot load. The `deploy/` prefix is not a tenant prefix and the bucket is private, so no client-facing path reaches it, and the lifecycle rule on noncurrent versions applies to it as it does to documents.
+
+If a future dependency pushes either package past 250 MB, the fallback is a container image (10 GB limit), which needs **ECR** — a policy-10 service that has not been approved.
 
 ---
 
@@ -279,14 +349,41 @@ Provided on 2026-11-29 (D-085):
 - `handler.py` — `api_handler` (Mangum, boot-once lifespan) and `ingest_handler` (S3 event → enqueue → drain).
 - `S3_BUCKET` / `S3_REGION` settings; `.env.example` names only; `mangum` and `boto3` in `pyproject.toml`.
 - Uploads, research pages and ingestion all read and write bytes through `app.state.storage`; no business logic builds a path.
+- **D-088** — `VECTOR_INDEX=off` and `NullVectorIndex`, with `chromadb` imported lazily so a package need not contain it; §8's two packages measure **179.1 MB** (API) and **201.2 MB** (ingest) unzipped after D-090 restored psycopg's metadata.
 
 Missing before this deployment can serve the V0 slice:
 
 1. ~~`POST /api/documents/presign` and the dashboard's upload call~~ — **done (D-087).** The dashboard computes sha256 in the browser, asks for the PUT, sends the bytes straight to the bucket, and falls back to multipart on the `503` that a bucket-less deployment returns.
-2. **The static-export conversion** (D-070): `output: "export"` in `next.config.ts`; move `app/passport/[public_id]/page.tsx` → `app/passport/page.tsx` reading `useSearchParams` inside Suspense; update three internal links and the Playwright passport spec to the query form.
+2. ~~**The static-export conversion** (D-070)~~ — **done 2026-11-29.** `output: "export"` plus `trailingSlash: true` in `next.config.ts`; `app/passport/[public_id]/page.tsx` is now `app/passport/page.tsx`, reading `useSearchParams` inside a Suspense boundary; the three internal links (dashboard, evidence, navigation) and `e2e/passport.spec.ts` use the query form. Evidence: `npm run build` exports `out/` with `passport/index.html`, `npm run lint` clean, `npx playwright test e2e/passport.spec.ts` → **3 passed**. `trailingSlash` is what makes the §7 function's `/passport/index.html` target exist at all — the backend keeps emitting `/passport/<id>` for QR codes (D-070 item 4), so nothing server-side changed.
 3. ~~`POST /api/products/{id}/process` dispatch~~ — **done (D-087).** `backend/app/dispatch.py` invokes `INGEST_FUNCTION_NAME` asynchronously from the API role (already scoped in §7) and reports `dispatch: in_app | invoked | failed`; a dispatch failure leaves the durable rows queued rather than failing the request.
 4. **The migration runner.** Alembic runs in CI against the session pooler (D-071), never in a Lambda: `_require_schema` fails fast on a cold start that has not been migrated, by design.
 5. **Tenant scoping of reads is unchanged** — `storage.read(key)` trusts the key, and the key comes from an already-scoped row. If a future route ever accepts a client-supplied key, it must resolve it through the row, never straight into storage.
+
+### Deployed 2026-11-29 (`029678959482`, `us-east-2`)
+
+`aiforgeiq-api` is live and serving. This is the observation, not a plan:
+
+| Fact | Value |
+| --- | --- |
+| Code | `deploy/aiforgeiq-api.zip`, 63,613,855 B, handler `handler.api_handler`, 1024 MB, 29 s |
+| Environment (names only) | `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_JWT_AUDIENCE`, `TENANCY_MODE=enforced`, `PUBLIC_BASE_URL` (still `http://localhost:3000`, see §5), `S3_BUCKET`, `S3_REGION`, `UPLOAD_DIR=/tmp/uploads`, `LLM_PROFILE=off`, `VECTOR_INDEX=off` |
+| Environment encryption | Lambda-managed `aws/lambda`; no customer key, no KMS grant (D-084) |
+| Bucket | `aiforgeiq-docs-029678959482-us-east-2-b`, four public-access blocks, versioned, SSE-S3 (D-089) |
+| First cold start that served | `INIT_REPORT Init Duration: 4040.27 ms`, `Max Memory Used: 155 MB`, `GET /api/health` → **200** |
+| HTTP API | `aiforgeiq-api`, id `8gq1w623ba`, endpoint `https://8gq1w623ba.execute-api.us-east-2.amazonaws.com`, route `ANY /{proxy+}` → Lambda 2.0, stage `$default` with auto-deploy |
+| Reachable over HTTPS | `curl $URL/api/health` → `200 {"status":"ok"}`; `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` → **401** (no bearer) |
+| Edge | CloudFront `E3ABP4O0N5AJYH` → `d3shv1r8etvbar.cloudfront.net`; S3 origin with OAC, `/api/*` → the HTTP API on `AllViewerExceptHostHeader`, `passport-rewrite` on the default behavior's viewer request, `index.html` root object, 403/404 → `/index.html` 200 |
+| Serving through the edge | `curl https://d3shv1r8etvbar.cloudfront.net/` → `200`; `…/api/health` → `200 {"status":"ok"}`; `…/evidence/` → `200` (SPA fallback); `…/passport/not-a-real-id` → `200` (rewrite serves the shell) |
+
+| Ingest function | `aiforgeiq-ingest`, 78,559,153 B, `handler.ingest_handler`, 2048 MB, 900 s, 1024 MB ephemeral; role `aiforgeiq-ingest-role` with `s3:GetObject`/`s3:DeleteObject` only (D-091 script) |
+| Ingest trigger | `ObjectCreated:*` on `.pdf` and `.xlsx` — two configurations, one suffix each, invoke permission scoped to the bucket |
+| Ingest boot | S3 event for an unknown key → `{'queued': [], 'processed': 0}`, `s3 notification for an unknown object key` logged and dropped, `Init Duration: 3977.78 ms`, `Max Memory Used: 155 MB` |
+
+That retires most of the packaging unknown in D-088: both manylinux wheel sets import under AL2023, `chromadb` is genuinely absent from the artifact, psycopg's version gate passes on the retained metadata (D-090), and the ingest function reaches Postgres and the migrated schema. **One claim stays open:** `pymupdf` is imported lazily inside `backend/app/parsing/__init__.py`, so a boot that drops an unknown key never loads it. The manylinux wheel is proven present in the artifact and proven to import on macOS — not yet proven to import under AL2023. The first real parse answers it; until then this spec does not claim it. Boot costs **4.0 s of the 10 s init budget** and **155 MB of 1024 MB**, so the BM25-only index carries no cold-start problem at demo scale — the number the spec had been carrying as unmeasured.
+
+Two of those findings are cheaper to learn here than in production: a `FileNotFoundError`/`Read-only file system` on `data/` means `DATABASE_URL` is unset and the SQLite default is being reached for (Lambda's `/var/task` is read-only, only `/tmp` writes); and a `KeyError: 'sourceIp'` from `mangum/adapter.py` means the test event is not a real API Gateway v2 event — the handler is correct, the payload was trimmed too far.
+
+**Still missing before the V1.0 gate:** the CloudFront distribution and its `passport-rewrite` function (§7) serving the now-built export (item 2 is done), the `aiforgeiq-ingest` function (§6), and the §12 evidence lines that depend on those two. The API Gateway endpoint exists (§9), so the "API in front" item above is complete.
 
 ---
 
@@ -304,6 +401,21 @@ Each line is a command or a console observation, not an assertion that it was ru
 8. `curl https://<distribution>/api/health` → `200`; the same without `Authorization` on an operator route → `401`.
 9. `curl https://<distribution>/passport/<public_id>` → `200` and renders the published projection only.
 
+**Evidenced 2026-11-29** against `029678959482`, by command rather than by intention:
+
+| Item | Command | Output |
+| --- | --- | --- |
+| 1 | `aws s3api get-public-access-block --bucket aiforgeiq-docs-029678959482-us-east-2-b` | all four `true` |
+| 3 | `aws s3api get-bucket-encryption --bucket …` | `SSEAlgorithm: AES256`, SSE-C blocked |
+| 8 (direct to API Gateway) | `curl $URL/api/health` | `200 {"status":"ok"}` |
+| 8 (negative, direct) | `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` | `401` |
+| 8 (through CloudFront) | `curl https://d3shv1r8etvbar.cloudfront.net/api/health` | `200 {"status":"ok"}` |
+| 8 (negative, through CloudFront) | `curl -o /dev/null -w '%{http_code}' https://d3shv1r8etvbar.cloudfront.net/api/dashboard` | `401` |
+| 9 (shell half) | `curl -o /dev/null -w '%{http_code}' https://d3shv1r8etvbar.cloudfront.net/passport/not-a-real-id` | `200` — the rewrite serves the shell; the published projection still needs a real `public_id` |
+| SPA fallback | `curl -o /dev/null -w '%{http_code}' https://d3shv1r8etvbar.cloudfront.net/evidence/` | `200` |
+
+Items 2, 4, 5, 6 and 7 need a document in the bucket and the ingest function, and item 9 needs a passport published through the deployed stack, so they are listed as checks, not results.
+
 ---
 
 ## 13. Limits and cost (planning figures)
@@ -317,3 +429,34 @@ Each line is a command or a console observation, not an assertion that it was ru
 | Supabase | $0 free tier / $25 Pro |
 
 Fixed ceilings worth knowing: Lambda synchronous payload **6 MB** (10 MB at API Gateway) — irrelevant because uploads bypass both; API Gateway integration timeout **30 s**; CloudFront origin response timeout **60 s**; zip deployment **250 MB unzipped**.
+
+---
+
+## 14. Continuous deployment (GitHub Actions)
+
+`ci.yml` and `story.yml` answer "is this change good"; `.github/workflows/deploy.yml` answers "put it in front of users". They are deliberately separate files: a red CI must never be able to deploy, so `deploy.yml` is `workflow_dispatch` only, refuses any ref other than `main` (no override — merge first, then deploy), and holds its own concurrency group.
+
+**Authentication is GitHub OIDC, not access keys.** The workflow requests `id-token: write` and assumes an IAM role, so the repository holds exactly one secret and there is no long-lived key to rotate or leak. `scripts/create_github_oidc_role.sh` creates the provider (if absent) and the role, whose trust policy names one repository, one branch and the `sts.amazonaws.com` audience — a token from a fork or a feature branch assumes nothing. The role's inline policy is only what the scripts call: list/read/write/delete on the web bucket, `s3:PutObject` under the documents bucket's `deploy/` prefix, `CreateInvalidation` on one distribution, and `UpdateFunctionCode` on the two functions.
+
+**Repository configuration** (Settings → Secrets and variables → Actions):
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| secret | `AWS_ROLE_ARN` | `arn:aws:iam::<account>:role/aiforgeiq-github-deploy` |
+| variable | `AWS_REGION` | `us-east-2` |
+| variable | `DOCS_BUCKET` | `aiforgeiq-docs-<account>-us-east-2-b` |
+| variable | `FRONTEND_BUCKET` | `aiforgeiq-web-<account>-us-east-2` |
+| variable | `DISTRIBUTION_ID` | the CloudFront distribution id |
+| variable | `API_FUNCTION` | `aiforgeiq-api` |
+| variable | `INGEST_FUNCTION` | `aiforgeiq-ingest` |
+| variable | `DISTRIBUTION_DOMAIN` | `d3shv1r8etvbar.cloudfront.net`, no scheme — the host the post-deploy smoke test curls |
+| variable | `NEXT_PUBLIC_SUPABASE_URL` | the project URL, **inlined into the bundle at build time** |
+| variable | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | the publishable key, inlined the same way; public by design (`lib/supabase.ts`), so a variable and not a secret |
+
+Only `AWS_ROLE_ARN` is a secret; the rest are names, which is why they are variables and stay readable in the UI. No database URL, no service-role key and no AWS access key belongs in GitHub: the Lambda functions already hold their environment, and a deploy only replaces code.
+
+The two `NEXT_PUBLIC_*` entries are there for a **build-time** reason, not an operational one. Next inlines them into the export, so the workflow must hold the Supabase URL and publishable key or it builds a site with no sign-in against an API running `TENANCY_MODE=enforced` — every call answers 401 and nothing on the page explains why. `scripts/build_frontend.sh` takes both and, under `REQUIRE_AUTH=1`, fails the build when either is missing; passing them explicitly also stops a stale value in a developer's `.env.local` from winning, which is exactly what baked `localhost:8000` into a deployable build (D-093).
+
+**The workflow runs the same scripts a developer runs**, so CI and a workstation cannot drift: `scripts/build_frontend.sh` (builds with a same-origin API base and fails if `localhost:8000` survives — D-093), `scripts/deploy_frontend.sh` (account guard, split cache headers, `/*` invalidation — D-089/D-091), and `scripts/build_lambda_packages.sh` (the §8 recipe with its assertions — D-090). Nothing in the workflow re-implements a step; the only inline bash is the per-function update loop, because "which function" is the one thing the input chooses.
+
+Deploying code does not publish a passport and does not change any Lambda configuration: the environment lives in the console, and publication stays a human action in the product (AT-013/AT-016). A CD run therefore cannot make anything public on its own.

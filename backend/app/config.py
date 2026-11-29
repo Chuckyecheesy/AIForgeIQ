@@ -84,6 +84,13 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"
+    # V1.0 packaging (D-088): `chroma` keeps V0's dense index; `off` serves
+    # BM25-only and never imports chromadb, which is what brings the Lambda
+    # package under the 250 MB unzipped limit. A Lambda container's /tmp cannot
+    # hold a durable index, so `off` is the honest deployed mode until V1.3
+    # stores vectors in Postgres. Unset keeps V0 behaviour for the suite and
+    # scripts/demo.sh.
+    vector_index: Literal["chroma", "off"] = "chroma"
     # V1.0 storage (D-085): a bucket name switches document bytes to private S3
     # and leaves UPLOAD_DIR unused; unset keeps V0's local tree, so the suite and
     # the LLM_PROFILE=off path still need no AWS account.

@@ -1,0 +1,184 @@
+# Deploy — the V1.0 stack, from GitHub, with no long-lived AWS keys.
+#
+# Separate from ci.yml on purpose: CI answers "is this change good", this answers
+# "put it in front of users". A red CI must never be able to deploy, so this
+# workflow is manual (`workflow_dispatch`), main-only, and does not share a
+# concurrency group with anything that runs on every pull request.
+#
+# Authentication is GitHub OIDC (`id-token: write`) assuming an IAM role, so
+# there is exactly one secret — `AWS_ROLE_ARN` — and no access key to rotate or
+# leak. `scripts/create_github_oidc_role.sh` creates that role.
+#
+# Everything the deploy does goes through the scripts a developer runs, so CI and
+# a workstation cannot drift: `scripts/build_frontend.sh` (which refuses a
+# localhost API base, D-093), `scripts/deploy_frontend.sh` (account guard, split
+# cache headers, /* invalidation, D-089/D-091), and
+# `scripts/build_lambda_packages.sh` (the §8 recipe with its assertions, D-090).
+#
+# Required repository configuration (Settings → Secrets and variables → Actions):
+#   secret  AWS_ROLE_ARN            arn:aws:iam::<account>:role/aiforgeiq-github-deploy
+#   var     AWS_REGION              us-east-2
+#   var     DOCS_BUCKET             aiforgeiq-docs-<account>-us-east-2-b
+#   var     FRONTEND_BUCKET         aiforgeiq-web-<account>-us-east-2
+#   var     DISTRIBUTION_ID         the CloudFront distribution id
+#   var     API_FUNCTION            aiforgeiq-api
+#   var     INGEST_FUNCTION         aiforgeiq-ingest
+#   var     DISTRIBUTION_DOMAIN     dxxxxxxxxxxxxx.cloudfront.net (no scheme)
+#   var     NEXT_PUBLIC_SUPABASE_URL
+#   var     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY   (inlined into the bundle; public by design)
+
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy
+        type: choice
+        options: [all, frontend, api, ingest]
+        default: all
+      reason:
+        description: Why this deploy is happening (recorded in the run summary)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: preconditions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse anything but main
+        # A deploy from a feature branch would publish unreviewed code. There is
+        # no override: merge first, then deploy.
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::deploys run from main only, not ${GITHUB_REF}"
+            exit 1
+          fi
+          echo "deploying ${GITHUB_REF} target=${{ inputs.target }}: ${{ inputs.reason }}"
+          echo "### Deploy \`${{ inputs.target }}\` from \`${GITHUB_REF}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: frontend → S3 + CloudFront
+    needs: guard
+    if: ${{ inputs.target == 'all' || inputs.target == 'frontend' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build the export (fails on a localhost API base or missing sign-in config)
+        # These two are inlined into the bundle at build time. Absent, the page
+        # renders without sign-in while the API answers 401 — so CI requires
+        # them (`REQUIRE_AUTH=1`) rather than deploying a signed-out site.
+        env:
+          REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: bash scripts/build_frontend.sh
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: gha-deploy-frontend
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Sync and invalidate
+        env:
+          FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
+          DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
+        run: bash scripts/deploy_frontend.sh
+
+  lambdas:
+    name: packages → Lambda
+    needs: guard
+    if: ${{ inputs.target == 'all' || inputs.target == 'api' || inputs.target == 'ingest' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build both packages (§8 recipe, with assertions)
+        env:
+          OUT_DIR: ${{ runner.temp }}/pkgs
+        run: bash scripts/build_lambda_packages.sh
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: gha-deploy-lambda
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Publish each function selected by the target
+        env:
+          DOCS_BUCKET: ${{ vars.DOCS_BUCKET }}
+          API_FUNCTION: ${{ vars.API_FUNCTION }}
+          INGEST_FUNCTION: ${{ vars.INGEST_FUNCTION }}
+          TARGET: ${{ inputs.target }}
+          PKGS: ${{ runner.temp }}/pkgs
+        run: |
+          set -euo pipefail
+          deploy_function() {
+            local fn="$1" name="$2"
+            aws s3 cp "$PKGS/aiforgeiq-$name.zip" "s3://$DOCS_BUCKET/deploy/aiforgeiq-$name.zip"
+            aws lambda update-function-code \
+              --function-name "$fn" \
+              --s3-bucket "$DOCS_BUCKET" --s3-key "deploy/aiforgeiq-$name.zip" \
+              --query 'FunctionArn' --output text
+            # A code update and a config update cannot overlap; wait for it to settle.
+            aws lambda wait function-updated --function-name "$fn"
+            aws lambda get-function-configuration --function-name "$fn" \
+              --query '{Handler:Handler,CodeSize:CodeSize,State:State,LastUpdateStatus:LastUpdateStatus}' \
+              --output json
+          }
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "api" ]; then
+            deploy_function "$API_FUNCTION" api
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "ingest" ]; then
+            deploy_function "$INGEST_FUNCTION" ingest
+          fi
+
+      - name: Smoke test through the distribution
+        # A code deploy is only finished when the edge answers. Without this the
+        # run goes green while $LATEST is broken, which is the failure mode that
+        # costs an evening; here it turns the run red instead.
+        if: ${{ inputs.target == 'all' || inputs.target == 'api' }}
+        env:
+          DOMAIN: ${{ vars.DISTRIBUTION_DOMAIN }}
+        run: |
+          set -euo pipefail
+          code="$(curl -sS -o /tmp/health.json -w '%{http_code}' "https://$DOMAIN/api/health")"
+          echo "http $code $(cat /tmp/health.json)"
+          if [ "$code" != "200" ]; then
+            echo "::error::/api/health answered $code after the deploy"
+            exit 1
+          fi

@@ -235,7 +235,9 @@ def test_a_verified_supplier_typical_value_publishes_as_supplier_declared(isolat
 
 
 def test_the_buyer_page_names_a_supplier_typical_value_in_its_own_words():
-    page = (FRONTEND / "app/passport/[public_id]/page.tsx").read_text(encoding="utf-8")
+    # The page that serves /passport/<id> since the static export replaced the
+    # dynamic route (D-070).
+    page = (FRONTEND / "app/passport/page.tsx").read_text(encoding="utf-8")
 
     assert 'scope === "supplier_typical"' in page
     assert "Supplier-declared · typical" in page

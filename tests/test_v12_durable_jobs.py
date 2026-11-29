@@ -286,3 +286,55 @@ def test_job_for_a_vanished_version_fails_without_retrying():
     assert row["attempts"] == 1
     assert row["last_error"] == "document version not found"
     assert row["finished_at"]
+
+
+def test_investigate_leases_its_job_before_anyone_can_claim_it():
+    """The job a request runs itself is never visible as `queued` (the AT-033 race).
+
+    `/investigate` queues and runs one agent job in-request. Committing the row as
+    `queued` and claiming it afterwards left a window in which the in-process
+    consumer — which also runs `agent` jobs — could take it; the request then
+    answered 409 for an investigation that was running under another owner. That
+    is how AT-033 failed only on the SQLite CI job. The row is written already
+    leased, so a consumer can only ever find abandoned work.
+    """
+    from backend.app.jobs import claim_agent_job, claim_next
+
+    session = _session()
+    other_process = _session()
+    try:
+        job = claim_agent_job(session, 4242, owner="request", lease_seconds=60)
+        assert job is not None
+        assert job.state == "running"
+        assert job.lease_owner == "request"
+        assert job.attempts == 1
+
+        # Nothing is queued for the consumer to take, here or in another process.
+        assert claim_next(other_process, owner="consumer", lease_seconds=60) is None
+        # And a second request cannot start a second run of the same event.
+        assert claim_agent_job(session, 4242, owner="other", lease_seconds=60) is None
+    finally:
+        other_process.close()
+        session.close()
+
+
+def test_a_queued_retry_is_claimable_but_a_finished_run_is_not():
+    from backend.app.jobs import claim_agent_job, complete_job, fail_job
+
+    session = _session()
+    try:
+        job = claim_agent_job(session, 4243, owner="first", lease_seconds=60)
+        assert job is not None
+        # A retryable failure puts the row back on the queue with its attempt spent.
+        fail_job(session, int(job.id), "transient", owner="first")
+
+        retried = claim_agent_job(session, 4243, owner="second", lease_seconds=60)
+        assert retried is not None and int(retried.id) == int(job.id)
+        assert retried.state == "running" and retried.lease_owner == "second"
+        assert retried.attempts == 2
+
+        complete_job(session, int(job.id), owner="second")
+        # An event that already has a report is not investigated twice.
+        assert claim_agent_job(session, 4243, owner="third", lease_seconds=60) is None
+    finally:
+        session.close()

@@ -14,6 +14,19 @@ export UPLOAD_DIR="$WORKDIR/uploads"
 export PUBLIC_BASE_URL="http://127.0.0.1:${E2E_FRONTEND_PORT:-3100}"
 export LLM_PROFILE="${LLM_PROFILE:-mock}"
 
+# The suite is local by contract: a throwaway SQLite file, the demo tenant and no
+# AWS account. A developer's `.env` may describe a deployment instead — Supabase
+# with TENANCY_MODE=enforced, which builds the real token resolver and refuses the
+# demo principal (every upload then answers 401), plus the documents bucket and
+# the ingest function. An exported value outranks `.env`, so each one is blanked
+# here rather than left to whatever the developer happens to have configured.
+# DATABASE_URL needs no blanking: exporting DATABASE_PATH above already discards
+# it (Settings._explicit_path_wins), so the run cannot reach the remote database.
+export SUPABASE_URL=""
+export TENANCY_MODE="demo"
+export S3_BUCKET=""
+export INGEST_FUNCTION_NAME=""
+
 uv run --project backend python -m backend.seed
 
 uv run --project backend uvicorn backend.app.main:app \

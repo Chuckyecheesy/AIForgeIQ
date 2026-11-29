@@ -123,9 +123,11 @@ class ChangeImpactTools:
     def _vector(self) -> VectorIndex:
         if self._vector_index is None:
             from backend.app.config import Settings
+            from backend.app.retrieval.indexing import build_vector_index
 
-            self._vector_index = VectorIndex(
-                persist_dir=Settings(_env_file=None).chroma_persist_dir
+            settings = Settings(_env_file=None)
+            self._vector_index = build_vector_index(
+                settings.vector_index, settings.chroma_persist_dir
             )
         return self._vector_index
 

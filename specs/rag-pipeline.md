@@ -73,6 +73,22 @@ The judge is always the RuleGrader; there is no remote judge.
 
 Chroma collection persisted at `data/chroma`; BM25 index rebuilt on startup from stored evidence units (they are the source of truth). Re-indexing a new document version inserts new units only; an old version's units (immutable) stay retrievable for change-impact comparisons.
 
+**The deployed package uses BM25 only** (`VECTOR_INDEX=off`, D-088). The Chroma persistence above is V0's local behaviour and the target that V1.3 replaces with a Postgres-backed index.
+
+## V1.0 deployment deviation (D-088): BM25-only in the Lambda package
+
+**Status:** temporary, in force until V1.3 stores vectors outside the local filesystem. The owner approved it on 2026-11-29 as the alternative to adding ECR.
+
+**What changes.** `VECTOR_INDEX=off` builds a `NullVectorIndex` instead of the Chroma index (`backend/app/retrieval/indexing.py::build_vector_index`). It accepts ingestion writes and answers every query with no candidates, so step 5 above contributes an empty ranking and RRF fuses one list instead of two. `chromadb` is imported inside `VectorIndex.__init__`, so the deployed package never imports it and does not contain it. Steps 1–4, 6–13 are unchanged, `StandardReranker` is unchanged, and the RuleGrader is unchanged. `GET /api/search`, `POST /api/ask` and the agent's tools all keep their contracts; `/api/ask` still produces a grounded answer from the BM25 candidates.
+
+**Why, with the numbers.** The measured dependency set is **610 MB** unzipped against Lambda's **250 MB** limit. Chroma contributes only 4.1 MB of its own code but drags in `onnxruntime` (80 MB), `kubernetes` (74 MB, never used), the Rust bindings (49 MB), `grpc` (40 MB) and `numpy` (24 MB) — ≈295 MB. Separate reason, same direction: a Lambda container's `/tmp` dies with the container, so a persistent Chroma directory there is a per-container index that silently disagrees with its neighbours. Dropping the leg for the first deployment is honest; shipping a per-container index would not be.
+
+**What it costs.** Queries that share no tokens with the passage (paraphrase, synonym, translation) fall outside BM25's reach, so recall on those is lower than the hybrid V0 served locally. Ranking that does happen is still fused, reranked and citation-checked, and every unit keeps its provenance.
+
+**Exit criteria.** V1.3 moves vectors into Postgres (pgvector) behind the same `VectorIndex` surface; `VECTOR_INDEX=chroma`-equivalent then returns as a Postgres-backed implementation with `off` retired. If the hybrid must return before V1.3, the alternative is a container image, which needs ECR and a fresh policy-10 approval.
+
+**Evidence.** `tests/test_v10_bm25_only.py` — 2 tests: with `VECTOR_INDEX=off`, an ingested corpus answers `/api/search` for "recycled content" from the BM25 leg alone and `app.state.vector_index` is a `NullVectorIndex`; and the API's whole import graph plus `build_vector_index("off", …)` run in a subprocess where `chromadb` is refused by a meta-path finder, with `chromadb` absent from `sys.modules` and nothing created on disk.
+
 ## Cut order (from plan Part F, amended)
 
 If time-crunched, cut in order: **(0) `/api/ask` grounded-answer feature → (1) Chroma/semantic leg (BM25-only) → (2) agent 6→2 iterations → (3) UI polish.** The Standard RAG stages and the deterministic RuleGrader support/applicability grading are core (never cut). `/api/ask` is an internal operator convenience, never a dependency of the vertical slice or the passport flow.

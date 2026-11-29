@@ -47,7 +47,7 @@ export function Navigation({
       {publicId ? (
         <Link
           className="rounded border border-emerald-700/60 px-3 py-1 text-emerald-300 hover:border-emerald-500"
-          href={`/passport/${publicId}`}
+          href={`/passport?public_id=${publicId}`}
         >
           Buyer Passport
         </Link>

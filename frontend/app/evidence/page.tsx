@@ -1593,9 +1593,9 @@ function EvidenceWorkspace() {
                 Published version {published.version_no}. The buyer passport is live at{" "}
                 <Link
                   className="underline"
-                  href={`/passport/${published.public_id}`}
+                  href={`/passport?public_id=${published.public_id}`}
                 >
-                  /passport/{published.public_id}
+                  /passport?public_id={published.public_id}
                 </Link>{" "}
                 — the QR code and public_id are stable, so a printed copy still resolves.
               </p>

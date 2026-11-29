@@ -1285,3 +1285,180 @@ Three consecutive full runs after the change: `uv run pytest -q` → 353 passed,
 **Limits accepted.** A presigned `PUT` cannot pin `Content-Length`, so the size check is advisory at presign time and binding at ingest (sha256 mismatch or a parse failure). The signature omits `ContentType` and `ServerSideEncryption` to avoid `SignatureDoesNotMatch` 403s from a header the client must echo; the bucket's default SSE-S3 still encrypts presigned writes. A row whose browser never completes the `PUT` stays `queued` and visible in the dashboard — the honest state, not a phantom success. URL lifetime is `PRESIGN_EXPIRES_SECONDS` (900 s).
 
 **Evidence:** `tests/test_v10_presign.py` — 8 tests: the `503` without a bucket creates no row; a presigned allocation returns a PUT URL, a tenant-prefixed key that matches the row, `queued` status and **no bytes on disk**; identical bytes dedupe; a known title asks for confirmation and stores nothing; a file over `MAX_UPLOAD_BYTES` is refused `413`; a malformed digest is refused `400`; tampered bytes fail ingestion, are deleted, and record a sha256 error; and dispatch is a no-op without a function name. `test_v11_enforced_mode.py`'s route table now includes the new route, so it is covered by the 401 sweep. Full suite: `uv run pytest -q` → 362 passed, 1 skipped; `uv run ruff check .` clean; `npm run lint` and `npm run build` clean (the dashboard's `uploadDocument` is now async with the multipart fallback).
+
+## D-088 — The Lambda package ships BM25-only, because the full dependency set measures 610 MB against a 250 MB ceiling
+
+**Date:** 2026-11-29. **Owner-approved** (option 2 of the packaging decision he was given: remove the weight rather than add a service). **Supersedes:** the "one shared zip" assumption in `specs/v1/lambda-s3-setup.md` §8. **Records** a temporary retrieval degradation in `specs/rag-pipeline.md`.
+
+**Why.** D-084/D-085 named the zip as the plan and left the size unmeasured. Measured, it fails: `backend/.venv/lib/python3.13/site-packages` is **610 MB** against Lambda's **250 MB** unzipped limit. `chromadb` is 4.1 MB of code but drags in `onnxruntime` (80 MB), `kubernetes` (74 MB — a package this service never uses), the Rust bindings (49 MB), `grpc` (40 MB) and `numpy` (24 MB), ≈295 MB in all. `pymupdf` 2.x adds 110 MB and, since 2.x, `onnxruntime` as a declared dependency. The sanctioned fallback, a container image, needs **ECR** — a policy-10 service that has not been approved. The owner chose the alternative that adds no service.
+
+**Decision.**
+
+1. **`VECTOR_INDEX`** (`chroma` default, `off`): `backend/app/retrieval/indexing.py::build_vector_index` returns a `NullVectorIndex` when off. `NullVectorIndex` mirrors `VectorIndex`'s `add`/`search`/`for_tenant`/`count`/`close` surface, accepts writes and answers every query with no candidates, so `pipeline.search` fuses one ranking instead of two and no read path branches on which index it holds. `main.py` and the agent's lazy `_vector()` both build through the same function.
+2. **`chromadb` moved inside `VectorIndex.__init__`.** A module-level import would have made the flag useless: the package is only absent from the deployment if nothing imports it at boot.
+3. **Two packages, one requirement set each.** Both exclude Chroma. The API excludes `pymupdf` (parsing happens in the ingest function); ingest adds `pymupdf` installed **`--no-deps`** because its 2.x metadata pulls `onnxruntime` for a layout feature this parser never loads, and drops `qrcode[pil]`/`webrouter` (passport QR and research are API concerns). Package metadata (`*.dist-info`, 43 MB) and `pymupdf/layout` (50 MB) are stripped from the archive.
+4. **The §8 recipe is corrected.** It said `cp -r backend handler.py /tmp/lambda/`, which copies `backend/.venv` (631 MB) plus caches and `data/`; the package is now `handler.py`, `backend/__init__.py` and `backend/app` copied by name.
+5. **Both deployed functions set `VECTOR_INDEX=off`.** `.env.example` carries the name with the local default.
+
+**Measured sizes (2026-11-29, `--python-platform x86_64-manylinux_2_28 --python-version 3.13`):**
+
+| Package | Unzipped | Zipped | Files |
+| --- | --- | --- | --- |
+| `aiforgeiq-api.zip` | **179 MB** | 61 MiB | 5,834 |
+| `aiforgeiq-ingest.zip` | **202 MB** | 75 MiB | 4,654 |
+
+Both fit. Both exceed the 50 MB `--zip-file` limit, so deployment uploads each to the documents bucket's `deploy/` prefix and calls `update-function-code` with `--s3-bucket`/`--s3-key`.
+
+**What it costs.** The deployed search is lexical only: paraphrase and synonym queries that share no tokens with a passage fall outside BM25's reach, so recall is lower than the hybrid V0 serves locally. Everything else is intact — RRF still runs, `StandardReranker` still scores, citations are still checked against the selected set, provenance is untouched, and `/api/ask` still answers. This is the cut documented as cut #1 in `specs/rag-pipeline.md` §Cut order, taken deliberately and with an exit criterion rather than discovered in production.
+
+**Exit criteria.** V1.3 puts vectors in Postgres (pgvector) behind the same index surface; the dense leg returns there and `off` retires. If the hybrid must return sooner, a container image on ECR is the alternative, and that is a fresh policy-10 decision.
+
+**Evidence.** `tests/test_v10_bm25_only.py` — 2 tests: with `VECTOR_INDEX=off` an ingested corpus answers `GET /api/search?q=recycled content` from BM25 alone and `app.state.vector_index` is a `NullVectorIndex`; and, in a subprocess whose meta-path finder refuses `chromadb`, the API's whole import graph loads and `build_vector_index("off", …)` answers with nothing created on disk. The `--no-deps` and layout-strip choices were measured, not assumed: `import pymupdf` and `parse_document` on a fixture PDF (1 unit) and XLSX (9 units) succeed with `onnxruntime` blocked, and again from a copy of the 110 MB package with `layout/` deleted (60 MB). Full suite: `uv run pytest -q` → **364 passed, 1 skipped**; `uv run ruff check .` → clean. Not verified: the Linux wheel set was measured and listed but not executed — the manylinux `pymupdf` still has to import under AL2023 on the first real invocation, which §8 flags as the remaining unknown.
+
+## D-089 — The pilot's documents bucket carries a `-b` suffix, because bucket names are global and the intended one was held elsewhere
+
+**Date:** 2026-11-29. **Supplements:** §1 of `specs/v1/lambda-s3-setup.md`. **Supersedes:** nothing.
+
+**What happened.** The deployment was driven from a workstation whose `default` AWS profile is `arn:aws:iam::668302078505:user/aiengineer` — a different account from the console session (`029678959482`) that owns the Lambda functions. The first run therefore created `aiforgeiq-docs-029678959482-us-east-2` and uploaded both packages **in the wrong account**, then failed at `update-function-code` with `Function not found`. The bucket name was right and the account was not: nothing compared the caller's identity to the console's before writing.
+
+**Cleanup.** That bucket held exactly the two packages uploaded minutes earlier — two object versions, listed before deletion — and was emptied and deleted, returning `668302078505` to its prior state. Deleting it did **not** free the name: S3 answered `CreateBucket` with `OperationAborted: a conflicting conditional operation is currently in progress against this resource` for several minutes afterwards. That is the behaviour to expect when a global name is reclaimed, and it is why the deployment did not simply wait.
+
+**Decision.** The pilot bucket is **`aiforgeiq-docs-029678959482-us-east-2-b`**, created in `029678959482` with all four public-access blocks, versioning and SSE-S3 default encryption, and the role's inline `aiforgeiq-api-access` policy rewritten against its ARN. The suffix is a deployment detail, not a naming rule: a fresh environment uses the canonical name in §1.
+
+**Rules this adds**, each of which cost a step to learn: a deploy runs as the account that owns the functions, so `aws sts get-caller-identity` comes first and the account is compared before anything is written; `$B` must live in one shell session, because a new tab expands it to nothing and `s3://$B` silently becomes `s3://`; and a bucket rename is also an IAM change, because the S3 resource ARNs in the execution role name the bucket literally.
+
+## D-090 — Stripping `*.dist-info` left psycopg version-less, and SQLAlchemy refused the DBAPI
+
+**Date:** 2026-11-29. **Supplements:** §8 of `specs/v1/lambda-s3-setup.md`. **Amends:** the "strip all package metadata" step and the size table in D-088.
+
+**Symptom.** The first invocation of `aiforgeiq-api` in `029678959482` — with `DATABASE_URL` configured and the package otherwise loading — died during init inside `sqlalchemy/engine/default.py::_check_minimum_dbapi_version`, raising `InvalidRequestError` before any route ran. `INIT_REPORT Init Duration: 3613.33 ms`, `Max Memory Used: 149 MB`: imports, the model layer and the app factory all worked, and only the engine construction failed.
+
+**Cause.** D-088 removed every `*.dist-info` to buy 43 MB. `psycopg/version.py` is four lines that read `importlib.metadata.version("psycopg")` and fall back to `__version__ = "0.0.0.0"` on `PackageNotFoundError`. SQLAlchemy's `postgresql+psycopg` dialect declares `minimum_dbapi_version = (3, 0, 2)` and refuses a DBAPI below it. Reproduced off Lambda without guessing: the venv's packages on `PYTHONPATH` with no `*.dist-info` report `psycopg 0.0.0.0` and raise the identical `InvalidRequestError`; adding back only `psycopg-3.3.9.dist-info` restores `3.3.9` and `create_engine` succeeds.
+
+**Decision.** Both packages keep `psycopg-*.dist-info` and `psycopg_binary-*.dist-info`; every other `*.dist-info` is still stripped. §8's `find` now excludes `psycopg*`, and §8 gained a step 3a that asserts `metadata.version('psycopg')` resolves **inside** each built package. The check exists because this failure is invisible everywhere else: the app boots happily on SQLite, so it survives local testing, unit tests and a clean Lambda import, and only appears when a Postgres URL is present on a deployed function.
+
+**Cost.** 14 files and ~140 KB of metadata per package: api **179.1 MB** unzipped / 60.7 MiB zipped / 5,848 files, ingest **201.2 MB** / 74.9 MiB / 4,668 files. Both still clear the 250 MB ceiling.
+
+**Rule this adds.** Metadata is not dead weight when a package reads its own version through `importlib.metadata` — and the packages most likely to do it are the ones whose version a dialect gates on. Strip `*.dist-info` only after checking what reads it, and assert the survivors in the build rather than in production.
+
+## D-091 — The E2E suite pins its own environment, and the frontend deploy is a two-pass sync
+
+**Date:** 2026-11-29. **Supplements:** `scripts/e2e_backend.sh`, `frontend/playwright.config.ts`, `scripts/cloudfront_passport_rewrite.js`, `scripts/deploy_frontend.sh`; §7 of `specs/v1/lambda-s3-setup.md`. **Supersedes:** nothing.
+
+**Problem.** `npm run e2e` passed only with the environment overridden by hand, and the two causes lived in different processes. The backend read a developer's `.env`: `SUPABASE_URL` with `TENANCY_MODE=enforced` builds the real token resolver, which refuses the demo principal, so the suite's own fixture upload answered `401`. The frontend read `frontend/.env.local`: `NEXT_PUBLIC_SUPABASE_URL` plus the publishable key make `authConfigured` true, so the four operator routes rendered a sign-in gate and every assertion waited out its 20 s budget. `DATABASE_URL` was never part of it — the script exports `DATABASE_PATH`, and `Settings._explicit_path_wins` discards the URL.
+
+**Decision.** The suite pins both sides itself rather than inheriting either. `e2e_backend.sh` exports empty `SUPABASE_URL`, `S3_BUCKET`, `INGEST_FUNCTION_NAME` and `TENANCY_MODE=demo`; Playwright's webServer env exports empty `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. An exported value outranks both `.env` and `.env.local`, and an empty string is what makes a provider *absent* rather than differently configured. A suite that inherits a deployment's configuration is not testing the local contract, and the failures it produces point at the wrong subsystem: a `401` reads as an auth bug, a 20 s timeout reads as a slow page.
+
+**Deploy mechanics.** `scripts/deploy_frontend.sh` syncs `frontend/out` twice: everything with `--delete` under `public,max-age=31536000,immutable` (`_next/static` is content-hashed), then HTML and the route `.txt` payloads with `public,max-age=0,must-revalidate`. `--delete` runs only on the first pass, so a deploy never leaves the site without its HTML; invalidation is a single `/*`. It refuses an account other than `EXPECTED_AWS_ACCOUNT` (D-089's rule), and `DRY_RUN=1` prints the plan without touching S3.
+
+**Evidence.** A Node harness over `scripts/cloudfront_passport_rewrite.js` runs 12 cases — `/passport/<id>`, `/passport/<id>/`, bare `/passport`, `/evidence`, `/evidence/`, `/`, `/change`, a hashed `_next/static` asset, `/404.html`, `/api/health`, `/api/passport/<id>/qr.png` — all pass. `bash -n` is clean on both scripts. `npm run e2e` with **no** environment overrides: **10 passed, 1 skipped** (exit 0). One assertion had to accept the trailing slash `trailingSlash: true` produces (`knowledge.spec.ts` → `toHaveURL(/\/evidence\/?$/)`); it still asserts the same route, so nothing was weakened to make it pass.
+
+## D-092 — `AllViewer` forwards the viewer's `Host`, so an API Gateway origin answers 403
+
+**Date:** 2026-11-29. **Corrects:** §7 of `specs/v1/lambda-s3-setup.md` (which said `AllViewer`). **Supersedes:** nothing.
+
+**What happened.** The first end-to-end call through the distribution, `https://d3shv1r8etvbar.cloudfront.net/api/health`, returned `403 {"message":"Forbidden"}` while `/`, `/evidence/` and `/passport/not-a-real-id` all answered `200`. The body identified the author: that JSON is API Gateway's, not S3's XML, so the request had reached the API and the API had refused it.
+
+**Cause.** The `/api/*` origin request policy was `AllViewer`, which forwards *every* viewer header including `Host`. API Gateway HTTP API rejects a request whose `Host` is not its own domain, answering `403 Forbidden`. The static paths were unaffected because the S3 origin does not care about `Host`. The failure mode is misleading: a 403 at the edge reads like an auth problem, and the fix is nowhere near the tokens.
+
+**Decision.** `/api/*` uses **`AllViewerExceptHostHeader`** — the managed policy that forwards `Authorization`, query string, headers, cookies and body but leaves `Host` to CloudFront. §7 is corrected in place, with the reason, rather than silently changed.
+
+**Why not "no origin request policy".** That is the other failure: CloudFront strips `Authorization`, so every operator route answers `401` instead of `403`. Both wrong policies fail, and they fail in different subsystems' voices — which is why §7 now states both.
+
+**Evidence.** After the change: `/api/health` → `200 {"status":"ok"}` through the distribution; `/` → `200`; `/evidence/` → `200` (the 403→`/index.html` custom error response doing its job); `/passport/not-a-real-id` → `200` (the CloudFront Function rewriting to `/passport/index.html?public_id=…`). The bucket is private and reached only through OAC, so these 200s also confirm the OAC policy is what authorises CloudFront, not a public bucket.
+
+## D-093 — A deployment build must not inherit `.env.local`, so the export is built by a script
+
+**Date:** 2026-11-29. **Supplements:** §7 of `specs/v1/lambda-s3-setup.md`, `scripts/build_frontend.sh`. **Supersedes:** nothing.
+
+**What happened.** The deployed dashboard loaded, signed in as `admin@avonbrook.example` — the token verified and the tenant resolved — and every panel then said **`Failed to fetch`**: the product summary, the upload, the corpus question. `/api/health` answered `200` through the same distribution at the same moment, so the edge, the API and the database were all fine.
+
+**Cause.** The bundle called `http://localhost:8000`. Three chunks in `frontend/out` contained that string. Next gives **`.env.local` precedence over `.env.production`**, and a developer's `.env.local` carries `NEXT_PUBLIC_API_BASE=http://localhost:8000` for local runs — so the build intended for the distribution baked the workstation's address into the page. Served over `https://<distribution>/`, that is a mixed-content request to the viewer's own machine, which is blocked before it can fail for any reason the browser would explain. "Failed to fetch" is what a blocked or refused `fetch` looks like when there is no response at all.
+
+**Decision.** Deployable builds come from **`scripts/build_frontend.sh`**, which builds with `NEXT_PUBLIC_API_BASE=/` — `lib/api.ts` strips the trailing slash, so the SPA calls `/api/...` on its own origin (D-070 item 5) — and then **fails the build** if `localhost:8000` survives anywhere in `frontend/out`. The same script writes the zip the CloudShell sync consumes, so the packaging step is also no longer hand-made.
+
+**Why the guard rather than documentation alone.** The wrong build is silent: it compiles, passes lint, exports 35 files, deploys, and serves a page that looks completely healthy — the failure only appears in a browser, as a network error with no server-side trace, which is the most expensive kind to debug. A grep after the build costs a millisecond and turns that into a build failure.
+
+**Evidence.** `bash scripts/build_frontend.sh` → `35 files, 392K`, and `grep -rIl "localhost:8000" frontend/out` → nothing; the chunks now contain `"/api/documents"`, `"/api/products"`, `"/api/passport"`. `bash -n` clean. The redeploy of `frontend/out` through the bucket is what a signed-in browser needs to clear the error.
+
+## D-094 — CD is a separate, main-only OIDC workflow; Lambda pins are a lock closure, not a name list
+
+**Date:** 2026-11-29. **Supplements:** §8 and §14 of `specs/v1/lambda-s3-setup.md`. **Supersedes:** the hand-written pin lists in §8's recipe — the extras that section names are now *inputs*, not a list to keep in step by hand.
+
+**Decision 1 — deploy is its own workflow.** `.github/workflows/deploy.yml` is separate from `ci.yml` and `story.yml`, triggered only by `workflow_dispatch`, refusing any ref but `refs/heads/main` with no override, and holding its own concurrency group. A red CI therefore cannot deploy, and neither can a feature branch. Authentication is GitHub OIDC (`id-token: write` assuming `aiforgeiq-github-deploy`), so the repository has exactly one secret and no access key exists to rotate or leak; `scripts/create_github_oidc_role.sh` creates the provider and a role trusted for one repository, one branch and the `sts.amazonaws.com` audience. The workflow re-implements nothing: it calls `scripts/build_frontend.sh`, `scripts/deploy_frontend.sh` and `scripts/build_lambda_packages.sh`, so CI and a workstation cannot drift. After the function update it calls `/api/health` through the distribution and fails the run unless the answer is `200` — a green deploy that leaves `$LATEST` broken is the expensive failure mode.
+
+**Decision 2 — the package pins are computed, not remembered.** Running the §8 recipe as a script exposed three defects in the hand-kept version, each of which fails only at runtime or only on a fresh machine:
+1. **`uv export` writes hashes by default**, spreading one requirement across continuation lines. The first attempt copied a single line and every install died with `Trailing \ is not allowed`; `--no-hashes` (plus skipping any residual `\`-terminated line) is now mandatory.
+2. **`pymupdf` must not appear in a resolved requirement set.** With it in ingest's list, the resolver pulled `pymupdf-layout`, `pymupdf4llm` and `onnxruntime` (50 MB + 26 MB) and the package hit **262 MB**, over the ceiling; `--no-deps` alone is not enough because PyMuPDF 2.x also ships `pymupdf4llm`/`pymupdf_layout` *inside* the main wheel, so those are stripped as well.
+3. **A name list silently loses companion distributions.** `psycopg[binary]` is two distributions and `pyjwt[crypto]` needs `cryptography`; the first closure-bypassing build shipped `psycopg` without `psycopg-binary`, i.e. no libpq in the image and a working `/api/health` that would still fail on the first database call. `scripts/lambda_pins.py` now derives each set from `backend/uv.lock` by following dependency and optional-dependency edges from what the function imports, and the build asserts `psycopg_binary` and `cryptography` are present and that Chroma/ONNX never are.
+
+Also fixed by running it rather than reading it: macOS still ships `python3` 3.9, which has no `tomllib`, so the script selects a 3.11+ interpreter (or honours `PYBIN`) instead of failing with `ModuleNotFoundError`.
+
+**Evidence.** `bash scripts/build_lambda_packages.sh` from the repository root on macOS: `req_api.txt: 53 pinned distributions`, `req_ingest.txt: 41`, `api 186096 KB unzipped (6489 files)`, `ingest 207680 KB unzipped (5257 files)`, exit 0 — both under the 250 MB ceiling and within 3 MB of the packages currently deployed by hand (179.1 MB / 201.2 MB). `bash -n` clean on both scripts; `deploy.yml` parses as YAML. The packages were not invoked on Linux in this session: the workflow's smoke test is what proves a deploy, and `pymupdf`'s AL2023 import remains the one unproven item (`backend/app/parsing/__init__.py` imports it lazily).
+
+## D-095 — The AI provider is switched on in the function's environment, on both functions, not in GitHub
+
+**Date:** 2026-11-29. **Supplements:** §5 of `specs/v1/lambda-s3-setup.md` (whose `OPENROUTER_API_KEY` row said "injected from GitHub Actions secrets at deploy" — corrected in place). **Supersedes:** that row.
+
+**Decision.** The generative provider is configured by environment variables on the Lambda functions, and CD never receives them:
+
+| Variable | Where | Why |
+| --- | --- | --- |
+| `LLM_PROFILE=openrouter` | both functions | the switch; `off`/absent keeps the degraded path |
+| `OPENROUTER_API_KEY` | both functions | only the app needs it; GitHub does not |
+| `OPENROUTER_MODEL`, `OPENROUTER_REASONING_ENABLED` | both functions | the measured defaults (D-021) |
+| `OPENROUTER_TIMEOUT_SECONDS` | `20` api / `120` ingest | each function's ceiling |
+| `WEB_RESEARCH_PROFILE`, `WEB_RESEARCH_PROVIDER`, `NIMBLE_API_KEY` | api only | `/api/research` runs there; ingest never researches |
+
+**Both functions, not one.** `POST /api/ask` runs on `aiforgeiq-api`, but extraction runs inside `aiforgeiq-ingest` — the S3 notification drains the durable queue in that function. A key set only on the API function switches on grounded answers and leaves every upload extracting with the deterministic rule extractor, which looks like "the AI is on" in the Ask box and is invisible in the review queue. That is the failure this entry exists to prevent.
+
+**Why the key is not a GitHub secret.** D-094's workflow replaces code (`update-function-code`) and nothing else, so it has no reason to hold a provider key: a key in GitHub would be a second copy to rotate, readable by every workflow on the branch, for no operational gain. The one thing CI needs is the OIDC role.
+
+**Failure modes are designed, not discovered.** With `LLM_PROFILE=openrouter` and no key, `get_llm_provider` logs a warning and returns `OffLLM` — manual claim entry stays available and nothing pretends to be model-backed. `OPENROUTER_TIMEOUT_SECONDS` is set below each function's own ceiling (20 s inside API Gateway's 29 s, 120 s inside ingest's 900 s) so a slow upstream takes `OpenRouterLLM`'s fallback path — the deterministic excerpt — instead of surfacing as a gateway 504 with no diagnosis. `GET /api/dashboard` reports `provider_status.llm`, so "is the model answering" is a visible fact rather than an inference from logs.
+
+**Addendum — the one class of variable that does belong in GitHub.** `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are not server secrets: Next inlines them into the export at build time (`frontend/lib/supabase.ts`), so CI must hold them or it builds a site with no sign-in against an API on `TENANCY_MODE=enforced` — a 401 on every call, with nothing on the page to explain it. They are repository *variables* (the publishable key is public by design and RLS protects the data), and `scripts/build_frontend.sh` now takes both, fails the build under `REQUIRE_AUTH=1` when either is missing, and passes them explicitly so a developer's `.env.local` cannot win — the same precedence that baked `localhost:8000` into a deployable bundle (D-093). Everything the server reads stays in the Lambda environment.
+
+**Still open (policy 10).** A real secret store is an owner decision and a new AWS service: SSM Parameter Store `SecureString` (standard parameters carry no charge, but it adds a service and an IAM path) or Secrets Manager (~$0.40/secret/month plus API calls) versus today's Lambda environment variables, which are encrypted at rest by the service's own key and readable by anyone holding `lambda:GetFunctionConfiguration`. Nothing is adopted here; the console value is the pilot's documented position, recorded so it is a choice rather than an omission.
+
+**Consequence for cost and for the corpus.** Extraction becomes model-driven: the measured figure for the six-document AMB-230 corpus was **$0.0166** with reasoning off, and the per-request completion measured at **$0.0016** (D-021 addendum). Uploads during a rehearsal therefore spend credits, and the review queue starts showing model-extracted claims (`extracted`/`needs_review`) instead of rule-extracted ones — approval and publication stay human (policy 7).
+
+## D-096 — The passport page's tests now inspect the file that actually serves /passport/<id>
+
+**Date:** 2026-11-29. **Fixes:** a regression landed by `10e01bc` (D-070). **Supersedes:** nothing.
+
+**What happened.** Both backend CI jobs failed on the pull request — Postgres after 1m42s, SQLite after 2m12s — with the same five tests:
+
+```
+FAILED test_p6_frontend_integration.py::test_buyer_passport_route_consumes_only_the_public_projection
+FAILED test_p7_buyer_source_line.py::test_buyer_passport_shows_each_source_under_its_value_without_the_toggle
+FAILED test_p7_buyer_source_line.py::test_under_review_fields_are_grouped_by_block_card
+FAILED test_p7_buyer_source_line.py::test_under_review_card_keeps_acronyms_capitalised
+FAILED test_p7_value_scope_integrity.py::test_the_buyer_page_names_a_supplier_typical_value_in_its_own_words
+```
+
+Every one of them was a `FileNotFoundError` on `frontend/app/passport/[public_id]/page.tsx`. That file was **deleted on purpose** by `10e01bc`, the static-export change: an export cannot emit a dynamic segment, so the page became `app/passport/page.tsx` reading `?public_id=`, with the CloudFront Function rewriting the published `/passport/<id>` onto it (D-070 item 4). The five content tests were left pointing at the deleted path, so the suite went red at the moment the route moved — and it reports as "missing frontend route", which reads like CI trouble rather than a stale target.
+
+**Decision.** The five tests now read `app/passport/page.tsx`. That is the same contract applied to the file that serves the URL: the page must call only `/api/passport/`, must carry the source line under each value (`fieldSources.length ? <SourceList`), must group under-review fields (`underReviewGroups`, `gap_disclosures`), must print `HS` not `Hs` (`hs: "HS"`), and must name a supplier-typical value in the buyer's own words (`scope === "supplier_typical"`, `Supplier-declared · typical`). Nothing was relaxed: the assertions, the forbidden endpoint list and the no-`verbatim_text` rule are unchanged, and the new target satisfies every one of them — checked string by string before editing.
+
+**Why not restore the dynamic route.** It cannot exist in a static export, and the printed QR target must stay `/passport/<id>` (D-070). Moving the tests to the query-keyed page keeps the check where the behaviour is instead of resurrecting a route the deployment cannot serve.
+
+**Evidence.** From `backend/`: `uv run pytest -q` → **364 passed, 1 skipped** (was 5 failed, 359 passed); `uv run ruff check .` → clean. No application code changed — tests only.
+
+## D-097 — `/investigate` leases its job in the commit that creates it
+
+**Date:** 2026-11-29. **Fixes:** the AT-033 failure that survived D-096 on the SQLite CI job. **Supersedes:** the enqueue-then-claim order inside `POST /api/change-events/{id}/investigate`.
+
+**Symptom.** With the five stale-path tests fixed, Postgres went green and SQLite failed one test:
+
+```
+FAILED test_p5_cross_document.py::test_at033_cross_document_newer_source_flips_older_verified_claim
+E  AssertionError: {"detail":"an investigation for this change event is already queued or running"}
+```
+
+The request had done nothing wrong: it queued the investigation, and something else took it first.
+
+**Cause.** The route called `enqueue_agent` (commits the row `queued`) and then `claim_job` (a second commit flipping it to `running`). `claim_job`'s own docstring says it exists so the synchronous path "must not race the consumer for it" — but two commits leave a window, and the in-process consumer (`JOBS_CONSUMER=true` in the suite) polls every 0.1 s and **also runs `agent` jobs** (`consumer.py:82`). When the consumer won that window, the route's conditional `UPDATE … WHERE state='queued'` matched nothing and it returned `409` — for an investigation that was running perfectly well under another owner. It is a user-visible defect, not a test artifact: pressing "Investigate" could answer 409 at random while a report was already being produced. It surfaced on SQLite because the window is timing-dependent; Postgres and local runs are not immune, they were lucky.
+
+**Decision.** A new `jobs.claim_agent_job` queues **and** leases in a single commit: the row is inserted already `running`, with the request's owner and lease, so no consumer can ever observe it as work to take. A consumer can then only find *abandoned* work, which is exactly what lease recovery is for. The previous semantics are preserved deliberately: an attempt already `running` returns `None` (genuine concurrent request → 409), a row left `queued` by a retryable failure or `recover_expired` **is** leased (that work is waiting for an owner), a `failed` row is re-leased with a fresh budget (a human asking again is new intent), and a `succeeded` row returns `None` (an event with a report is not investigated twice).
+
+**Evidence.** Two new tests in `tests/test_v12_durable_jobs.py` pin the property that removes the race: the row is `running` with `attempts == 1` immediately after the claim, `claim_next` from a **separate session** finds nothing to take, a second claim of the same event returns `None`, and a retry queued by `fail_job` is claimable while a completed run is not. Targeted run: 17 passed. Full suite: see the commit's accompanying run. `uv run ruff check .` clean.

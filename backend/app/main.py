@@ -33,7 +33,7 @@ from backend.app.research import (
     get_web_research_provider,
     selectable_backends,
 )
-from backend.app.retrieval.indexing import BM25Index, VectorIndex
+from backend.app.retrieval.indexing import BM25Index, build_vector_index
 from backend.app.review import ReviewError
 from backend.app.storage import build_storage
 
@@ -107,7 +107,12 @@ async def lifespan(app: FastAPI):
     app.state.storage.prepare()
 
     bm25_index = BM25Index()
-    vector_index = VectorIndex(persist_dir=settings.chroma_persist_dir)
+    # Chroma where there is a durable disk; nothing on a platform whose /tmp dies
+    # with the container (VECTOR_INDEX=off, D-088). Either way the object answers
+    # the same surface, so no read path branches on which one it got.
+    vector_index = build_vector_index(
+        settings.vector_index, settings.chroma_persist_dir
+    )
     tenant_indexes: dict[int, BM25Index] = {}
     db = app.state.session_factory()
     try:

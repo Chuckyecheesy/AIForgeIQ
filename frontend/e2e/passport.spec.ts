@@ -10,7 +10,10 @@ async function publishedPublicId(request: APIRequestContext): Promise<string> {
 }
 
 /**
- * Buyer Passport (`/passport/{public_id}`): the customs/buyer side.
+ * Buyer Passport (`/passport?public_id=<id>`): the customs/buyer side.
+ *
+ * The route is a static shell keyed by the query string (D-070); `/passport/<id>`
+ * remains the printed URL and is rewritten to this form by a CloudFront Function.
  *
  * It reads only the allow-listed published projection, so this suite also
  * checks that internal material — claims, passages, costs, the superseded draft
@@ -22,7 +25,7 @@ test.describe("Buyer Passport", () => {
     request,
   }) => {
     const publicId = await publishedPublicId(request);
-    await page.goto(`/passport/${publicId}`);
+    await page.goto(`/passport?public_id=${publicId}`);
 
     await expect(page.getByText(/Digital Product Passport · version 1/)).toBeVisible();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
@@ -48,7 +51,7 @@ test.describe("Buyer Passport", () => {
 
   test("never exposes internal data or the unapproved draft value", async ({ page, request }) => {
     const publicId = await publishedPublicId(request);
-    await page.goto(`/passport/${publicId}`);
+    await page.goto(`/passport?public_id=${publicId}`);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
     const body = await page.locator("body").innerText();
@@ -62,7 +65,7 @@ test.describe("Buyer Passport", () => {
   });
 
   test("an unknown public id reports that the passport cannot be loaded", async ({ page }) => {
-    await page.goto("/passport/not-a-real-public-id");
+    await page.goto("/passport?public_id=not-a-real-public-id");
     await expect(
       page.getByText("This passport link is not published, or was never issued."),
     ).toBeVisible();
