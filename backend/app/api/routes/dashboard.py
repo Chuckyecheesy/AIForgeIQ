@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app import review
+from backend.app import review, tenancy
 from backend.app.answer import provider_status
 from backend.app.models import Document, DocumentVersion, Product
 
@@ -36,11 +36,25 @@ def _product_payload(session: Session, product: Product) -> dict:
 def dashboard(request: Request):
     session: Session = request.app.state.session_factory()
     try:
-        products = session.scalars(select(Product).order_by(Product.id)).all()
+        principal = tenancy.get_principal(request, session)
+        product_statement = select(Product).order_by(Product.id)
+        document_statement = select(Document).order_by(Document.id)
+        version_statement = select(DocumentVersion)
+        if principal.scoped:
+            product_statement = product_statement.where(
+                Product.manufacturer_id == int(principal.tenant_id)
+            )
+            document_statement = document_statement.where(
+                Document.product_id.in_(tenancy.product_ids_for(principal))
+            )
+            version_statement = version_statement.join(
+                Document, DocumentVersion.document_id == Document.id
+            ).where(Document.product_id.in_(tenancy.product_ids_for(principal)))
+        products = session.scalars(product_statement).all()
         payloads = [_product_payload(session, product) for product in products]
 
-        documents = session.scalars(select(Document).order_by(Document.id)).all()
-        versions = session.scalars(select(DocumentVersion)).all()
+        documents = session.scalars(document_statement).all()
+        versions = session.scalars(version_statement).all()
 
         by_status: dict[str, int] = {}
         for version in versions:

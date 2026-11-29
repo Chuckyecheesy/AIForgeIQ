@@ -12,8 +12,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from backend.app import calculations
+from backend.app import calculations, tenancy
 from backend.app.models import Calculation
+from backend.app.review import ReviewError
 
 router = APIRouter()
 
@@ -23,7 +24,7 @@ class ApproveCalculationRequest(BaseModel):
     human_name: str | None = None
 
 
-def _error(exc: calculations.CalculationError) -> JSONResponse:
+def _error(exc) -> JSONResponse:
     return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
@@ -31,9 +32,18 @@ def _error(exc: calculations.CalculationError) -> JSONResponse:
 def list_calculations(request: Request, product_id: int | None = None):
     session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
         statement = select(Calculation)
         if product_id is not None:
+            try:
+                tenancy.owned_product(session, principal, product_id)
+            except ReviewError as exc:
+                return _error(exc)
             statement = statement.where(Calculation.product_id == product_id)
+        elif principal.scoped:
+            statement = statement.where(
+                Calculation.product_id.in_(tenancy.product_ids_for(principal))
+            )
         rows = session.scalars(statement.order_by(Calculation.id)).all()
         return {
             "calculations": [
@@ -48,9 +58,12 @@ def list_calculations(request: Request, product_id: int | None = None):
 def get_calculation(request: Request, calculation_id: int):
     session = request.app.state.session_factory()
     try:
-        row = session.get(Calculation, calculation_id)
-        if row is None:
-            return JSONResponse({"detail": "calculation not found"}, status_code=404)
+        try:
+            row = tenancy.owned_calculation(
+                session, tenancy.get_principal(request, session), calculation_id
+            )
+        except ReviewError as exc:
+            return _error(exc)
         return JSONResponse(calculations.serialize_calculation(session, row))
     finally:
         session.close()
@@ -60,6 +73,12 @@ def get_calculation(request: Request, calculation_id: int):
 def approve_calculation(request: Request, calculation_id: int, body: ApproveCalculationRequest | None = None):
     session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
+        try:
+            tenancy.require_write(principal)
+            tenancy.owned_calculation(session, principal, calculation_id)
+        except ReviewError as exc:
+            return _error(exc)
         actor = body.actor if body is not None else None
         row = calculations.approve_calculation(session, calculation_id, actor=actor)
         return JSONResponse(calculations.serialize_calculation(session, row))

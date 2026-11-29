@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.models import (
+    Calculation,
     ChangeEvent,
     Claim,
     ClaimConflict,
@@ -36,6 +37,7 @@ from backend.app.models import (
     Evidence,
     Manufacturer,
     Product,
+    ReconciliationAssessment,
 )
 from backend.app.retrieval.indexing import BM25Index
 
@@ -216,6 +218,32 @@ def owned_change_event(
             raise _error(404, "change event not found")
         owned_product(session, principal, document.product_id)
     return event
+
+
+def owned_calculation(
+    session: Session, principal: Principal, calculation_id
+) -> Calculation:
+    row = session.get(Calculation, int(calculation_id))
+    if row is None:
+        raise _error(404, "calculation not found")
+    if principal.scoped:
+        if row.product_id is None:
+            raise _error(404, "calculation not found")
+        owned_product(session, principal, row.product_id)
+    return row
+
+
+def owned_assessment(
+    session: Session, principal: Principal, assessment_id
+) -> ReconciliationAssessment:
+    row = session.get(ReconciliationAssessment, int(assessment_id))
+    if row is None:
+        raise _error(404, "reconciliation assessment not found")
+    if principal.scoped:
+        if row.product_id is None:
+            raise _error(404, "reconciliation assessment not found")
+        owned_product(session, principal, row.product_id)
+    return row
 
 
 def evidence_ids_for(session: Session, principal: Principal) -> set[str] | None:

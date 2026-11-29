@@ -22,6 +22,7 @@ from backend.app import review, tenancy
 from backend.app.models import Product, ResearchRun
 from backend.app.research.claims import create_claim_from_source
 from backend.app.research.service import TOPICS, WebResearchService, build_index_units
+from backend.app.review import ReviewError
 
 router = APIRouter()
 
@@ -95,6 +96,25 @@ def _index_new_evidence(
 
 @router.post("/api/research")
 def run_research(request: Request, payload: ResearchRequest):
+    # A run acquires documents, so it belongs to one tenant's product: a foreign
+    # product is 404 and a scoped caller must name one rather than create an
+    # unowned document.
+    guard = request.app.state.session_factory()
+    try:
+        principal = tenancy.get_principal(request, guard)
+        try:
+            tenancy.require_write(principal)
+            if payload.product_id is not None:
+                tenancy.owned_product(guard, principal, payload.product_id)
+            elif principal.scoped:
+                return JSONResponse(
+                    {"detail": "product_id is required: research output belongs to a product"},
+                    status_code=400,
+                )
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    finally:
+        guard.close()
     service: WebResearchService = request.app.state.web_research
     settings = request.app.state.settings
     provider = (
@@ -149,6 +169,19 @@ def create_claim_from_research_source(
     """
     session: Session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
+        try:
+            tenancy.require_write(principal)
+            tenancy.owned_evidence(session, principal, evidence_id)
+            if body.product_id is not None:
+                tenancy.owned_product(session, principal, body.product_id)
+            elif principal.scoped:
+                return JSONResponse(
+                    {"detail": "product_id is required: a claim belongs to a product"},
+                    status_code=400,
+                )
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         claim = create_claim_from_source(
             session,
             evidence_id,
@@ -174,9 +207,18 @@ def list_research_runs(
 ):
     db: Session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, db)
         statement = select(ResearchRun).order_by(ResearchRun.id.desc())
         if product_id is not None:
+            try:
+                tenancy.owned_product(db, principal, product_id)
+            except ReviewError as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
             statement = statement.where(ResearchRun.product_id == product_id)
+        elif principal.scoped:
+            statement = statement.where(
+                ResearchRun.product_id.in_(tenancy.product_ids_for(principal))
+            )
         if topic is not None:
             statement = statement.where(ResearchRun.topic == topic)
         runs = db.scalars(statement).all()
