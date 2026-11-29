@@ -65,12 +65,27 @@ jobs:
             exit 1
           fi
           echo "deploying ${GITHUB_REF} target=${{ inputs.target }}: ${{ inputs.reason }}"
+          {
+            echo "### Deploying \`${{ inputs.target }}\` from \`${GITHUB_REF}\`"
+            echo
+            echo "Live site: https://${{ vars.DISTRIBUTION_DOMAIN }}/"
+            echo
+            echo "API health: https://${{ vars.DISTRIBUTION_DOMAIN }}/api/health"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "### Deploy \`${{ inputs.target }}\` from \`${GITHUB_REF}\`" >> "$GITHUB_STEP_SUMMARY"
 
   frontend:
     name: frontend → S3 + CloudFront
     needs: guard
     if: ${{ inputs.target == 'all' || inputs.target == 'frontend' }}
+    # The `production` environment is what puts the clickable link on the run
+    # page: GitHub shows a "View deployment" button from `environment.url`, and
+    # records the deployment under the repository's Deployments. The environment
+    # is created on first use with no protection rules; add approvals there if
+    # the site ever needs a manual gate.
+    environment:
+      name: production
+      url: ${{ vars.DISTRIBUTION_DOMAIN != '' && format('https://{0}/', vars.DISTRIBUTION_DOMAIN) || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -107,6 +122,20 @@ jobs:
           FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
           DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
         run: bash scripts/deploy_frontend.sh
+
+      - name: Put the live URLs in the run summary
+        env:
+          DOMAIN: ${{ vars.DISTRIBUTION_DOMAIN }}
+        run: |
+          {
+            echo "### Live"
+            echo
+            echo "| surface | URL |"
+            echo "| --- | --- |"
+            echo "| Operator dashboard | https://$DOMAIN/ |"
+            echo "| Public passport | https://$DOMAIN/passport/?public_id=<id> |"
+            echo "| API health | https://$DOMAIN/api/health |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   lambdas:
     name: packages → Lambda
@@ -182,3 +211,16 @@ jobs:
             echo "::error::/api/health answered $code after the deploy"
             exit 1
           fi
+
+      - name: Put the live URLs in the run summary
+        env:
+          DOMAIN: ${{ vars.DISTRIBUTION_DOMAIN }}
+        run: |
+          {
+            echo "### Live"
+            echo
+            echo "| surface | URL |"
+            echo "| --- | --- |"
+            echo "| Operator dashboard | https://$DOMAIN/ |"
+            echo "| API health | https://$DOMAIN/api/health |"
+          } >> "$GITHUB_STEP_SUMMARY"
