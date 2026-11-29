@@ -81,7 +81,7 @@ A capability that ships without its audit and security checks is not done, and n
 ## Repo layout
 
 ```
-backend/      FastAPI + LangGraph + SQLAlchemy + parsers (uv-managed)
+backend/      FastAPI + SQLAlchemy + parsers; the agent loop is LangGraph-shaped, not a LangGraph dependency (D-045)
 frontend/     Next.js + TypeScript + Tailwind
 specs/        approved specifications; V1 direction in specs/v1/
 docs/         audit, decisions log, brief copy (docs/source/)

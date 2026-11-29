@@ -760,3 +760,14 @@ The card labels use the same humanised field names as the value rows, with acron
 5. **No behavior changed by this entry.** No code, test, fixture, or V0 spec was touched; `specs/v1/` remains documentation until a phase implements it.
 
 **Supersedes:** the blanket form of the hard rule "No AWS work in V0. V1 material lives in `specs/v1/` only" — it now reads as a scope statement about V0, with V1 implementation governed by the phase gates above.
+
+## D-055 — V1 keeps no separate AI memory store and no conversational assistant
+
+**Date:** 2026-11-29. **Scope decision for V1.** Recorded so neither idea is re-proposed as infrastructure: a memory layer (vendor or in-house) and a conversation surface were considered and declined for the V1.0-V1.4 roadmap.
+
+**Decision:**
+1. **No separate memory store.** The product's memory is the structured record that already exists: immutable evidence units with page/sheet/row/cell locators and hashes, claims with `claim_status_history` and `approval_records`, change events with schema-validated impact reports, `agent_runs.trace` per investigation, and immutable passport versions. V1.3 makes the retrieval side durable, tenant-scoped, re-indexed and evaluated; nothing may be added that stores model-extracted facts as a knowledge source.
+2. **No conversational assistant.** `POST /api/ask` stays the single-turn grounded-answer endpoint it is (retrieval -> rerank -> context selection -> cited answer; `LLM_PROFILE=off` -> search parity), internal-only and cut-first under time pressure (R16, D-006). Multi-turn chat is not a V1 gate, has no durable home before V1.2, and cannot be evaluated before V1.3's retrieval evaluation exists.
+3. **Why, concretely:** a model-extracted fact has no locator or hash, so citing it would launder provenance (policy 6) and break AT-001/AT-010; remembering an approval would duplicate state that must stay in the append-only, agent-refusing history (policy 7, D-052/D-053); a remembered value outlives the correction that superseded it, duplicating the version -> needs_review -> recalculate -> supersede path; a similarity store is a new, easily-unscoped surface to prove under AT-017; and model-written memory would put network-dependent state into a suite that must run with no provider configured (R15). A hosted unified memory/RAG API (Backboard.io, evaluated 2026-11-29) was declined for the same reasons plus document egress.
+
+**What would reopen it:** rehearsal evidence that operators need follow-ups the single-turn box cannot serve, or an owner request. Either way it lands behind the existing boundary - read-only, cited, tenant-scoped, memory off/read-only by default, its own profile flag with network-free tests, and a spec change first. The V1 gates in `specs/v1/production-architecture.md` and `AGENTS.md` are unchanged by this entry.
