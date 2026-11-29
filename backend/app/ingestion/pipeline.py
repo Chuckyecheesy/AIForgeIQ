@@ -164,5 +164,12 @@ def ingest_version(
                 doc_type=document.doc_type,
             )
             session.commit()
+            # A disagreement with an already-verified claim opens a bounded
+            # cross-document event; nothing else does (D-048).
+            from backend.app.change_detection import auto_open_cross_document_events
+
+            auto_open_cross_document_events(
+                session, product_id=product.id, version_id=version.id
+            )
 
     return len(rows), "linking"

@@ -4,9 +4,9 @@
 
 - **frontend/** — Next.js 15 + TypeScript + Tailwind. Port `:3000`. Four experiences (see `specs/frontend-specification.md`) + public passport route (no auth; URL-space separation).
 - **backend/** — FastAPI on `:8000` (uvicorn), SQLAlchemy 2.x on **SQLite** (`data/db.sqlite`), Pydantic schemas everywhere. See `specs/api-specification.md`.
-- **LangGraph** — two graphs:
+- **Bounded pipelines (LangGraph-shaped; LangGraph itself is not a V0 dependency — D-045)** — two:
   - `ingestion_graph`: parse → classify (doc_type, relevance, PII gate) → extract claims (LLM or skip when `LLM_PROFILE=off`) → retrieve via Standard RAG → link evidence + support assessment (RuleGrader) → validate (conflicts / gaps / applicability).
-  - `agent_graph` (Change Impact Agent): bounded loop ≤6 iterations over 6 read-only tools → structured impact report. See `specs/autonomous-change-impact-agent.md`.
+  - `agent_graph` (Change Impact Agent): a planner (`backend/app/agent/planner.py`) chooses the next of the 6 read-only tools, one per iteration, ≤6 iterations, observing each result → structured impact report. `RulePlanner` under `LLM_PROFILE=mock|off`; a model planner under `LLM_PROFILE=openrouter`. The report write is never a planner choice. See `specs/autonomous-change-impact-agent.md`.
 - **Retrieval (Standard RAG)** — rank-bm25 + sentence-transformers `all-MiniLM-L6-v2` embeddings in a persistent **Chroma** collection (`data/chroma`) with metadata filters; RRF fusion (k=60); StandardReranker; deterministic ContextSelector. No remote client is constructed. See `specs/rag-pipeline.md`.
 - **Parsers** — PyMuPDF (PDF page text blocks), openpyxl (XLSX sheet/row/cell), httpx (webpage fetch, demo mock site), plaintext fallback. See `specs/document-ingestion.md`.
 - **Providers (JSIs, one interface, env-switched):**
@@ -27,7 +27,8 @@ upload → sha256 → document_versions (immutable; bytes in UPLOAD_DIR)
       parse → classify/PII-gate → extract → Standard RAG retrieve → evidence link → validate
   → claims (+evidence units, conflicts/gaps) → Review Center (human approve/reject/edit)
   → publish (human) → passport_versions (immutable snapshot, public_id stable) → QR
-new version of existing doc (human confirm) → change_event → agent_graph investigation
+new version of existing doc (human confirm) → change_event(kind=revision) → agent_graph investigation
+different documents disagree on one field (deterministic recency, D-048) → change_event(kind=cross_document)
   → impact_report (recommend only) → deterministic service flips claims → needs_review
   → re-approval → republish v2 (public_id/QR unchanged)
 ```

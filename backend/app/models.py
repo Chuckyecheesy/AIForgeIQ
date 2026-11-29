@@ -202,12 +202,16 @@ class ChangeEvent(Base):
         DateTime, nullable=False, server_default=func.now()
     )
     status: Mapped[str | None] = mapped_column(String, nullable=True)
+    kind: Mapped[str | None] = mapped_column(String, nullable=True, default="revision")
+    field_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    recency: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     agent_run_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("agent_runs.id"), nullable=True
     )
     impact_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     affected_claim_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolution: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class PassportVersion(Base):

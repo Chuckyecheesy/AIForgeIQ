@@ -96,8 +96,10 @@ def _reliability(session: Session, claim: Claim) -> int:
 def _is_newer(session: Session, new_claim: Claim, existing: Claim) -> bool:
     new_date = _doc_date(session, new_claim.source_document_version_id)
     old_date = _doc_date(session, existing.source_document_version_id)
-    if new_date is not None and old_date is not None and new_date != old_date:
-        return new_date > old_date
+    # Calendar days, not timestamps: ingestion time within a day is arrival
+    # order, which never makes a document authoritative (D-048).
+    if new_date is not None and old_date is not None and new_date.date() != old_date.date():
+        return new_date.date() > old_date.date()
     # A higher-reliability source supersedes a lower one; equal-reliability
     # formal documents with no date difference are a contradiction, not a
     # supersession (ingestion order does not make a document authoritative).

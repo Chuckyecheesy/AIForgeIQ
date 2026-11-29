@@ -1,8 +1,11 @@
 """Bounded Change Impact Agent loop.
 
-Deterministic V0 loop: versions → claims → evidence → validated report. Each
-iteration is one read-only tool call recorded in ``agent_runs.trace``; the run is
-bounded by :data:`backend.app.agent.report.MAX_ITERATIONS`.
+Each iteration is one read-only tool call recorded in ``agent_runs.trace``. A
+planner (``backend/app/agent/planner.py``) chooses the next tool and observes its
+result: the rule policy under ``LLM_PROFILE=mock|off``, a chat model under
+``LLM_PROFILE=openrouter``. The run is bounded by
+:data:`backend.app.agent.report.MAX_ITERATIONS`, and the final iteration is always
+the validated report write — never a planner choice.
 
 The budget is real: the report write is the final iteration, and only the
 remaining budget pays for reads. If the budget runs out before the diff is
@@ -20,6 +23,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from backend.app.agent.planner import InvestigationState, Planner, get_planner
 from backend.app.agent.report import FLIP_ACTION, MAX_ITERATIONS, canonical_value
 from backend.app.agent.tools import ChangeImpactTools
 from backend.app.config import Settings
@@ -156,6 +160,22 @@ def _applicability_findings(
     return findings
 
 
+def _event_kind(change_event) -> str:
+    return getattr(change_event, "kind", None) or "revision"
+
+
+def _source_pair(change_event) -> dict | None:
+    if _event_kind(change_event) != "cross_document":
+        return None
+    recency = getattr(change_event, "recency", None)
+    recency = recency if isinstance(recency, dict) else {}
+    return {
+        "newer": change_event.new_version_id,
+        "older": change_event.old_version_id,
+        "recency_basis": recency.get("basis"),
+    }
+
+
 def _build_report(
     change_event: ChangeEvent,
     *,
@@ -164,14 +184,29 @@ def _build_report(
 ) -> dict:
     changed, affected = _diff(old_claims, new_claims)
     findings = _applicability_findings(changed, new_claims)
+    kind = _event_kind(change_event)
+    recency = getattr(change_event, "recency", None)
+    recency = recency if isinstance(recency, dict) else {}
+    no_ordering = kind == "cross_document" and recency.get("basis") == "none"
+    if no_ordering:
+        # Neither document is newer, so nothing is displaced: report the
+        # disagreement and leave the verified claim where it is.
+        affected = []
 
     uncertainties = [
         f"{entry['field_key']}: supplier-declared values are not the finished-product composition"
         for entry in changed
     ]
-    unresolved = [
-        "which aluminium lot supplies the released bracket order, and what recycled content does it carry?"
-    ] if changed else ["the revision produced no comparable claim to investigate"]
+    if no_ordering:
+        unresolved = [
+            "no document date or type separates the two sources; neither is newer, so no value is preferred"
+        ]
+    elif changed:
+        unresolved = [
+            "which aluminium lot supplies the released bracket order, and what recycled content does it carry?"
+        ]
+    else:
+        unresolved = ["the revision produced no comparable claim to investigate"]
     actions = (
         [{"action": FLIP_ACTION, "targets": [item["claim_id"] for item in affected]}]
         if affected
@@ -180,6 +215,8 @@ def _build_report(
 
     return {
         "change_event_id": int(change_event.id),
+        "kind": kind,
+        "source_pair": _source_pair(change_event),
         "changed_values": changed,
         "affected_claims": affected,
         "applicability_findings": findings,
@@ -195,6 +232,8 @@ def _exhausted_report(change_event: ChangeEvent, budget: int) -> dict:
     """No diff was produced inside the budget: open questions, never a guess."""
     return {
         "change_event_id": int(change_event.id),
+        "kind": _event_kind(change_event),
+        "source_pair": _source_pair(change_event),
         "changed_values": [],
         "affected_claims": [],
         "applicability_findings": [],
@@ -210,11 +249,67 @@ def _exhausted_report(change_event: ChangeEvent, budget: int) -> dict:
     }
 
 
+def _run_tool(
+    tools: ChangeImpactTools,
+    state: InvestigationState,
+    tool: str,
+    tool_input: dict,
+) -> dict:
+    """Execute one planner step and fold what it observed into the state."""
+    if tool == "get_document_versions":
+        versions = tools.get_document_versions(state.document_id)
+        state.versions = versions
+        return {
+            "versions": [version["version_no"] for version in versions],
+            "old_version_id": state.old_version_id,
+            "new_version_id": state.new_version_id,
+        }
+    if tool == "search_claims":
+        claims = tools.search_claims(product_id=state.product_id)
+        state.all_claims = claims
+        state.old_claims = [
+            claim
+            for claim in claims
+            if claim["source_document_version_id"] == state.old_version_id
+        ]
+        state.new_claims = [
+            claim
+            for claim in claims
+            if claim["source_document_version_id"] == state.new_version_id
+        ]
+        return {
+            "claims": len(claims),
+            "superseded_version_claims": len(state.old_claims),
+            "revised_version_claims": len(state.new_claims),
+        }
+    if tool == "retrieve_evidence":
+        evidence_ids = [int(item) for item in (tool_input.get("evidence_ids") or [])]
+        inspected = tools.retrieve_evidence(evidence_ids) if evidence_ids else []
+        state.evidence_ids = list(dict.fromkeys([*state.evidence_ids, *evidence_ids]))
+        return {"units": len(inspected)}
+    if tool == "search_documents":
+        matches = tools.search_documents(
+            str(tool_input.get("query") or ""), tool_input.get("filters")
+        )
+        return {"matches": len(matches)}
+    if tool == "compare_claims":
+        diff = tools.compare_claims(
+            int(tool_input["claim_id_a"]), int(tool_input["claim_id_b"])
+        )
+        return {
+            "verdict": diff.get("verdict"),
+            "value_changed": diff.get("value_changed"),
+            "scope_changed": diff.get("scope_changed"),
+        }
+    raise ValueError(f"unknown investigation tool {tool!r}")
+
+
 def run_investigation(
     session: Session,
     change_event_id: int,
     *,
     iteration_budget: int = MAX_ITERATIONS,
+    planner: Planner | None = None,
 ) -> AgentRun:
     """Investigate one confirmed version pairing; persist the trace and report."""
     event = session.get(ChangeEvent, int(change_event_id))
@@ -242,64 +337,45 @@ def run_investigation(
     budget = max(1, min(int(iteration_budget), MAX_ITERATIONS))
     reads_affordable = budget - 1
 
-    old_claims: list[dict] = []
-    new_claims: list[dict] = []
+    state = InvestigationState(
+        document_id=int(event.document_id),
+        product_id=product_id,
+        old_version_id=event.old_version_id,
+        new_version_id=event.new_version_id,
+    )
+    chosen_planner = planner or get_planner(settings)
 
-    if reads_affordable >= 1:
-        versions = tools.get_document_versions(event.document_id)
+    # The planner decides what to read next; the budget decides how long it may.
+    while len(trace) < reads_affordable:
+        step = chosen_planner.choose(state)
+        if step is None:
+            break
+        tool = step["tool"]
+        tool_input = step.get("input") or {}
+        try:
+            output = _run_tool(tools, state, tool, tool_input)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            # A malformed or impossible step is observed and recorded; it never
+            # aborts the investigation, and it never becomes a claim.
+            output = {"error": f"{type(exc).__name__}: {exc}"}
+        state.done.append(tool)
         trace.append(
             {
                 "iteration": len(trace) + 1,
-                "tool": "get_document_versions",
-                "input": {"document_id": event.document_id},
-                "output": {
-                    "versions": [version["version_no"] for version in versions],
-                    "old_version_id": event.old_version_id,
-                    "new_version_id": event.new_version_id,
-                },
+                "tool": tool,
+                "input": tool_input,
+                "output": output,
+                "planner": chosen_planner.name,
             }
         )
 
-    if reads_affordable >= 2:
-        product_claims = tools.search_claims(product_id=product_id)
-        trace.append(
-            {
-                "iteration": len(trace) + 1,
-                "tool": "search_claims",
-                "input": {"product_id": product_id},
-                "output": {"claims": len(product_claims)},
-            }
-        )
-        old_claims = [
-            claim
-            for claim in product_claims
-            if claim["source_document_version_id"] == event.old_version_id
-        ]
-        new_claims = [
-            claim
-            for claim in product_claims
-            if claim["source_document_version_id"] == event.new_version_id
-        ]
-
-    if reads_affordable >= 3 and old_claims and new_claims:
-        evidence_ids: list[int] = []
-        for claim in new_claims:
-            evidence_ids.extend(int(eid) for eid in claim["evidence_ids"])
-            if len(evidence_ids) >= 5:
-                break
-        inspected = tools.retrieve_evidence(evidence_ids) if evidence_ids else []
-        trace.append(
-            {
-                "iteration": len(trace) + 1,
-                "tool": "retrieve_evidence",
-                "input": {"evidence_ids": evidence_ids},
-                "output": {"units": len(inspected)},
-            }
-        )
-
-    complete = len(trace) >= REQUIRED_READS
+    # Both sides of the revision are what a diff needs; otherwise the budget must
+    # have covered the documented reads.
+    complete = bool(state.old_claims and state.new_claims) or len(trace) >= REQUIRED_READS
     if complete:
-        report = _build_report(event, old_claims=old_claims, new_claims=new_claims)
+        report = _build_report(
+            event, old_claims=state.old_claims, new_claims=state.new_claims
+        )
     else:
         report = _exhausted_report(event, budget)
 
@@ -307,6 +383,7 @@ def run_investigation(
         {
             "iteration": len(trace) + 1,
             "tool": "generate_impact_report",
+            "planner": chosen_planner.name,
             "input": {
                 "change_event_id": int(event.id),
                 "changed_fields": [entry["field_key"] for entry in report["changed_values"]],

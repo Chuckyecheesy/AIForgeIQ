@@ -35,8 +35,12 @@ Multiple competing claims per `field_key` persist; the conflict is data (see `cl
 `id` PK · `product_id` FK · `field_key` · `claim_ids` JSON (≥2) · `detected_at` · `resolved_at` nullable · `resolution` JSON (`{"approved_claim_id":…, "rejected_claim_ids":[…], "operator_reason":"…"}`). Competing claims stay in history; resolution records human decision.
 
 ### change_events
-`id` PK · `document_id` FK · `old_version_id` FK · `new_version_id` FK · `detected_at` · `status` ∈ `pending_confirmation|investigating|report_ready|resolved` · `agent_run_id` FK nullable · `impact_report` JSON (schema in `specs/autonomous-change-impact-agent.md`) · `affected_claim_ids` JSON (deterministic output of applying the report) · `resolved_at`.
-Only exists after human confirms the version pairing; investigation is agent work; the `verified→needs_review` flip is a **deterministic service**, recorded with timestamps.
+`id` PK · `document_id` FK (the document whose version is under investigation — the revised document for `revision`, the deterministically newer document for `cross_document`) · `kind` ∈ `revision|cross_document` (default `revision`; D-048) · `field_key` nullable (the disagreed field of a `cross_document` event; `null` for a revision, which may change several fields) · `old_version_id` FK · `new_version_id` FK · `recency` JSON · `detected_at` · `status` ∈ `pending_confirmation|investigating|report_ready|resolved` · `agent_run_id` FK nullable · `impact_report` JSON (schema in `specs/autonomous-change-impact-agent.md`) · `affected_claim_ids` JSON (deterministic output of applying the report) · `resolved_at` · `resolution` JSON nullable (how the event closed: `{outcome, basis, reason, actor}` for a `basis="none"` acknowledgement; `null` when it closed because the affected claims were decided).
+
+- `revision`: `old_version_id` and `new_version_id` are two versions of the **same** `document_id`; only a human-confirmed version pairing creates the row; `recency` is `null`.
+- `cross_document` (D-048): the two versions belong to **different** `document_id`s. `recency` = `{basis ∈ document_date|received_date|upload_date|reliability|none, newer_version_id, older_version_id}` and is written by deterministic code before investigation; `newer_version_id` is `null` when `basis="none"`. `old_version_id` is the version whose verified claim is displaced; `new_version_id` is the deterministically newer version, whichever was ingested first.
+
+Neither kind merges documents or rewrites versions/claims. Investigation is agent work; the `verified→needs_review` flip is a **deterministic service**, recorded with timestamps.
 
 ### passport_versions (immutable snapshots)
 `id` PK · `product_id` FK · `public_id` (unguessable token; **stable across rows for the same product**) · `version_no` · `payload` JSON (allow-listed projection of `verified` claims at publish time; block/field/status; completeness %; source summary incl. doc names/types/pages; gap disclosures) · `published_at` · `published_by` (operator marker in V0).
@@ -52,7 +56,7 @@ Publish action inserts a row; latest row for `public_id` is what the public endp
 `id` PK · `calculation_id` FK · `claim_id` FK nullable · `input_value` JSON · `unit` · `currency` · `conversion_rate` · `created_at`. One row per input; makes every calculation reproducible from source claim ids.
 
 ### reconciliation_assessments (D-026, insert-only)
-`id` PK · `product_id` FK · `field_key` · `new_claim_id` FK · `existing_claim_ids` JSON · `classification` ∈ `new|correction|typo|duplicate|superseding|contradiction|insufficient` · `ai_explanation` · `evidence_ids` JSON · `created_at` · `resolved_approval_id` FK nullable.
+`id` PK · `product_id` FK · `field_key` · `new_claim_id` FK · `existing_claim_ids` JSON · `classification` ∈ `new|correction|typo|duplicate|superseding|contradiction|insufficient` · `ai_explanation` · `evidence_ids` JSON · `created_at` · `resolved_approval_id` FK nullable · `change_event_id` FK nullable (set when this assessment opened a `cross_document` change event — the disagreement affected a verified claim; D-048).
 
 ### approval_records (D-026, append-only)
 `id` PK · `product_id` FK · `activity` · `actor` · `human_name` · `decision` ∈ `accept|override|reject|request_evidence|defer` (plus `edit` for the legacy edit path) · `previous_value` JSON · `proposed_value` JSON · `final_value` JSON · `reason` · `evidence_ids` JSON · `calculation_ids` JSON · `claim_id` FK nullable · `reconciliation_assessment_id` FK nullable · `at`.
@@ -74,3 +78,4 @@ One row per external research run. It records what was asked and what came back;
 5. `sha256(PDF/XLSX)` uniqueness: identical bytes never create a second `document_versions` row (asserted on upload).
 6. `calculations`, `calculation_inputs`, `reconciliation_assessments`, `approval_records` are insert-only (no UPDATE/DELETE path except the deterministic `superseded`/`approved` status stamp on `calculations`); a calculation is `approved` only from verified inputs + passing validation, or explicit human accept.
 7. `research_runs` is append-only apart from the run's own terminal status stamp; acquired research evidence is written as ordinary immutable `documents`/`document_versions`/`evidence` rows and never as claims (D-027).
+8. A `change_events` row is internally consistent with its `kind` (D-048): `revision` ⇒ both version ids resolve to one `document_id` and `recency` is null; `cross_document` ⇒ the two version ids resolve to **different** `document_id`s, `recency` is present, and `document_id` equals the version id that `recency.newer_version_id` names (or `new_version_id` when no ordering exists).

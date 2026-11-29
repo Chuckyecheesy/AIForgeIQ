@@ -15,7 +15,8 @@ Unparseable outputs (0 extractable chars) still create `document_versions` + evi
 ## Upload & immutable versioning
 
 1. `POST /api/documents/upload` (multipart) → compute `sha256`. Identical bytes to an existing version → 200 **already_ingested** (no new row).
-2. Logical-document matching: `normalized(title) + doc_type + counterparty` normalized; exact doc match with different sha256 → response `needs_confirmation`; operator re-posts with `confirm_as_new_version=true` → new `document_versions` row (version_no + 1) + `change_events` row (`pending_confirmation` → investigation queue). Human confirmation is the only path to a version pairing (no silent auto-merge).
+2. Logical-document matching: `normalized(title) + doc_type + counterparty` normalized; exact doc match with different sha256 → response `needs_confirmation`; operator re-posts with `confirm_as_new_version=true` → new `document_versions` row (version_no + 1) + `change_events` row (`kind=revision`, `pending_confirmation` → investigation queue). Human confirmation is the only path to a version pairing (no silent auto-merge).
+   - A file with **no** title match is a different document, not a version: it starts at `version_no=1` and creates no change event. If it later disagrees with an already-ingested document on a product field, that is the **cross-document** change path (`specs/autonomous-change-impact-agent.md`, D-048) — never a version pairing, and never a silent merge of the two documents.
 3. Bytes stored at `UPLOAD_DIR/<version_id>_<filename>`; `storage_key` in DB. Insert-only; never mutated; deletion not offered in V0.
 
 ## Chunking & evidence units

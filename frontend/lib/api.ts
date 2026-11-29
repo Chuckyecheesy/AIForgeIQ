@@ -29,6 +29,13 @@ export type Claim = {
   evidence_scope: string;
   status: string;
   origin: string;
+  /** The change event that last moved this claim, when that move was a flip (D-045). */
+  flagged_by_change_event?: {
+    change_event_id: number;
+    from_status: string;
+    to_status: string;
+    at: string | null;
+  } | null;
   edited_by_operator: boolean;
   extraction_meta: Record<string, unknown>;
   source_document_version_id: number | null;
@@ -266,6 +273,12 @@ export type ChangeEventIteration = {
 
 export type ImpactReport = {
   change_event_id: number;
+  kind?: "revision" | "cross_document";
+  source_pair?: {
+    newer: number | null;
+    older: number | null;
+    recency_basis: string;
+  } | null;
   changed_values: {
     field_key: string;
     old: unknown;
@@ -297,9 +310,27 @@ export type ImpactReport = {
 
 export type ChangeEvent = {
   id: number;
+  kind: "revision" | "cross_document";
+  recency: {
+    basis: string;
+    newer_version_id: number | null;
+    older_version_id: number | null;
+  } | null;
+  resolution: {
+    outcome?: string;
+    basis?: string;
+    reason?: string;
+    actor?: string;
+  } | null;
   document_id: number;
   document_title: string | null;
   product_id: number | null;
+  source_documents: {
+    document_id: number;
+    version_id: number;
+    version_no: number | null;
+    title: string | null;
+  }[];
   old_version_id: number | null;
   new_version_id: number | null;
   old_version_no: number | null;
@@ -318,6 +349,26 @@ export type ChangeEvent = {
     error: string | null;
     iterations: ChangeEventIteration[];
   } | null;
+};
+
+/** One human-triggered investigation (D-044): the agent's run, not its decision. */
+export type ChangeEventInvestigation = {
+  change_event_id: number;
+  status: string;
+  agent_run: {
+    id: number;
+    iterations_used: number | null;
+    outcome: string | null;
+    llm_profile: string | null;
+  };
+};
+
+/** The deterministic apply: which verified claims the report moved to needs_review. */
+export type ChangeEventApply = {
+  change_event_id: number;
+  status: string;
+  flipped_claim_ids: number[];
+  affected_claim_ids: number[];
 };
 
 /** The provider profiles that are actually answering (not merely requested). */
@@ -422,6 +473,15 @@ function post<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+/** A published immutable snapshot: the same public_id, a new version_no (D-046). */
+export type PublishResult = {
+  version_no: number;
+  public_id: string;
+  published_at: string | null;
+  published_by: string | null;
+  payload?: Record<string, unknown>;
+};
+
 export const api = {
   claims: () =>
     call<{ claims: Claim[] }>(`/api/products/${PRODUCT_ID}/claims`),
@@ -440,6 +500,11 @@ export const api = {
       `/api/products/${PRODUCT_ID}/recalculate`,
     ),
   product: () => call<ProductSummary>(`/api/products/${PRODUCT_ID}`),
+  publishPassport: () =>
+    post<PublishResult>(`/api/products/${PRODUCT_ID}/passport/publish`, {
+      actor: "operator",
+      human_name: "operator",
+    }),
   dashboard: () => call<DashboardSummary>("/api/dashboard"),
   documents: () => call<{ documents: DocumentRow[] }>("/api/documents"),
   ask: (question: string, docType?: string | null) =>
@@ -453,6 +518,18 @@ export const api = {
     call<{ change_events: ChangeEvent[] }>(
       `/api/change-events?product_id=${PRODUCT_ID}`,
     ),
+  investigateChangeEvent: (changeEventId: number) =>
+    post<ChangeEventInvestigation>(
+      `/api/change-events/${changeEventId}/investigate`,
+      {},
+    ),
+  applyChangeEvent: (changeEventId: number) =>
+    post<ChangeEventApply>(`/api/change-events/${changeEventId}/apply`, {}),
+  resolveChangeEvent: (changeEventId: number, reason: string) =>
+    post<ChangeEvent>(`/api/change-events/${changeEventId}/resolve`, {
+      reason,
+      actor: "operator",
+    }),
   claimAction: (claimId: number, action: string, body: unknown) =>
     post<Claim>(`/api/claims/${claimId}/${action}`, body),
   approveCalculation: (calculationId: number) =>

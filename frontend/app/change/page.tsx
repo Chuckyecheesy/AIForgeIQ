@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api, type ChangeEvent, type ChangeEventIteration, type ImpactReport } from "@/lib/api";
 
@@ -11,6 +11,31 @@ const STATUS_STYLES: Record<string, string> = {
   report_ready: "border-violet-500/60 text-violet-300",
   resolved: "border-emerald-500/60 text-emerald-300",
 };
+
+const KIND_LABELS: Record<string, string> = {
+  revision: "Revision",
+  cross_document: "Different document",
+};
+
+function docLabel(event: ChangeEvent, versionId: number | null): string {
+  const entry = (event.source_documents ?? []).find((item) => item.version_id === versionId);
+  if (!entry) return "an unnamed document";
+  return entry.version_no
+    ? `${entry.title ?? "document"} v${entry.version_no}`
+    : (entry.title ?? "document");
+}
+
+function recencySentence(event: ChangeEvent): string {
+  if (event.kind !== "cross_document") return "";
+  const basis = event.recency?.basis;
+  if (!basis || basis === "none") {
+    return "No ordering — neither document is newer, so this is a contradiction, not a supersession.";
+  }
+  return `${docLabel(event, event.recency?.newer_version_id ?? null)} is newer by ${basis.replace(
+    /_/g,
+    " ",
+  )} than ${docLabel(event, event.recency?.older_version_id ?? null)}.`;
+}
 
 function formatTime(value: string | null): string {
   if (!value) return "—";
@@ -78,7 +103,9 @@ function TraceList({ event }: { event: ChangeEvent }) {
   if (!event.agent_run) {
     return (
       <p className="text-sm text-slate-400">
-        No agent run yet. The investigation starts once the operator confirms the version pairing.
+        No agent run yet. The version pairing was confirmed at upload; press{" "}
+        <span className="text-slate-200">Run investigation</span> above to start the read-only
+        agent — it reads documents, versions, claims and evidence, writes one report and stops.
       </p>
     );
   }
@@ -235,22 +262,132 @@ export default function ChangeImpactCenter() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<null | "investigate" | "apply" | "resolve">(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [resolveReason, setResolveReason] = useState("");
+  const [wantedEventId, setWantedEventId] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const body = await api.changeEvents();
+      setEvents(body.change_events);
+      setSelectedId((current) => current ?? body.change_events[0]?.id ?? null);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "change events could not be loaded");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    api
-      .changeEvents()
-      .then((body) => {
-        setEvents(body.change_events);
-        setSelectedId((current) => current ?? body.change_events[0]?.id ?? null);
-      })
-      .catch((exc) => setError(exc instanceof Error ? exc.message : "change events could not be loaded"))
-      .finally(() => setLoading(false));
+    void load();
+  }, [load]);
+
+  // Deep link from /evidence: ?event=3 selects the event a claim was flagged by (D-045).
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("event");
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) setWantedEventId(parsed);
   }, []);
+
+  useEffect(() => {
+    if (wantedEventId === null) return;
+    if (events.some((event) => event.id === wantedEventId)) setSelectedId(wantedEventId);
+  }, [wantedEventId, events]);
 
   const selected = useMemo(
     () => events.find((event) => event.id === selectedId) ?? null,
     [events, selectedId],
   );
+
+  // D-044: two separate human actions — the agent runs, then a deterministic
+  // service applies its report. Neither one approves or publishes anything.
+  const investigate = async () => {
+    if (!selected) return;
+    setBusy("investigate");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.investigateChangeEvent(selected.id);
+      setNote(
+        `Agent run #${result.agent_run.id} finished (${result.agent_run.outcome ?? "—"}) in ${
+          result.agent_run.iterations_used ?? 0
+        } iteration(s). The report recommends only — no claim was approved.`,
+      );
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the investigation could not run");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const applyReport = async () => {
+    if (!selected) return;
+    setBusy("apply");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.applyChangeEvent(selected.id);
+      setNote(
+        result.flipped_claim_ids.length
+          ? `Deterministic apply moved ${result.flipped_claim_ids.length} verified claim(s) to needs_review: ${result.flipped_claim_ids
+              .map((id) => `#${id}`)
+              .join(", ")}. Nothing was verified or published.`
+          : "Nothing to flip: the report raised no affected verified claim, or it was already applied.",
+      );
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the report could not be applied");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // D-048 addendum: an unordered contradiction has no flip target, so it is
+  // closed by a human acknowledgement with a reason — never a conflict row.
+  const acknowledge = async () => {
+    if (!selected) return;
+    setBusy("resolve");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.resolveChangeEvent(selected.id, resolveReason.trim());
+      setNote(
+        `Event closed as an acknowledged contradiction: ${result.resolution?.reason ?? "no value preferred"}`,
+      );
+      setResolveReason("");
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the contradiction could not be acknowledged");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const canInvestigate = selected?.status === "pending_confirmation";
+  const canApply =
+    Boolean(selected?.impact_report) && (selected?.affected_claim_ids ?? []).length === 0;
+  const canAcknowledge =
+    selected?.status === "report_ready" &&
+    selected?.kind === "cross_document" &&
+    selected?.recency?.basis === "none" &&
+    (selected?.affected_claim_ids ?? []).length === 0;
+
+  const actionHint = !selected
+    ? ""
+    : selected.status === "pending_confirmation"
+      ? "The pairing was confirmed at upload; running the agent only writes a report."
+      : canAcknowledge
+        ? "No ordering: acknowledging records the contradiction and closes the event without preferring a value."
+        : canApply
+        ? "Recommendations only — applying is the deterministic service, and it moves verified claims to needs_review."
+        : selected.status === "resolved"
+          ? "Every affected claim was decided again, so this event is resolved."
+          : selected.status === "report_ready"
+            ? "Applied. Re-decide the affected claims in Evidence Intelligence to resolve the event."
+            : "The investigation is running.";
 
   return (
     <main className="min-h-screen bg-slate-950 px-8 py-10 text-slate-100">
@@ -260,7 +397,9 @@ export default function ChangeImpactCenter() {
         <p className="mt-2 max-w-3xl text-sm text-slate-400">
           A confirmed new version of an already-ingested document opens a change event. The agent
           reads (documents, versions, claims, evidence), writes one report and stops; the report
-          recommends only. Change events are read from GET /api/change-events.
+          recommends only. The second shape is two different documents disagreeing about one field:
+          deterministic code orders them, and with no ordering the event is a contradiction closed
+          by an acknowledgement with a reason. Change events are read from GET /api/change-events.
         </p>
         <nav className="mt-4 flex flex-wrap gap-3 text-sm">
           <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/">
@@ -306,16 +445,70 @@ export default function ChangeImpactCenter() {
                       >
                         {event.status}
                       </span>
+                      <span className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300">
+                        {KIND_LABELS[event.kind] ?? event.kind}
+                      </span>
                       <span className="text-xs text-slate-500">
                         v{event.old_version_no ?? "—"} → v{event.new_version_no ?? "—"} · detected{" "}
                         {formatTime(event.detected_at)}
                       </span>
                     </span>
+                    {event.kind === "cross_document" ? (
+                      <span className="mt-1 block text-xs text-slate-400">
+                        {recencySentence(event)}
+                      </span>
+                    ) : null}
                   </button>
                 </li>
               ))}
             </ul>
           )}
+          {selected ? (
+            <div className="mt-4 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null || !canInvestigate}
+                  onClick={() => void investigate()}
+                  className="rounded border border-emerald-600/60 px-3 py-1 text-sm text-emerald-300 disabled:opacity-40"
+                >
+                  {busy === "investigate" ? "Investigating…" : "Run investigation"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null || !canApply}
+                  onClick={() => void applyReport()}
+                  className="rounded border border-violet-600/60 px-3 py-1 text-sm text-violet-200 disabled:opacity-40"
+                >
+                  {busy === "apply" ? "Applying…" : "Apply impact report"}
+                </button>
+                {canAcknowledge ? (
+                  <span className="flex flex-wrap items-center gap-2">
+                    <input
+                      className="w-72 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm"
+                      placeholder="Why is this contradiction closed?"
+                      value={resolveReason}
+                      onChange={(event) => setResolveReason(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy !== null || resolveReason.trim().length === 0}
+                      onClick={() => void acknowledge()}
+                      className="rounded border border-amber-600/60 px-3 py-1 text-sm text-amber-200 disabled:opacity-40"
+                    >
+                      {busy === "resolve" ? "Acknowledging…" : "Acknowledge contradiction"}
+                    </button>
+                  </span>
+                ) : null}
+                <span className="text-xs text-slate-500">{actionHint}</span>
+              </div>
+              {note ? (
+                <p className="rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  {note}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </section>
 
         {selected ? (
@@ -338,16 +531,31 @@ export default function ChangeImpactCenter() {
                 </div>
               ) : (
                 <p className="mt-2 text-sm text-slate-400">
-                  No report is persisted for this event yet.
+                  No report yet — run the investigation above; a report changes nothing until you
+                  apply it.
                 </p>
               )}
               {selected.affected_claim_ids.length ? (
-                <p className="mt-4 text-xs text-slate-400">
-                  Affected claims stamped by the deterministic flip:{" "}
-                  {selected.affected_claim_ids.join(", ")} ·{" "}
+                <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  <span>Affected claims stamped by the deterministic flip:</span>
+                  {selected.affected_claim_ids.map((id) => (
+                    <Link
+                      key={id}
+                      className="rounded border border-violet-500/60 px-2 py-0.5 font-mono text-violet-200"
+                      href={`/evidence?claim=${id}`}
+                    >
+                      #{id}
+                    </Link>
+                  ))}
                   <Link className="text-emerald-300" href="/evidence">
                     re-decide them in Evidence Intelligence
                   </Link>
+                </div>
+              ) : null}
+              {selected.resolution ? (
+                <p className="mt-3 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  Closed: {selected.resolution.outcome ?? "resolved"} · {" "}
+                  {selected.resolution.reason ?? "no value preferred"}
                 </p>
               ) : null}
             </section>
