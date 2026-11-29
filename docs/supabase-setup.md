@@ -165,6 +165,18 @@ suites still seed through SQLite helpers and stay on SQLite by construction.
 
    One row per user: a user belongs to one manufacturer in V1. Multi-manufacturer membership is a
    schema change with a spec change, not an implementation detail.
+
+   Creating the Auth user is a dashboard action; the row that gives it a tenant and role is one
+   command, idempotent, so it is safe to re-run or to correct:
+
+   ```bash
+   uv run --project backend python scripts/grant_membership.py \
+     --user '<auth user uuid>' --email '<their email>'
+   ```
+
+   `--manufacturer` defaults to `1` (the seeded tenant) and `--role` to `manufacturer-admin`; pass
+   `--role reviewer` for a reviewer. Running it twice prints `unchanged`; changing the role prints
+   `updated` and corrects the one row instead of adding a second.
 6. **Principal resolver.** `app.state.principal_resolver` (the V1.1a seam) verifies the bearer
    token, loads the membership row and returns
    `Principal(tenant_id=..., role=..., name=email, source="session")`. No membership row → 401.

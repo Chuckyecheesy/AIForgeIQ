@@ -1,9 +1,36 @@
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Fields whose name says they hold a credential. Their value is replaced in
+# every printed rendering of Settings; the attribute itself is untouched.
+_SECRET_NAME_HINTS = ("password", "secret", "api_key", "token")
+_URL_FIELDS = ("database_url", "migration_database_url")
+
+
+def mask_credentials(value: str) -> str:
+    """A connection string with its password replaced, so it can be printed.
+
+    A URL's password is the part that must never reach a log line. Everything
+    else about the URL stays readable, because knowing *which* database a process
+    opened is what makes a log useful. A value that is not a URL with a password
+    (a SQLite path, a host without userinfo) comes back unchanged.
+    """
+    if not isinstance(value, str) or "://" not in value:
+        return value
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return "<unparseable url>"
+    if not parts.password:
+        return value
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    user = userinfo.split(":", 1)[0]
+    return urlunsplit(parts._replace(netloc=f"{user}:***@{hostport}"))
 
 
 class Settings(BaseSettings):
@@ -76,3 +103,34 @@ class Settings(BaseSettings):
     @property
     def chroma_persist_dir(self) -> str:
         return str(Path(self.database_path).parent / "chroma")
+
+    @property
+    def database_target(self) -> str:
+        """The database this process uses, safe to put in a log line.
+
+        Scripts should print this rather than format their own message: a
+        connection string is one careless ``print`` away from a credential in a
+        log (D-080).
+        """
+        if self.database_url:
+            return mask_credentials(self.database_url)
+        return f"sqlite:///{self.database_path}"
+
+    def __repr_args__(self):
+        """Render credentials masked, in ``repr()`` and ``str()`` alike.
+
+        Pydantic's default prints every field value, and ``DATABASE_URL`` is a
+        connection string with the database password inside it — which is how a
+        password once reached a seed log (D-080). The attributes and
+        ``model_dump()`` are unchanged: the engine still receives the real URL.
+        """
+        for name, value in super().__repr_args__():
+            if name in _URL_FIELDS and isinstance(value, str):
+                value = mask_credentials(value)
+            elif (
+                isinstance(value, str)
+                and value
+                and any(hint in name for hint in _SECRET_NAME_HINTS)
+            ):
+                value = "***"
+            yield name, value
