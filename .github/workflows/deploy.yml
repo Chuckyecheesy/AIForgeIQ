@@ -185,8 +185,6 @@ jobs:
 
   claims:
     name: OIDC claims (diagnostic)
-    # Temporary: prints the claims GitHub issues for this run so the trust
-    # policy can be compared with the real strings instead of guessed at.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -196,12 +194,5 @@ jobs:
       - name: Print the claims for this run
         run: |
           set -euo pipefail
-          TOKEN="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
-          printf '%s' "$TOKEN" | cut -d. -f2 | python3 -c "
-import base64, json, sys
-payload = sys.stdin.read().strip()
-payload += '=' * (-len(payload) % 4)
-claims = json.loads(base64.urlsafe_b64decode(payload))
-print(json.dumps({k: claims.get(k) for k in ('iss','aud','sub','ref','event_name','repository','repository_owner')}, indent=2))
-"
+          TOKEN="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
+          printf '%s' "$TOKEN" | cut -d. -f2 | python3 -c "import base64,json,sys; p=sys.stdin.read().strip(); p+='='*(-len(p)%4); c=json.loads(base64.urlsafe_b64decode(p)); print(json.dumps({k:c.get(k) for k in ('iss','aud','sub','ref','event_name','repository')}, indent=2))"
