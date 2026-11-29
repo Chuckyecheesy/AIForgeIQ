@@ -17,6 +17,7 @@ dependencies = [
     "chromadb>=0.5",
     "qrcode[pil]>=7.4",
     "webrouter>=0.1",
+    "alembic>=1.20.1",
 ]
 
 [dependency-groups]

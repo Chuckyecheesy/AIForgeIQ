@@ -22,6 +22,7 @@ EXPECTED_TABLES = {
     "reconciliation_assessments",
     "approval_records",
     "research_runs",
+    "processing_jobs",
 }
 
 EXPECTED_COLUMNS = {
@@ -199,6 +200,21 @@ EXPECTED_COLUMNS = {
         "evidence_ids",
         "created_at",
         "resolved_approval_id",
+    },
+    "processing_jobs": {
+        "id",
+        "kind",
+        "target_id",
+        "idempotency_key",
+        "state",
+        "attempts",
+        "max_attempts",
+        "lease_owner",
+        "lease_expires_at",
+        "last_error",
+        "created_at",
+        "started_at",
+        "finished_at",
     },
     "approval_records": {
         "id",

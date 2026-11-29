@@ -399,3 +399,38 @@ class ApprovalRecord(Base):
     at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
+
+
+class ProcessingJob(Base):
+    """A durable unit of background work (V1.2).
+
+    The row replaces the in-request thread: it carries the idempotency key that
+    keeps a repeated request from starting a second run, the attempt counter
+    that bounds retries, and the lease a worker holds while executing. A worker
+    that dies leaves an expired lease to be reclaimed instead of a version
+    stuck mid-pipeline.
+    """
+
+    __tablename__ = "processing_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    state: Mapped[str] = mapped_column(
+        String, nullable=False, index=True, server_default=text("'queued'")
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("3")
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

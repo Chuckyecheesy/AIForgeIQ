@@ -98,6 +98,10 @@ def _ensure_change_event_columns(engine) -> None:
 async def lifespan(app: FastAPI):
     settings: Settings = app.state.settings
     engine = app.state.engine
+    # Bootstrap only (D-056): create_all builds the schema for a database that
+    # has none; it is not the upgrade path. Existing databases are migrated with
+    # `uv run alembic upgrade head` before startup, and migrations never run here
+    # (a cold start must not race another cold start on DDL).
     Base.metadata.create_all(bind=engine)
     _ensure_change_event_columns(engine)
     os.makedirs(settings.upload_dir, exist_ok=True)
