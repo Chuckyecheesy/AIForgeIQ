@@ -41,7 +41,9 @@ Re-enable the Data API only if a later phase deliberately adopts PostgREST *with
 ## 3. Copy the two connection strings
 
 The Supabase dashboard's **Connect** dialog is the source of truth; do not compose the hostname
-by hand — the `aws-N-<region>` prefix contains a pooler cluster index, not a region number.
+by hand — the `aws-N-<region>` prefix contains a pooler cluster index, not a region number. On the
+project created 2026-11-29 it was `aws-2-us-east-1`, not `aws-0`; both pooler ports accepted TCP
+connections from the development machine.
 
 | Use | Mode | Port | Username | Why |
 | --- | --- | --- | --- | --- |
