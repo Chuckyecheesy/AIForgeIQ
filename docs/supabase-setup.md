@@ -210,7 +210,7 @@ cd backend && uv run pytest -q
 
 ## 9. Where the values live
 
-- **Local:** `.env` (gitignored). `.env.example` gets the **names only** when V1.1b lands.
+- **Local:** `.env` (gitignored) for the backend; `frontend/.env.local` for `NEXT_PUBLIC_API_BASE`, `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (D-078). `NEXT_PUBLIC_*` is inlined at build time, so a static export needs the same values in its build environment. `.env.example` (root and `frontend/`) carries the **names only**.
 - **CI/production:** GitHub Actions secrets (D-067) — `DATABASE_URL` (transaction pooler),
   `MIGRATION_DATABASE_URL` (session pooler), `SUPABASE_URL`; frontend build variables
   `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are public by design and

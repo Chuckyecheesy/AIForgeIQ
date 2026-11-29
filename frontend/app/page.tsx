@@ -14,7 +14,6 @@ import {
 import {
   api,
   passportQrUrl,
-  PRODUCT_ID,
   type AskResponse,
   type Claim,
   type DashboardSummary,
@@ -24,7 +23,10 @@ import {
   type UploadMatch,
 } from "@/lib/api";
 import { Navigation } from "@/components/Navigation";
+import { RequireSession } from "@/components/RequireSession";
+import { activeProductId, setActiveProductId } from "@/lib/product";
 import { downloadPassportQr } from "@/lib/qr";
+import { useActiveProductId } from "@/lib/use-product";
 
 /** Polling cadence for the processing strip (stop on every-terminal status). */
 const POLL_MS = 2000;
@@ -325,7 +327,13 @@ function ProcessingStrip({
  * identical bytes are skipped, a matching title asks the human to confirm the
  * version pairing, and only a confirmed upload stores a new immutable version.
  */
-function UploadPanel({ onUploaded }: { onUploaded: () => Promise<void> }) {
+function UploadPanel({
+  productId,
+  onUploaded,
+}: {
+  productId: number;
+  onUploaded: () => Promise<void>;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [matches, setMatches] = useState<UploadMatch[] | null>(null);
@@ -340,7 +348,7 @@ function UploadPanel({ onUploaded }: { onUploaded: () => Promise<void> }) {
     setMessage(null);
     try {
       const result = await api.uploadDocument(target, {
-        productId: PRODUCT_ID,
+        productId,
         sameLogicalDocumentId,
         confirmAsNewVersion: sameLogicalDocumentId !== undefined,
       });
@@ -584,7 +592,8 @@ function AskBox() {
   );
 }
 
-export default function Home() {
+function Workspace() {
+  const productId = useActiveProductId();
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [claims, setClaims] = useState<Claim[] | null>(null);
@@ -594,7 +603,7 @@ export default function Home() {
   const wasPending = useRef(false);
 
   const product: ProductSummary | null =
-    dashboard?.products.find((entry) => entry.id === PRODUCT_ID) ??
+    dashboard?.products.find((entry) => entry.id === productId) ??
     dashboard?.products[0] ??
     null;
 
@@ -618,6 +627,16 @@ export default function Home() {
     void refreshDashboard();
     void refreshDocuments();
   }, [refreshDashboard, refreshDocuments]);
+
+  // The dashboard's product list is the source of the choice. A stored id that
+  // is not this tenant's (another session, or a deleted product) falls back to
+  // the tenant's first product rather than querying a foreign 404.
+  useEffect(() => {
+    if (!dashboard?.products.length) return;
+    if (!dashboard.products.some((entry) => entry.id === activeProductId())) {
+      setActiveProductId(dashboard.products[0].id);
+    }
+  }, [dashboard]);
 
   // The claims of a version are read once, on the first drawer opened.
   const toggleVersion = useCallback(
@@ -681,10 +700,26 @@ export default function Home() {
           </h1>
           <p className="mt-2 max-w-3xl text-sm text-slate-400">
             Evidence-backed Digital Product Passport. Every claim below traces to a versioned
-            source; approvals and publication are human actions. Product id {PRODUCT_ID}.
+            source; approvals and publication are human actions. Product id {productId}.
           </p>
         </div>
         <Navigation current="workspace" publicId={product?.public_id ?? null} />
+        {dashboard && dashboard.products.length > 1 ? (
+          <label className="flex items-center gap-2 text-xs text-slate-400">
+            Product
+            <select
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+              value={product?.id ?? ""}
+              onChange={(event) => setActiveProductId(Number(event.target.value))}
+            >
+              {dashboard.products.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.part_number} — {entry.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </header>
 
       <div className="mx-auto mt-8 max-w-5xl space-y-6">
@@ -692,7 +727,7 @@ export default function Home() {
         <ProductCard product={product} />
         {product?.public_id ? <PassportQrCard publicId={product.public_id} /> : null}
 
-        <UploadPanel onUploaded={afterUpload} />
+        <UploadPanel productId={productId} onUploaded={afterUpload} />
 
         <section className="rounded-lg border border-slate-800 p-5">
           <div className="flex items-baseline justify-between">
@@ -730,5 +765,13 @@ export default function Home() {
         </section>
       </div>
     </main>
+  );
+}
+
+export default function Home() {
+  return (
+    <RequireSession>
+      <Workspace />
+    </RequireSession>
   );
 }

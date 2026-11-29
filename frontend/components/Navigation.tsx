@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { SessionBadge } from "./SessionBadge";
+
 /**
  * The operator nav, shared by every internal route.
  *
@@ -50,6 +52,9 @@ export function Navigation({
           Buyer Passport
         </Link>
       ) : null}
+      <span className="ml-auto">
+        <SessionBadge />
+      </span>
     </nav>
   );
 }

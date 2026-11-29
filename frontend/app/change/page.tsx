@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Navigation } from "@/components/Navigation";
+import { RequireSession } from "@/components/RequireSession";
 import { api, type ChangeEvent, type ChangeEventIteration, type ImpactReport } from "@/lib/api";
 
 const STATUS_STYLES: Record<string, string> = {
@@ -258,7 +259,7 @@ function ReportCard({ report }: { report: ImpactReport }) {
   );
 }
 
-export default function ChangeImpactCenter() {
+function ChangeImpactWorkspace() {
   const [events, setEvents] = useState<ChangeEvent[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -591,5 +592,13 @@ export default function ChangeImpactCenter() {
         ) : null}
       </div>
     </main>
+  );
+}
+
+export default function ChangeImpactCenter() {
+  return (
+    <RequireSession>
+      <ChangeImpactWorkspace />
+    </RequireSession>
   );
 }
