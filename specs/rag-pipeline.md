@@ -4,7 +4,7 @@
 
 ## Standard RAG pipeline (default; 13 steps)
 
-Operators reach this pipeline via `GET /api/search`, `POST /api/ask`, the extraction graph, and the Change Impact Agent's read-only tools.
+Operators reach this pipeline via `GET /api/search`, `POST /api/ask`, and the Change Impact Agent's read-only tools. Ingestion does **not** call it: claim extraction is document-scoped and grades each candidate against the passage it cites (see §Integration points, D-049).
 
 1. **Query intake** — operator query, product scope, optional `doc_type`/metadata filters.
 2. **Query normalization** — lowercase, strip diacritics (French corpus), preserve numbers/units.
@@ -59,13 +59,15 @@ The judge is always the RuleGrader; there is no remote judge.
 
 - **`GET /api/search`** — full standard path through step 10: returns reranked evidence units with provenance previews (no answer generation).
 - **`POST /api/ask`** (internal operator endpoint; schema in `specs/api-specification.md`; R16) — full 13-step path: retrieval → rerank → context selection → grounded LLM answer with evidence citations. `LLM_PROFILE=off` → `answer=null, result="provider_off"`, evidence = retrieval results (search parity). MockLLM keeps CI offline/deterministic. Never part of the public passport URL space.
-- **Extraction graph and agent tools** — retrieve via Standard RAG (rerank included), then apply `RuleGrader` for support/applicability assessment.
+- **Agent tools** — retrieve via Standard RAG (rerank included), then apply `RuleGrader` for support/applicability assessment.
+- **Ingestion graph** — no retrieval. The extractor receives the evidence units of the version being ingested and `RuleGrader` grades every candidate against the passage named by its `evidence_unit_id` (see §Integration points).
 
-## Integration points in ingestion/extraction
+## Integration points (ingestion, agent tools)
 
-- Extraction-graph candidate claims retrieve supporting/conflicting units via Standard RAG (steps 1–10), then grade them with `RuleGrader` to decide supports/contradicts/insufficient.
+- **Extraction does not retrieve (D-049).** `ingestion.pipeline` hands `llm.extract_claims` the evidence units of the version being ingested, and `ingestion.linking.create_claims` grades each candidate with `RuleGrader` against the unit its `evidence_unit_id` names — an id that `providers.llm._candidates` drops unless it was one of the supplied units. A candidate's support must come from the passage that states it: a corpus-wide hit from another document could only lend it someone else's value, which is exactly the false product-level support the applicability rules exist to block. Retrieval here would also be premature — the version being ingested is indexed only after `ingest_status` leaves `linking`, so the citing passage would not yet be in the index it queried.
+- **Cross-claim and cross-document comparison is deterministic code, not retrieval.** `ingestion.linking.detect_conflicts` flags competing values for one product + field, `reconciliation.assess_new_claim` classifies a new claim against the existing ones, and the change path (`change_detection` → agent report → deterministic flip) handles disagreement between documents (`specs/claim-lifecycle.md`, D-048).
 - Evidence Intelligence feedback loop: operator decisions write `claim_evidence.assessment` overrides (operator judgment outranks model).
-- Change Impact Agent read-only tools call Standard RAG retrieval underneath.
+- Change Impact Agent read-only tools call Standard RAG retrieval underneath — it is the only consumer that reads the corpus around a claim.
 
 ## Persistence
 
