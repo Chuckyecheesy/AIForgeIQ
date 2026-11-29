@@ -222,7 +222,7 @@ def create_change_event(request: Request, body: CreateChangeEventRequest):
         principal = tenancy.get_principal(request, session)
         tenancy.require_write(principal)
         tenancy.owned_product(session, principal, body.product_id)
-        review.ensure_human_actor(body.actor)
+        review.ensure_human_actor(tenancy.actor_for(principal, body.actor))
         try:
             event = change_detection.open_cross_document_event(
                 session,
@@ -259,8 +259,9 @@ def resolve_change_event(
     try:
         principal = tenancy.get_principal(request, session)
         tenancy.require_write(principal)
-        actor = body.actor if body is not None else None
-        operator = review.ensure_human_actor(actor)
+        operator = review.ensure_human_actor(
+            tenancy.actor_for(principal, body.actor if body is not None else None)
+        )
         reason = (body.reason if body is not None else None) or ""
         # Ownership before validation: another tenant's event answers 404 whatever
         # the request body says.

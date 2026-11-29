@@ -57,6 +57,14 @@ DOCUMENTS = [
 NOISE = "99_Misc/Fantasy_Hockey_Pool_2025-26.xlsx"
 REVISION = "04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf"
 
+# A second manufacturer, so tenant isolation can be shown on real rows rather
+# than only in fixtures. Its one document is a public supplier datasheet: the
+# same bytes the first tenant holds, which is legal precisely because version
+# uniqueness is per tenant (D-075) and the stored key is tenant-prefixed (D-076).
+SECOND_TENANT_NAME = "Northline Instruments (Example) Ltd."
+SECOND_PART_NUMBER = "NLI-410"
+SECOND_DOCUMENT = "03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2025.pdf"
+
 
 def text(value) -> str:
     return "" if value is None else str(value).strip()
@@ -485,6 +493,195 @@ def verify(client, product_id: int, passport: dict | None) -> list[str]:
     return failures
 
 
+def ensure_second_tenant(settings) -> tuple[int, int]:
+    """The second manufacturer and its product: scaffolding, not content.
+
+    Like ``run_seed``'s rows, these two records are identity the seed owns; every
+    claim, evidence unit and approval below still arrives through the API.
+    """
+    from sqlalchemy import select
+
+    from backend.app.db import make_engine, make_session_factory
+    from backend.app.models import Manufacturer, Product
+
+    engine = make_engine(settings.database_path, settings.database_url)
+    try:
+        with make_session_factory(engine)() as session:
+            manufacturer = session.scalars(
+                select(Manufacturer).where(Manufacturer.name == SECOND_TENANT_NAME)
+            ).first()
+            if manufacturer is None:
+                manufacturer = Manufacturer(
+                    name=SECOND_TENANT_NAME, legal_address="Lachine, QC, Canada"
+                )
+                session.add(manufacturer)
+                session.flush()
+            product = session.scalars(
+                select(Product).where(Product.part_number == SECOND_PART_NUMBER)
+            ).first()
+            if product is None:
+                product = Product(
+                    manufacturer_id=int(manufacturer.id),
+                    part_number=SECOND_PART_NUMBER,
+                    name="Stainless instrument housing",
+                )
+                session.add(product)
+                session.flush()
+            if int(product.manufacturer_id) != int(manufacturer.id):
+                raise RuntimeError(
+                    f"{SECOND_PART_NUMBER} already belongs to manufacturer "
+                    f"{product.manufacturer_id}, not {manufacturer.id}"
+                )
+            session.commit()
+            return int(manufacturer.id), int(product.id)
+    finally:
+        engine.dispose()
+
+
+def tenant_resolver(manufacturer_id: int, name: str):
+    """Act as one tenant, the way a resolved session would (never from input)."""
+    from backend.app.tenancy import Principal
+
+    def resolve(_request):
+        return Principal(
+            tenant_id=int(manufacturer_id),
+            role="manufacturer-admin",
+            name=name,
+            source="session",
+        )
+
+    return resolve
+
+
+def seed_second_tenant(client, settings) -> tuple[int, int]:
+    """Give manufacturer 2 a document, evidence and one approved claim."""
+    print("== second manufacturer (isolation fixture) ==")
+    manufacturer_id, product_id = ensure_second_tenant(settings)
+    print(f"   manufacturer {manufacturer_id} · product {product_id} ({SECOND_PART_NUMBER})")
+
+    app = client.app
+    previous = getattr(app.state, "principal_resolver", None)
+    app.state.principal_resolver = tenant_resolver(manufacturer_id, "seed:second-tenant")
+    try:
+        response = upload(client, SECOND_DOCUMENT, product_id)
+        if response.status_code == 201:
+            print(f"   uploaded {Path(SECOND_DOCUMENT).name} -> version {response.json()['version_id']}")
+        elif response.status_code == 200 and response.json().get("result") == "already_ingested":
+            print(f"   already ingested: {Path(SECOND_DOCUMENT).name}")
+        else:
+            raise RuntimeError(
+                f"upload {SECOND_DOCUMENT}: {response.status_code} {response.text}"
+            )
+
+        client.post(f"/api/products/{product_id}/process")
+        statuses = wait_for_all(client)
+        done = sum(1 for value in statuses.values() if value == "complete")
+        print(f"   ingestion finished: {done} complete")
+
+        listing = claims(client, product_id)
+        # One human approval through the API, so the tenant owns a verified claim
+        # (and therefore a row an isolation check can try to reach from outside).
+        approved = approve(client, pick(listing, "product_name") or (listing[0] if listing else None))
+        print(f"   claims: {len(listing)} · approved this run: {int(approved)}")
+    finally:
+        app.state.principal_resolver = previous
+    return manufacturer_id, product_id
+
+
+def verify_isolation(client, first_product: int, second: tuple[int, int]) -> list[str]:
+    """The AT-017 property, on the seeded rows, through the API.
+
+    Two server-resolved principals, no client-supplied tenant: each asks for the
+    other's rows by id and must be told they do not exist.
+    """
+    print("== tenant isolation (seeded rows, server-resolved principals) ==")
+    from backend.app.models import DocumentVersion, Product
+
+    second_manufacturer, second_product = second
+    failures: list[str] = []
+
+    def check(label: str, condition: bool, detail: str = "") -> None:
+        print(("   PASS  " if condition else "   FAIL  ") + label + (f" — {detail}" if detail else ""))
+        if not condition:
+            failures.append(label)
+
+    app = client.app
+    session = app.state.session_factory()
+    try:
+        first_manufacturer = int(session.get(Product, first_product).manufacturer_id)
+        versions = session.query(DocumentVersion).all()
+        second_ids = {
+            int(row.id) for row in versions if int(row.manufacturer_id) == second_manufacturer
+        }
+        keys = {
+            manufacturer: {
+                row.storage_key or ""
+                for row in versions
+                if int(row.manufacturer_id) == manufacturer
+            }
+            for manufacturer in (first_manufacturer, second_manufacturer)
+        }
+    finally:
+        session.close()
+
+    previous = getattr(app.state, "principal_resolver", None)
+    try:
+        app.state.principal_resolver = tenant_resolver(second_manufacturer, "seed:second-tenant")
+        check(
+            "isolation · tenant 2 cannot read tenant 1's product",
+            client.get(f"/api/products/{first_product}").status_code == 404,
+        )
+        check(
+            "isolation · tenant 2 cannot list tenant 1's claims",
+            client.get(f"/api/products/{first_product}/claims").status_code == 404,
+        )
+        check(
+            "isolation · tenant 2 cannot search tenant 1's corpus",
+            client.get(f"/api/search?q=aluminium&product_id={first_product}").status_code == 404,
+        )
+        second_listed = {
+            version["id"]
+            for document in client.get("/api/documents").json()["documents"]
+            for version in document["versions"]
+        }
+        check(
+            "isolation · tenant 2's document list holds only its own versions",
+            bool(second_listed) and second_listed <= second_ids,
+            f"tenant 2 sees {len(second_listed)} of its {len(second_ids)} version(s)",
+        )
+
+        app.state.principal_resolver = tenant_resolver(first_manufacturer, "seed:first-tenant")
+        check(
+            "isolation · tenant 1 cannot read tenant 2's product",
+            client.get(f"/api/products/{second_product}").status_code == 404,
+        )
+        first_listed = {
+            version["id"]
+            for document in client.get("/api/documents").json()["documents"]
+            for version in document["versions"]
+        }
+        check(
+            "isolation · tenant 1's document list excludes tenant 2",
+            not (first_listed & second_ids),
+            f"tenant 1 sees {len(first_listed)} version(s), none of tenant 2's {len(second_ids)}",
+        )
+        # Two documented shapes (D-076): an upload is ``{tenant}/{version}_{file}``
+        # and a web-research source is ``research/{tenant}/…``.
+        def belongs_to(key: str, manufacturer_id: int) -> bool:
+            return key.startswith((f"{manufacturer_id}/", f"research/{manufacturer_id}/"))
+
+        check(
+            "isolation · every stored key is tenant-prefixed",
+            all(belongs_to(key, first_manufacturer) for key in keys[first_manufacturer])
+            and all(belongs_to(key, second_manufacturer) for key in keys[second_manufacturer]),
+            f"tenant 1 {len(keys[first_manufacturer])} key(s), "
+            f"tenant 2 {len(keys[second_manufacturer])} key(s)",
+        )
+    finally:
+        app.state.principal_resolver = previous
+    return failures
+
+
 def main() -> int:
     from fastapi.testclient import TestClient
 
@@ -515,6 +712,7 @@ def main() -> int:
         payload = seed_passport(client, product_id)
         seed_change_event(client, product_id)
         seed_research(client, product_id)
+        second = seed_second_tenant(client, settings)
 
         documents = client.get("/api/documents").json()["documents"]
         listing = claims(client, product_id)
@@ -526,8 +724,13 @@ def main() -> int:
         if payload:
             print(f"   passport:  /passport/{payload['public_id']}")
             print(f"   buyer URL: {settings.public_base_url}/passport/{payload['public_id']}")
+        print(
+            f"   second tenant: manufacturer {second[0]} · product {second[1]} "
+            f"({SECOND_PART_NUMBER})"
+        )
 
         failures = verify(client, product_id, payload)
+        failures += verify_isolation(client, product_id, second)
 
     print()
     if failures:

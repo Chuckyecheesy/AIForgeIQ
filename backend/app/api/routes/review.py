@@ -63,13 +63,6 @@ def _product_or_error(request, session, product_id: int):
     return tenancy.owned_product(session, principal, product_id)
 
 
-def _claim_for_write(request, session, claim_id: int):
-    """Tenant-scoped claim lookup plus the reviewer/admin role check."""
-    return tenancy.claim_for_write(
-        session, tenancy.get_principal(request, session), claim_id
-    )
-
-
 @router.post("/api/claims", status_code=201)
 def create_manual_claim(request: Request, body: ManualClaimRequest):
     session = request.app.state.session_factory()
@@ -86,7 +79,7 @@ def create_manual_claim(request: Request, body: ManualClaimRequest):
             value=body.value,
             evidence_scope=body.evidence_scope,
             evidence_id=body.evidence_id,
-            actor=body.actor,
+            actor=tenancy.actor_for(principal, body.actor),
         )
         return JSONResponse(review.serialize_claim(session, claim), status_code=201)
     except review.ReviewError as exc:
@@ -99,9 +92,10 @@ def create_manual_claim(request: Request, body: ManualClaimRequest):
 def approve_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        actor = body.actor if body is not None else None
+        principal = tenancy.get_principal(request, session)
         human_name = body.human_name if body is not None else None
-        _claim_for_write(request, session, claim_id)
+        tenancy.claim_for_write(session, principal, claim_id)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
         claim = review.approve_claim(session, claim_id, actor=actor, human_name=human_name)
         return JSONResponse(review.serialize_claim(session, claim))
     except review.ReviewError as exc:
@@ -114,10 +108,11 @@ def approve_claim(request: Request, claim_id: int, body: ActionRequest | None = 
 def reject_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        actor = body.actor if body is not None else None
+        principal = tenancy.get_principal(request, session)
         reason = body.reason if body is not None else None
         human_name = body.human_name if body is not None else None
-        _claim_for_write(request, session, claim_id)
+        tenancy.claim_for_write(session, principal, claim_id)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
         claim = review.reject_claim(
             session, claim_id, reason, actor=actor, human_name=human_name
         )
@@ -132,12 +127,12 @@ def reject_claim(request: Request, claim_id: int, body: ActionRequest | None = N
 def edit_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        actor = body.actor if body is not None else None
         value = body.value if body is not None else None
         human_name = body.human_name if body is not None else None
         evidence_ids = body.evidence_ids if body is not None else []
         evidence_scope = body.evidence_scope if body is not None else None
         principal = tenancy.get_principal(request, session)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
         tenancy.claim_for_write(session, principal, claim_id)
         # A citation must point into the caller's own corpus.
         tenancy.require_owned_evidence(session, principal, evidence_ids)
@@ -161,11 +156,12 @@ def edit_claim(request: Request, claim_id: int, body: ActionRequest | None = Non
 def override_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        actor = body.actor if body is not None else None
         value = body.value if body is not None else None
         human_name = body.human_name if body is not None else None
         reason = body.reason if body is not None else None
-        _claim_for_write(request, session, claim_id)
+        principal = tenancy.get_principal(request, session)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
+        tenancy.claim_for_write(session, principal, claim_id)
         claim = review.override_claim(
             session, claim_id, value, actor=actor, human_name=human_name, reason=reason
         )
@@ -180,10 +176,11 @@ def override_claim(request: Request, claim_id: int, body: ActionRequest | None =
 def request_evidence(request: Request, claim_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        actor = body.actor if body is not None else None
         reason = body.reason if body is not None else None
         human_name = body.human_name if body is not None else None
-        _claim_for_write(request, session, claim_id)
+        principal = tenancy.get_principal(request, session)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
+        tenancy.claim_for_write(session, principal, claim_id)
         claim = review.request_evidence(
             session, claim_id, reason, actor=actor, human_name=human_name
         )
@@ -198,10 +195,11 @@ def request_evidence(request: Request, claim_id: int, body: ActionRequest | None
 def defer_claim(request: Request, claim_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        actor = body.actor if body is not None else None
         reason = body.reason if body is not None else None
         human_name = body.human_name if body is not None else None
-        _claim_for_write(request, session, claim_id)
+        principal = tenancy.get_principal(request, session)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
+        tenancy.claim_for_write(session, principal, claim_id)
         claim = review.defer_claim(
             session, claim_id, reason, actor=actor, human_name=human_name
         )
@@ -230,7 +228,7 @@ def assess_claim_evidence(
             evidence_id,
             assessment=body.assessment,
             reason=body.reason,
-            actor=body.actor,
+            actor=tenancy.actor_for(principal, body.actor),
         )
         return JSONResponse(
             {
@@ -262,7 +260,7 @@ def resolve_conflict(
             approved_claim_id=body.approved_claim_id,
             rejected_claim_ids=body.rejected_claim_ids,
             operator_reason=body.operator_reason,
-            actor=body.actor,
+            actor=tenancy.actor_for(principal, body.actor),
         )
         return JSONResponse(
             {
@@ -420,10 +418,9 @@ def passport_preview(request: Request, product_id: int):
 def publish_passport(request: Request, product_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        product = tenancy.product_for_publish(
-            session, tenancy.get_principal(request, session), product_id
-        )
-        actor = body.actor if body is not None else None
+        principal = tenancy.get_principal(request, session)
+        product = tenancy.product_for_publish(session, principal, product_id)
+        actor = tenancy.actor_for(principal, body.actor if body is not None else None)
         row = review.publish_passport(
             session,
             product,
