@@ -1,0 +1,220 @@
+# Supabase setup runbook (V1.1b)
+
+How to stand up the Supabase project that D-066 (Postgres) and D-068 (Auth) selected, in the
+order the work needs it. This is a **setup procedure**, not a decision: the decisions are in
+`docs/decisions-log.md` and `specs/v1/v1.0-decision-brief.md`.
+
+**What we use Supabase for:** Postgres, and Auth. **Not** the Data API (PostgREST), Storage or
+Realtime — documents live in S3 and the app talks to Postgres directly through SQLAlchemy.
+
+Facts below were checked against Supabase's documentation on 2026-11-29 (sources at the end).
+Anything about a dashboard label is best-effort for the current UI; the connection strings and
+the JWKS URL are the parts that matter and they are stable.
+
+---
+
+## 1. Create the project
+
+1. supabase.com → **New project**. Pick the region closest to the Lambda region (same continent,
+   not necessarily the same city).
+2. Generate a long random **database password** and store it in your password manager. It cannot
+   be recovered later, only reset (and resetting it breaks every connection string).
+3. Plan: **Free** for now (D-069). Note the trade: Free pauses a project after **7 days of
+   inactivity** and takes no automatic backups. Section 7 handles the pause.
+
+## 2. Turn off what we do not use
+
+**Disable the Data API.** It exposes the `public` schema over HTTP with the *publishable* key,
+which is public by design; with RLS not yet enabled (D-070 defers RLS), every table in that schema
+would be readable and writable by anyone holding the key. We never call it, so switch it off in
+**Settings → API** (the Data API / PostgREST toggle). Storage and Realtime need nothing done —
+we do not use them, and they are inert without their own setup.
+
+Re-enable the Data API only if a later phase deliberately adopts PostgREST *with* RLS policies.
+
+## 3. Copy the two connection strings
+
+The Supabase dashboard's **Connect** dialog is the source of truth; do not compose the hostname
+by hand — the `aws-N-<region>` prefix contains a pooler cluster index, not a region number.
+
+| Use | Mode | Port | Username | Why |
+| --- | --- | --- | --- | --- |
+| The application (Lambda, local API) | **Shared pooler, transaction** | `6543` | `postgres.<project-ref>` | Many short-lived connections; Supavisor multiplexes them |
+| Alembic migrations (local and CI) | **Shared pooler, session** | `5432` | `postgres.<project-ref>` | Migrations need session state and prepared statements |
+
+Do **not** use the direct connection (`db.<ref>.supabase.co:5432`) from GitHub Actions: it is
+**IPv6-only** unless the paid IPv4 add-on is enabled, and GitHub's runners are IPv4-only. The
+shared pooler is IPv4 on every plan, which is why both rows above use it. If your own network has
+IPv6, the direct string works locally, but there is no reason to mix.
+
+Transaction mode has two consequences that the code must honour (§6):
+
+- **Prepared statements must be off.** With psycopg3, connect with `prepare_threshold=None`.
+- **No session state across statements** — no `SET`, `LISTEN`, temp tables or advisory locks held
+  across transactions. Per-transaction `SET LOCAL` is fine.
+
+URL-encode the password if it contains `@ : / ? # % &`. A password with punctuation pasted raw
+into a URL is the most common "invalid connection string" cause.
+
+## 4. Configure Auth
+
+**Authentication → Providers → Email:** enabled by default. For a judged demo, turn **Confirm
+email** off so a new account can sign in immediately; turn it back on before any real pilot.
+
+**Authentication → URL Configuration:**
+
+- **Site URL:** the CloudFront distribution origin (e.g. `https://d111111abcdef8.cloudfront.net`).
+- **Redirect URLs:** add every origin that will complete a sign-in — the CloudFront origin and
+  `http://localhost:3000` for local work. Magic links and OAuth fail silently without the exact
+  origin listed, and Supabase only honours the allow-list.
+
+Email/password, magic link and TOTP are core. SAML SSO is plan-dependent and would be a separate
+owner decision (D-068).
+
+## 5. Keys, and how the API verifies a token
+
+**Frontend** (safe to ship, it only reaches what RLS would allow — and we call no Supabase data
+API from the browser):
+
+- `NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co`
+- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...`
+
+The legacy `anon` key and `service_role` key are deprecated by the end of 2026. Use the
+publishable key. The `sb_secret_...` key bypasses RLS and is a server-only credential: this
+project does not need it at all while the backend talks to Postgres directly, so do not put it in
+`.env`, the frontend bundle or GitHub.
+
+**Backend verification — no shared secret needed.** Projects created after 2025-10-01 sign access
+tokens with an **asymmetric** key (ES256/RS256) and publish the public keys at:
+
+```
+https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
+```
+
+So the API verifies locally with the public keys and caches them, rather than carrying the legacy
+HS256 JWT secret in GitHub Actions as D-068 originally assumed:
+
+```python
+from jwt import PyJWKClient
+
+jwks = PyJWKClient(f"{SUPABASE_URL}/auth/v1/.well-known/jwks.json", cache_keys=True)
+signing_key = jwks.get_signing_key_from_jwt(token)      # matched by `kid`
+claims = jwt.decode(
+    token,
+    signing_key.key,
+    algorithms=["ES256", "RS256"],
+    audience="authenticated",
+    issuer=f"{SUPABASE_URL}/auth/v1",
+)
+```
+
+Two claim traps:
+
+- `role` in a Supabase token is `"authenticated"` — Supabase's own role, **not** our
+  `manufacturer-admin | reviewer | read-only`. Our role comes from the `memberships` row.
+- `aud` is `"authenticated"`; always pass `audience` and `issuer` so a token minted for another
+  project cannot be replayed here.
+
+If the project is still on the **legacy symmetric** system (Settings → JWT Signing Keys shows
+only the legacy secret), either migrate to asymmetric keys in the dashboard, or store the JWT
+secret as a GitHub Actions secret and verify with `algorithms=["HS256"]`. Prefer the migration:
+it removes a long-lived secret and gives zero-downtime rotation.
+
+## 6. What the repository must change before it can use this
+
+Supabase alone is not enough: the app is SQLite-only today. These are V1.1b changes, listed so the
+setup has a visible finish line.
+
+1. **`DATABASE_URL` setting.** `backend/app/config.py` gains an optional URL; `backend/app/db.py`
+   stops hardcoding `sqlite:///` and builds the engine from whichever is set, keeping
+   `DATABASE_PATH` as the default so V0 stays local-first.
+2. **Driver.** `psycopg[binary]` (psycopg3) in `backend/pyproject.toml`; SQLAlchemy URL
+   `postgresql+psycopg://`.
+3. **Lambda-safe pooling.** Small pool (`pool_size` 1–2, `max_overflow` 0) and
+   `prepare_threshold=None` under the transaction pooler; no `NullPool` needed because Supavisor
+   already pools.
+4. **Alembic reads the URL.** `backend/migrations/env.py` currently always emits `sqlite:///...`;
+   it must use `DATABASE_URL` when set, and skip `render_as_batch` for Postgres (batch mode is a
+   SQLite workaround).
+5. **`memberships`.** An Alembic revision adds the table D-068 specifies — the source of truth for
+   tenant and role:
+
+   ```sql
+   create table memberships (
+     id              bigserial primary key,
+     user_subject    uuid not null references auth.users(id) on delete cascade,
+     manufacturer_id integer not null references manufacturers(id) on delete cascade,
+     role            text not null check (role in ('manufacturer-admin','reviewer','read-only')),
+     email           text,
+     created_at      timestamptz not null default now(),
+     unique (user_subject)
+   );
+   ```
+
+   One row per user: a user belongs to one manufacturer in V1. Multi-manufacturer membership is a
+   schema change with a spec change, not an implementation detail.
+6. **Principal resolver.** `app.state.principal_resolver` (the V1.1a seam) verifies the bearer
+   token, loads the membership row and returns
+   `Principal(tenant_id=..., role=..., name=email, source="session")`. No membership row → 401.
+   `TENANCY_MODE=enforced` then becomes the deployed default; `demo` stays the local default.
+7. **Tenant-scoped `sha256`.** `document_versions.sha256` is globally unique today; with several
+   tenants the same file may legitimately exist in two corpora, so the constraint becomes
+   tenant-scoped through `document → product → manufacturer`. This must land with the Postgres
+   migration, not after it.
+8. **Schema portability check.** The models were written for SQLite. Run the full suite against a
+   Postgres database once before trusting the migration (a `supabase start` stack locally, or a
+   throwaway project), because `AUTOINCREMENT`-style types, JSON columns and boolean defaults can
+   differ between dialects.
+
+## 7. Free-tier keep-alive (and its limit)
+
+Free projects pause after **7 days with no activity**. A paused project fails the demo, so add a
+daily GitHub Actions cron that runs one query through the session pooler:
+
+```yaml
+- cron: "17 3 * * *"
+  # psql "$SUPABASE_MIGRATION_URL" -c 'select 1'
+```
+
+A pause is not data loss — the project can be restored from the dashboard — but it is downtime
+and a bad judging experience. If judging could land after a quiet week, one month of **Pro ($25)**
+also buys daily backups, which Free does not provide (V1.4 needs a dump strategy either way).
+
+## 8. Verification commands
+
+```bash
+# 1. Session pooler (migrations path) — expect 1
+psql "$SUPABASE_MIGRATION_URL" -c 'select 1'
+
+# 2. Transaction pooler (app path) — expect 1
+psql "$SUPABASE_APP_URL" -c 'select 1'
+
+# 3. Schema from Alembic, once the URL-aware env.py lands
+cd backend && uv run alembic upgrade head && uv run alembic check
+
+# 4. The suite against Postgres, not SQLite
+cd backend && uv run pytest -q
+```
+
+## 9. Where the values live
+
+- **Local:** `.env` (gitignored). `.env.example` gets the **names only** when V1.1b lands.
+- **CI/production:** GitHub Actions secrets (D-067) — `DATABASE_URL` (transaction pooler),
+  `MIGRATION_DATABASE_URL` (session pooler), `SUPABASE_URL`; frontend build variables
+  `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are public by design and
+  can be plain workflow variables.
+- **Never:** the database password, the `sb_secret_...` key, or a legacy JWT secret in the
+  repository, the frontend bundle, a log line or this chat.
+
+## Sources (checked 2026-11-29)
+
+- Connection modes, IPv4/IPv6 and the migration guidance:
+  https://supabase.com/docs/guides/database/connecting-to-postgres
+- Supavisor transaction vs session mode: https://supabase.com/docs/guides/troubleshooting/supavisor-and-connection-terminology-explained-9pr_ZO
+- IPv4/IPv6 compatibility and the IPv4 add-on:
+  https://supabase.com/docs/guides/troubleshooting/supabase--your-network-ipv4-and-ipv6-compatibility-cHe3BP
+- JWT signing keys (asymmetric default for projects created after 2025-10-01):
+  https://supabase.com/docs/guides/auth/signing-keys
+- JWKS endpoint: https://supabase.com/docs/guides/auth/jwts
+- Publishable/secret keys and the anon/service_role deprecation:
+  https://supabase.com/docs/guides/api/api-keys

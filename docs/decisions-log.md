@@ -1014,3 +1014,18 @@ The card labels use the same humanised field names as the value rows, with acron
 **Work this implies (not yet done):** `output: "export"` in `next.config.ts`; move `app/passport/[public_id]/page.tsx` to `app/passport/page.tsx` reading `useSearchParams` inside a Suspense boundary; update the three internal links and the Playwright passport spec to the query form; write the CloudFront Function and deployment notes. Estimated as a small slice, and reversible to Vercel Hobby if it proves fiddly.
 
 **Docs/specs:** `specs/v1/v1.0-decision-brief.md` (§Solo-hackathon profile, compute note).
+
+## D-071 — Supabase setup details: JWKS verification, session-pooler migrations, Data API off
+
+**Date:** 2026-11-29. **Refines D-066/D-068 where the provider's current behaviour differs from what the brief assumed.** Setup procedure: `docs/supabase-setup.md`.
+
+**Decision:**
+1. **JWT verification uses the project's JWKS, not a shared secret.** Projects created after 2025-10-01 sign access tokens asymmetrically, so the API verifies with `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json` and a cached key set, passing `audience="authenticated"` and the project issuer. This removes the JWT signing secret that D-068 expected to keep in GitHub Actions; a long-lived shared secret is only the fallback for a project still on the legacy symmetric system. The V1.1a seam is unchanged: verification produces a subject, the `memberships` row produces the tenant and role, and `role` in a Supabase token (`"authenticated"`) is never treated as our role.
+2. **Alembic uses the session pooler (port 5432), the application uses the transaction pooler (port 6543).** The direct connection is IPv6-only without the paid IPv4 add-on, and GitHub Actions runners are IPv4-only, so the brief's "direct connection for migrations" would fail in CI. The shared pooler is IPv4 on every plan.
+3. **Transaction mode constraints are code requirements:** prepared statements off (`prepare_threshold=None` with psycopg3) and no session state held across statements.
+4. **The Data API (PostgREST) is disabled.** It would expose the `public` schema over HTTP with the publishable key, and RLS is deferred (D-070); with no RLS every table would be world-readable to anyone holding the key. The app uses Postgres through SQLAlchemy and does not need PostgREST.
+5. **Frontend keys are publishable only.** `sb_publishable_...` in the bundle; the `sb_secret_...` key is not needed by this project and is never placed in `.env`, the bundle or CI.
+
+**Still outstanding for the implementation:** URL-aware engine and Alembic env (SQLite default preserved), `psycopg[binary]`, the `memberships` revision, the resolver, and tenant-scoped `document_versions.sha256` uniqueness.
+
+**Docs/specs:** `docs/supabase-setup.md`, `specs/v1/v1.0-decision-brief.md`.
