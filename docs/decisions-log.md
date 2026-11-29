@@ -947,3 +947,19 @@ The card labels use the same humanised field names as the value rows, with acron
 **Why the override is recorded rather than debated:** the two managed options differ by about $5/month at pilot size and both satisfy the boundary (SQLAlchemy behind a connection string, no vendor API in business logic). The owner's vendor preference is the deciding factor, and the constraints above are what keeps the choice reversible.
 
 **Docs/specs:** `specs/v1/v1.0-decision-brief.md` (D2 recommendation and sign-off row).
+
+## D-067 — D3, D4 and D5 overridden: Next.js and the API on Lambda, secrets in GitHub Actions
+
+**Date:** 2026-11-29. **V1.0 decisions, recorded during brief review.** Three owner overrides of the brief's recommendations. Documentation only; nothing is provisioned.
+
+**D3 — frontend hosting is Next.js on Lambda.** The owner chose the Lambda pattern over Vercel. The implementation is an OpenNext-class adapter with static assets in S3 and CloudFront in front. This is **not** a Lambda-only deployment: the adapter requires CloudFront, and if ISR/revalidation or the tag cache is used it may also require DynamoDB and SQS. Those are policy-10 services that the Vercel option would not have needed, so they are called out for explicit approval rather than assumed. Same-origin routing (`/api/*` through CloudFront to the API function) is the reason to put both behind one CDN — it keeps the session cookie working without cross-site CORS. The adapter is the fragile part: each Next.js major upgrade is an adapter-compatibility exercise.
+
+**D4 — API entry is Lambda Function URLs.** No API Gateway. Custom domains and path routing come from CloudFront (already needed by D3); throttling is only reserved concurrency (≈ 10 × concurrency requests/second, excess 429), with no per-route limits or WAF at the entry point. Rate limiting therefore stays an application concern for V1.4. The 6 MB synchronous payload limit is not binding because uploads go direct to S3 via presigned URLs. Adding HTTP API later remains additive.
+
+**D5 — secrets are GitHub Actions secrets.** Values are injected into the Lambda environment at deploy; there is no runtime fetch, so one function cannot read another environment's secrets. Required controls: GitHub OIDC federation to an AWS role (no long-lived AWS keys), a protected production environment with required reviewers, and `lambda:GetFunction`/`GetFunctionConfiguration` restricted to the deploy role and break-glass operators, because environment variables are readable by anyone holding that permission. Rotation is a redeploy (rotate the Supabase password → update the secret → deploy) and the audit trail is GitHub's, not CloudTrail's. Accepted residual risk: a function-config reader can read the database credential, and rotation is manual.
+
+**Policy-10 status after these rows:** API Gateway is no longer required (one fewer service), while **CloudFront** — and **DynamoDB/SQS** if ISR or tag caching is enabled — become required by D3 and need the owner's explicit approval before implementation. No new service is used until that approval is recorded.
+
+**Still open:** D1 (auth provider), which blocks V1.1b. D2 was recorded as Supabase Pro in D-066.
+
+**Docs/specs:** `specs/v1/v1.0-decision-brief.md` (D3/D4/D5 recommendations, cost table, sign-off rows).
