@@ -214,6 +214,8 @@ Create function → **Author from scratch**.
 | Trigger | S3 `aiforgeiq-docs-…`, `ObjectCreated:*`, suffixes `.pdf`, `.xlsx` |
 | Environment | identical to §5 |
 
+`scripts/create_ingest_function.sh` provisions everything above — execution role with an inline `s3:GetObject`/`s3:DeleteObject` policy, the function on the API's environment map, the two-suffix bucket notification (S3 allows one suffix per filter, so `.pdf` and `.xlsx` need one configuration each), and `INGEST_FUNCTION_NAME` on `aiforgeiq-api`. It is idempotent, refuses the wrong account, and merges the API's environment rather than replacing it — a `--environment` call with a fresh map would silently drop `DATABASE_URL`. Run it from CloudShell after both packages are in `deploy/`; the console fields above are what it performs and what to inspect when a step fails.
+
 The handler treats the notification as a hint: it resolves the key to its `document_versions` row, calls `enqueue_ingest` (idempotency key `ingest:version:<id>`, so a redelivered event cannot start a second run), then drains. A key with no row is logged and dropped — S3 can deliver before the upload transaction commits, and the redelivery finds the row once it has.
 
 ---
