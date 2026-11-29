@@ -10,6 +10,7 @@ import {
   type Claim,
   type ClaimEvidenceUnit,
   type ProductSummary,
+  type PublishResult,
   type ReconciliationAssessment,
 } from "@/lib/api";
 
@@ -517,6 +518,17 @@ function ClaimDetail({ claim }: { claim: Claim }) {
         >
           {claimStatusLabel(claim.status)}
         </span>
+        {claim.flagged_by_change_event ? (
+          <Link
+            className="rounded-full border border-violet-500/60 px-2 py-0.5 text-xs text-violet-200"
+            href={`/change?event=${claim.flagged_by_change_event.change_event_id}`}
+            title={`Moved from ${claim.flagged_by_change_event.from_status} to ${
+              claim.flagged_by_change_event.to_status
+            } by change event #${claim.flagged_by_change_event.change_event_id}`}
+          >
+            flagged by change event #{claim.flagged_by_change_event.change_event_id}
+          </Link>
+        ) : null}
         <span className="text-xs text-slate-500">{scopeLabel(claim.evidence_scope)}</span>
         <span className="text-xs text-slate-500">source: {claim.origin}</span>
       </header>
@@ -546,9 +558,22 @@ function ClaimDetail({ claim }: { claim: Claim }) {
   );
 }
 
-function ClaimsExplorer({ claims, loading }: { claims: Claim[]; loading: boolean }) {
+function ClaimsExplorer({
+  claims,
+  loading,
+  initialClaimId,
+}: {
+  claims: Claim[];
+  loading: boolean;
+  initialClaimId?: number | null;
+}) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (initialClaimId === null || initialClaimId === undefined) return;
+    if (claims.some((claim) => claim.id === initialClaimId)) setSelectedId(initialClaimId);
+  }, [initialClaimId, claims]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -602,6 +627,11 @@ function ClaimsExplorer({ claims, loading }: { claims: Claim[]; loading: boolean
                     >
                       {claimStatusLabel(claim.status)}
                     </span>
+                    {claim.flagged_by_change_event ? (
+                      <span className="text-[10px] text-violet-300">
+                        change #{claim.flagged_by_change_event.change_event_id}
+                      </span>
+                    ) : null}
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-slate-400">
                     {claimText(claim.value) || "—"}
@@ -629,11 +659,14 @@ function ClaimsExplorer({ claims, loading }: { claims: Claim[]; loading: boolean
 
 export default function EvidencePage() {
   const [claims, setClaims] = useState<Claim[]>([]);
+  const [initialClaimId, setInitialClaimId] = useState<number | null>(null);
   const [assessments, setAssessments] = useState<ReconciliationAssessment[]>([]);
   const [calculations, setCalculations] = useState<Calculation[]>([]);
   const [product, setProduct] = useState<ProductSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [recalculating, setRecalculating] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [published, setPublished] = useState<PublishResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -661,6 +694,13 @@ export default function EvidencePage() {
     void load();
   }, [load]);
 
+  // Deep link from /change: ?claim=22 selects the claim the flip flagged (D-045).
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("claim");
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) setInitialClaimId(parsed);
+  }, []);
+
   const claimsById = useMemo(
     () => new Map(claims.map((claim) => [claim.id, claim])),
     [claims],
@@ -681,6 +721,23 @@ export default function EvidencePage() {
       setError(exc instanceof Error ? exc.message : "recalculation failed");
     } finally {
       setRecalculating(false);
+    }
+  };
+
+  // The human publish action (D-046): the server re-runs the same gate and
+  // writes an immutable snapshot; a refusal arrives as {detail} and is shown.
+  const publishNow = async () => {
+    setPublishing(true);
+    setError(null);
+    setPublished(null);
+    try {
+      const result = await api.publishPassport();
+      setPublished(result);
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the passport could not be published");
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -718,13 +775,28 @@ export default function EvidencePage() {
       <section className="mt-8 max-w-5xl">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl font-semibold">Publish readiness</h2>
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="rounded border border-slate-700 px-3 py-1 text-sm text-slate-300"
-          >
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={publishing || !product?.publish_gate.ready}
+              onClick={() => void publishNow()}
+              className="rounded border border-emerald-600/60 px-3 py-1 text-sm text-emerald-300 disabled:opacity-40"
+              title={
+                product?.publish_gate.ready
+                  ? "Publish an immutable snapshot — the public_id and QR code stay the same"
+                  : "Blocked by the gate; the block cards below say why"
+              }
+            >
+              {publishing ? "Publishing…" : "Publish passport"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded border border-slate-700 px-3 py-1 text-sm text-slate-300"
+            >
+              Refresh
+            </button>
+          </div>
         </div>
         <p className="mt-1 text-sm text-slate-500">
           The same deterministic check the publish action runs, shown before you press it. A block
@@ -749,6 +821,18 @@ export default function EvidencePage() {
                     ", ",
                   )}.`}
             </p>
+            {published ? (
+              <p className="mt-3 rounded-md border border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-200">
+                Published version {published.version_no}. The buyer passport is live at{" "}
+                <Link
+                  className="underline"
+                  href={`/passport/${published.public_id}`}
+                >
+                  /passport/{published.public_id}
+                </Link>{" "}
+                — the QR code and public_id are stable, so a printed copy still resolves.
+              </p>
+            ) : null}
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
               {Object.entries(product.publish_gate.blocks).map(([block, gate]) => {
                 const totals = product.blocks[block];
@@ -834,7 +918,7 @@ export default function EvidencePage() {
           <em>Supplier-declared</em>, depending on whether it speaks for the product or only for the
           supplier&apos;s material — a machine-extracted claim appears nowhere on it.
         </p>
-        <ClaimsExplorer claims={claims} loading={loading} />
+        <ClaimsExplorer claims={claims} loading={loading} initialClaimId={initialClaimId} />
       </section>
 
       <section className="mt-10 max-w-5xl">

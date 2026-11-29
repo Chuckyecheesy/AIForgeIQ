@@ -26,6 +26,20 @@
 - Every material finding cites evidence IDs + source locations (document_version_id + page/sheet/row).
 - Insufficient evidence → explicit unresolved questions → recommendation to review; no fabricated claims (brief AT-011).
 
+## Who chooses the next tool (D-045)
+
+`backend/app/agent/planner.py` supplies the plan; the loop executes it. The rule
+policy (`RulePlanner`: versions → claims → evidence) runs whenever no model is
+configured (`LLM_PROFILE=mock|off`), so the demo and the whole test suite stay
+offline and reproducible (R15). Under `LLM_PROFILE=openrouter` a model planner picks
+the next read-only tool from the table above and sees counts and ids, never
+passages; its choice is validated — a tool outside the read set, a redirected
+document, or a transport/schema failure falls back to the rule policy.
+`generate_impact_report` is never a planner choice: the loop always performs it as
+its final iteration, so no plan can place a write mid-run. A step that raises is
+recorded in the trace as an error and the investigation continues, because a bad
+read is information, not a failure to hide.
+
 ## Impact report schema (Pydantic `/`JSON)
 
 ```json

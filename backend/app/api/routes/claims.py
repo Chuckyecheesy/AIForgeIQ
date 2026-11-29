@@ -68,8 +68,50 @@ def _evidence_previews(session: Session, claim_ids: list[int]) -> dict[int, list
     return previews
 
 
+def _flip_events(session: Session, claim_ids: list[int]) -> dict[int, dict]:
+    """The change event that last moved each claim, when that move was a flip.
+
+    Only the **latest** transition counts: once the operator re-decides the claim,
+    the newest history row is a human decision and the claim stops claiming it was
+    flagged by a revision (D-045). A claim nobody flipped gets no entry.
+    """
+    from backend.app.models import ClaimStatusHistory
+
+    if not claim_ids:
+        return {}
+    rows = (
+        session.execute(
+            select(ClaimStatusHistory)
+            .where(ClaimStatusHistory.claim_id.in_(claim_ids))
+            .order_by(ClaimStatusHistory.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    found: dict[int, dict] = {}
+    seen: set[int] = set()
+    for row in rows:
+        claim_id = int(row.claim_id)
+        if claim_id in seen:
+            continue
+        # The newest row decides the answer — including when it is *not* a flip.
+        seen.add(claim_id)
+        reason = row.reason if isinstance(row.reason, dict) else {}
+        if reason.get("code") == "change_event_impact" and reason.get("change_event_id") is not None:
+            found[claim_id] = {
+                "change_event_id": int(reason["change_event_id"]),
+                "from_status": row.from_status,
+                "to_status": row.to_status,
+                "at": _iso(row.at),
+            }
+    return found
+
+
 def _claim_payload(
-    claim: Claim, evidence_ids: list[int], previews: list[dict] | None = None
+    claim: Claim,
+    evidence_ids: list[int],
+    previews: list[dict] | None = None,
+    flip: dict | None = None,
 ) -> dict:
     return {
         "id": claim.id,
@@ -87,6 +129,7 @@ def _claim_payload(
         "evidence_previews": previews or [],
         "created_at": _iso(claim.created_at),
         "updated_at": _iso(claim.updated_at),
+        "flagged_by_change_event": flip,
     }
 
 
@@ -116,12 +159,14 @@ def list_claims(
             evidence_ids.setdefault(int(claim_id), []).append(int(evidence_id))
 
         previews = _evidence_previews(session, [int(claim.id) for claim in claims])
+        flips = _flip_events(session, [int(claim.id) for claim in claims])
         return {
             "claims": [
                 _claim_payload(
                     claim,
                     evidence_ids.get(int(claim.id), []),
                     previews.get(int(claim.id), []),
+                    flips.get(int(claim.id)),
                 )
                 for claim in claims
             ]

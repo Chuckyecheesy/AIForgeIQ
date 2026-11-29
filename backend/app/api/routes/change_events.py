@@ -1,7 +1,10 @@
-"""Change-event read endpoints (internal operator surface).
+"""Change-event surface: reads plus the two human-triggered actions (D-044).
 
-Version pairing happens in ``POST /api/documents/upload``; investigation runs the
-agent and writes ``change_events.impact_report``. These routes only read.
+Version pairing happens in ``POST /api/documents/upload``. ``…/investigate`` runs
+the bounded read-only agent loop and persists ``agent_runs`` + the impact report;
+``…/apply`` is the deterministic service that moves affected verified claims to
+``needs_review``. They are separate calls on purpose: one request that let agent
+output mutate claim state would erase the boundary AT-016 guards.
 """
 
 from __future__ import annotations
@@ -11,9 +14,20 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.agent.graph import run_investigation
+from backend.app.change_impact import ChangeImpactError, apply_impact_report
 from backend.app.models import AgentRun, ChangeEvent, Document, DocumentVersion
 
 router = APIRouter()
+
+
+def _reset_to_pending(session: Session, change_event_id: int) -> None:
+    """A failed run must not strand the event in ``investigating`` (D-044)."""
+    session.rollback()
+    event = session.get(ChangeEvent, change_event_id)
+    if event is not None and event.status == "investigating":
+        event.status = "pending_confirmation"
+        session.commit()
 
 
 def _iso(value):
@@ -95,5 +109,89 @@ def change_event_detail(request: Request, change_event_id: int):
         if event is None:
             return JSONResponse({"detail": "change event not found"}, status_code=404)
         return _event_payload(session, event)
+    finally:
+        session.close()
+
+
+@router.post("/api/change-events/{change_event_id}/investigate")
+def investigate_change_event(request: Request, change_event_id: int):
+    """Run the bounded read-only agent for one confirmed version pairing.
+
+    Human-triggered and side-effect free on claims: the only writes are the
+    ``agent_runs`` trace and ``change_events.impact_report``.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        event = session.get(ChangeEvent, change_event_id)
+        if event is None:
+            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        if event.status != "pending_confirmation":
+            return JSONResponse(
+                {
+                    "detail": (
+                        f"change event is {event.status}; only a pending_confirmation "
+                        "event can be investigated"
+                    )
+                },
+                status_code=409,
+            )
+        try:
+            run = run_investigation(session, int(event.id))
+        except ValueError as exc:
+            # The report failed schema/ID validation: no guess is persisted.
+            _reset_to_pending(session, change_event_id)
+            return JSONResponse(
+                {"detail": f"investigation refused the report: {exc}"}, status_code=409
+            )
+        except Exception:
+            _reset_to_pending(session, change_event_id)
+            raise
+        return JSONResponse(
+            {
+                "change_event_id": int(event.id),
+                "status": event.status,
+                "agent_run": {
+                    "id": int(run.id),
+                    "iterations_used": run.iterations_used,
+                    "outcome": run.outcome,
+                    "llm_profile": run.llm_profile,
+                },
+            }
+        )
+    finally:
+        session.close()
+
+
+@router.post("/api/change-events/{change_event_id}/apply")
+def apply_change_event(request: Request, change_event_id: int):
+    """The deterministic service: apply a persisted report's recommendations.
+
+    Flips ``verified → needs_review`` only, appends history stamped with the
+    ``change_event_id``, and never verifies or publishes. Idempotent.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        event = session.get(ChangeEvent, change_event_id)
+        if event is None:
+            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        if not isinstance(event.impact_report, dict):
+            return JSONResponse(
+                {"detail": "change event has no impact report to apply"}, status_code=409
+            )
+        try:
+            flipped = apply_impact_report(session, int(event.id))
+        except ChangeImpactError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        session.refresh(event)
+        return JSONResponse(
+            {
+                "change_event_id": int(event.id),
+                "status": event.status,
+                "flipped_claim_ids": sorted({int(item) for item in flipped}),
+                "affected_claim_ids": sorted(
+                    {int(item) for item in (event.affected_claim_ids or [])}
+                ),
+            }
+        )
     finally:
         session.close()

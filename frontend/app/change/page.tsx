@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api, type ChangeEvent, type ChangeEventIteration, type ImpactReport } from "@/lib/api";
 
@@ -78,7 +78,9 @@ function TraceList({ event }: { event: ChangeEvent }) {
   if (!event.agent_run) {
     return (
       <p className="text-sm text-slate-400">
-        No agent run yet. The investigation starts once the operator confirms the version pairing.
+        No agent run yet. The version pairing was confirmed at upload; press{" "}
+        <span className="text-slate-200">Run investigation</span> above to start the read-only
+        agent — it reads documents, versions, claims and evidence, writes one report and stops.
       </p>
     );
   }
@@ -235,22 +237,103 @@ export default function ChangeImpactCenter() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<null | "investigate" | "apply">(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [wantedEventId, setWantedEventId] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const body = await api.changeEvents();
+      setEvents(body.change_events);
+      setSelectedId((current) => current ?? body.change_events[0]?.id ?? null);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "change events could not be loaded");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    api
-      .changeEvents()
-      .then((body) => {
-        setEvents(body.change_events);
-        setSelectedId((current) => current ?? body.change_events[0]?.id ?? null);
-      })
-      .catch((exc) => setError(exc instanceof Error ? exc.message : "change events could not be loaded"))
-      .finally(() => setLoading(false));
+    void load();
+  }, [load]);
+
+  // Deep link from /evidence: ?event=3 selects the event a claim was flagged by (D-045).
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("event");
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) setWantedEventId(parsed);
   }, []);
+
+  useEffect(() => {
+    if (wantedEventId === null) return;
+    if (events.some((event) => event.id === wantedEventId)) setSelectedId(wantedEventId);
+  }, [wantedEventId, events]);
 
   const selected = useMemo(
     () => events.find((event) => event.id === selectedId) ?? null,
     [events, selectedId],
   );
+
+  // D-044: two separate human actions — the agent runs, then a deterministic
+  // service applies its report. Neither one approves or publishes anything.
+  const investigate = async () => {
+    if (!selected) return;
+    setBusy("investigate");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.investigateChangeEvent(selected.id);
+      setNote(
+        `Agent run #${result.agent_run.id} finished (${result.agent_run.outcome ?? "—"}) in ${
+          result.agent_run.iterations_used ?? 0
+        } iteration(s). The report recommends only — no claim was approved.`,
+      );
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the investigation could not run");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const applyReport = async () => {
+    if (!selected) return;
+    setBusy("apply");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.applyChangeEvent(selected.id);
+      setNote(
+        result.flipped_claim_ids.length
+          ? `Deterministic apply moved ${result.flipped_claim_ids.length} verified claim(s) to needs_review: ${result.flipped_claim_ids
+              .map((id) => `#${id}`)
+              .join(", ")}. Nothing was verified or published.`
+          : "Nothing to flip: the report raised no affected verified claim, or it was already applied.",
+      );
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the report could not be applied");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const canInvestigate = selected?.status === "pending_confirmation";
+  const canApply =
+    Boolean(selected?.impact_report) && (selected?.affected_claim_ids ?? []).length === 0;
+
+  const actionHint = !selected
+    ? ""
+    : selected.status === "pending_confirmation"
+      ? "The pairing was confirmed at upload; running the agent only writes a report."
+      : canApply
+        ? "Recommendations only — applying is the deterministic service, and it moves verified claims to needs_review."
+        : selected.status === "resolved"
+          ? "Every affected claim was decided again, so this event is resolved."
+          : selected.status === "report_ready"
+            ? "Applied. Re-decide the affected claims in Evidence Intelligence to resolve the event."
+            : "The investigation is running.";
 
   return (
     <main className="min-h-screen bg-slate-950 px-8 py-10 text-slate-100">
@@ -316,6 +399,34 @@ export default function ChangeImpactCenter() {
               ))}
             </ul>
           )}
+          {selected ? (
+            <div className="mt-4 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null || !canInvestigate}
+                  onClick={() => void investigate()}
+                  className="rounded border border-emerald-600/60 px-3 py-1 text-sm text-emerald-300 disabled:opacity-40"
+                >
+                  {busy === "investigate" ? "Investigating…" : "Run investigation"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null || !canApply}
+                  onClick={() => void applyReport()}
+                  className="rounded border border-violet-600/60 px-3 py-1 text-sm text-violet-200 disabled:opacity-40"
+                >
+                  {busy === "apply" ? "Applying…" : "Apply impact report"}
+                </button>
+                <span className="text-xs text-slate-500">{actionHint}</span>
+              </div>
+              {note ? (
+                <p className="rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  {note}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </section>
 
         {selected ? (
@@ -338,17 +449,26 @@ export default function ChangeImpactCenter() {
                 </div>
               ) : (
                 <p className="mt-2 text-sm text-slate-400">
-                  No report is persisted for this event yet.
+                  No report yet — run the investigation above; a report changes nothing until you
+                  apply it.
                 </p>
               )}
               {selected.affected_claim_ids.length ? (
-                <p className="mt-4 text-xs text-slate-400">
-                  Affected claims stamped by the deterministic flip:{" "}
-                  {selected.affected_claim_ids.join(", ")} ·{" "}
+                <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  <span>Affected claims stamped by the deterministic flip:</span>
+                  {selected.affected_claim_ids.map((id) => (
+                    <Link
+                      key={id}
+                      className="rounded border border-violet-500/60 px-2 py-0.5 font-mono text-violet-200"
+                      href={`/evidence?claim=${id}`}
+                    >
+                      #{id}
+                    </Link>
+                  ))}
                   <Link className="text-emerald-300" href="/evidence">
                     re-decide them in Evidence Intelligence
                   </Link>
-                </p>
+                </div>
               ) : null}
             </section>
           </>

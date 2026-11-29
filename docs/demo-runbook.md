@@ -2,7 +2,7 @@
 
 The operator story from `specs/overview.md` (Storyline) as a runbook: exact upload order, the operator path screen by screen, the publish gate, the buyer beat, and the change-impact beat.
 
-**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`) and the Next.js app covers all four experiences: `/` (product card, processing strip, Ask box, the published passport's QR), `/evidence` (the Reconciliation and Calculation panels — claim-vs-claim classifications, the five approval actions, the calculation table, `Recalculate` and a human `Accept`), `/change`, `/research`, and the public buyer page `/passport/{public_id}` (verified values, X-Ray, its own QR for printing and handing on). The one operator action still missing is a publish button — §11 item 1. Every "click" below therefore has **two columns**: the screen it will be (per `specs/frontend-specification.md`) and the call that performs it **today**.
+**Read this first — status of the UI (2026-11-28).** The backend spine is live (FastAPI `:8000`) and the Next.js app covers all four experiences: `/` (product card, processing strip, Ask box, the published passport's QR), `/evidence` (the Reconciliation and Calculation panels — claim-vs-claim classifications, the five approval actions, the calculation table, `Recalculate` and a human `Accept`), `/change`, `/research`, and the public buyer page `/passport/{public_id}` (verified values, X-Ray, its own QR for printing and handing on). Publish now has a button (`/evidence`, *Publish readiness*, D-046), as do investigate and apply (`/change`, D-044). Every "click" below therefore shows the screen it happens on (per `specs/frontend-specification.md`) and the equivalent call; the screen gaps that remain are listed in §11.
 
 Everything is written to run from the **repository root** so that `DATABASE_PATH=data/db.sqlite` resolves to the same file for the seed, the server and the ad-hoc snippets.
 
@@ -149,7 +149,7 @@ curl -sS -X POST localhost:8000/api/claim-conflicts/<conflict_id>/resolve -H 'co
   -d '{"approved_claim_id":<1.42 id>,"rejected_claim_ids":[<1.24 id>],"operator_reason":"spec sheet p.1 states 1.42 kg","actor":"operator"}'
 ```
 
-**5.3 Publish.**
+**5.3 Publish.** In the UI, press **Publish passport** in the *Publish readiness* header on `/evidence` — it is disabled while the gate would refuse, and the calls below are the same action.
 
 ```bash
 curl -sS -X POST localhost:8000/api/products/1/passport/publish -H 'content-type: application/json' -d '{"actor":"operator"}'
@@ -212,33 +212,17 @@ curl -sS -X POST localhost:8000/api/products/1/process
 curl -s "localhost:8000/api/change-events?product_id=1"
 ```
 
-**7.2 Run the agent.** There is no HTTP route for this yet, so run it in a second shell (read-only tools, budget 4 of a maximum 6):
+**7.2 Run the agent and apply its report (D-044).** Two human-triggered calls: the first is the agent (read-only, budget 4 of a maximum 6), the second is the deterministic service. They are separate on purpose — no single request lets agent output mutate claim state:
 
 ```bash
-cd /Applications/AIForgeIQ
-DATABASE_PATH=data/db.sqlite UPLOAD_DIR=data/uploads uv run --project backend python - <<'PY'
-from backend.app.agent.graph import run_investigation
-from backend.app.change_impact import apply_impact_report
-from backend.app.config import Settings
-from backend.app.db import make_engine, make_session_factory
+curl -sS -X POST localhost:8000/api/change-events/1/investigate
+# {"change_event_id":1,"status":"report_ready","agent_run":{"id":1,"iterations_used":4,"outcome":"report_ready","llm_profile":"mock"}}
 
-EVENT_ID = 1                       # change_event_id from the pairing response
-sessions = make_session_factory(make_engine(Settings(_env_file=None).database_path))
-
-session = sessions()
-try:
-    run = run_investigation(session, EVENT_ID)   # agent: reads + one report write
-    print("investigation:", run.iterations_used, run.outcome)
-finally:
-    session.close()
-
-session = sessions()
-try:
-    print("flipped:", apply_impact_report(session, EVENT_ID))   # deterministic service, not the agent
-finally:
-    session.close()
-PY
+curl -sS -X POST localhost:8000/api/change-events/1/apply
+# {"change_event_id":1,"status":"report_ready","flipped_claim_ids":[22,24],"affected_claim_ids":[22,24]}
 ```
+
+The same two calls are the buttons on `/change` (*Run investigation*, then *Apply impact report*). A second `investigate` answers `409` (the event is already `report_ready`); a second `apply` returns `flipped_claim_ids: []`. Neither call approves, verifies or publishes.
 
 **7.3 What the report says.** Read it before narrating:
 
@@ -313,7 +297,6 @@ Nothing in Acts 1–8 depends on OpenRouter or Jev; the whole story survives wit
 
 ## 11. Known gaps at the time of writing
 
-1. **The operator UI stops short of publication.** `/` (workspace), `/change`, `/passport/{id}` and `/evidence` all exist; `/evidence` carries the claim approvals and the Reconciliation/Calculation actions, but **no page has a publish button** (`POST /api/products/1/passport/publish`) and there is no publish-as-agent demo affordance.
-2. **No HTTP trigger for the agent or the flip.** `run_investigation` / `apply_impact_report` are Python-only (§7.2). A `POST /api/change-events/{id}/investigate` belongs in the API before the demo is driven from the UI.
-3. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).
-4. **Lot-table shape is matched, not general.** The reader recognises a `Numéro de lot` header followed by `lot id` / `%` / `kg CO2e/kg` triplets with two-digit-four-digit lot ids; a differently shaped per-lot table would need its own pattern (D-025).
+1. **Two operator actions still have no screen control.** `/evidence` carries the claim approvals, the Reconciliation/Calculation actions and the **publish button** (D-046); `/change` carries *Run investigation* and *Apply impact report* (D-044). Still API-only: **document upload** (with the version-confirmation flow) and **manual claim entry** — the degraded-mode path — so those two beats stay in the `curl` column.
+2. **Mock product webpage missing** — the corpus has no `seed/mock-site/amb-230.html`; the demo uploads seven documents, not eight (D-024).
+3. **Lot-table shape is matched, not general.** The reader recognises a `Numéro de lot` header followed by `lot id` / `%` / `kg CO2e/kg` triplets with two-digit-four-digit lot ids; a differently shaped per-lot table would need its own pattern (D-025).
