@@ -1584,6 +1584,30 @@ Three properties are deliberate:
 
 **Not verified here.** The failure branch has not run against AWS — that would mean shipping a deliberately broken build to production. Its first real firing is the evidence to append above.
 
+## D-103 — The passport shell resolves its id from the path too, and never idles on a loading state
+
+**Date:** 2026-11-29. **Fixes:** every QR/printed-passport URL `/passport/<public_id>` rendering "Loading the published passport…" forever. **Relates to:** D-070 item 4, `specs/frontend-specification.md` (`/passport`).
+
+**Problem.** The CloudFront Function is a *viewer-request* rewrite: it changes the request sent to S3, and the browser's own URL keeps `/passport/<id>` with no query string. The shell resolved the id only through `useSearchParams()`, which reads the browser's URL, so it found none — and the load effect's `if (!publicId) return;` left `loading` at `true`, so a scanned code sat on the loading screen indefinitely. The e2e suite visits `/passport?public_id=…` directly, which is why it stayed green while a real phone could not read a passport.
+
+Reproduced on `https://d3shv1r8etvbar.cloudfront.net/passport/not-a-real-public-id`: `location.pathname` `/passport/not-a-real-public-id`, `location.search` `""`, page text `Loading the published passport…` after 8 s, and no `/api/passport` request in the network log.
+
+**Decision.** `publicIdFromLocation(queryId)` prefers `?public_id=`, then the address bar's own query (so a first client effect that runs before `useSearchParams` catches up cannot call the id missing), then the last path segment of `/passport/<id>` (rejecting the export's own `index.html`). With no id resolvable the page shows its existing "not published, or was never issued" message instead of spinning: a bare shell is a broken link, and the loading state must never outlive a request that will not be made. QR codes and printed passports need no re-issue — they already encode the path form that now works.
+
+**Evidence.** The export (`NEXT_PUBLIC_API_BASE=/`, no `localhost:8000` in `out/`) served by a throwaway static server applying the same rewrite rules as `scripts/cloudfront_passport_rewrite.js`, with `/api/*` proxied to the distribution so the browser stays same-origin:
+
+| URL | Result |
+| --- | --- |
+| `/passport/not-a-real-public-id` | fetch `GET /api/passport/not-a-real-public-id` (404) → "This passport link is not published, or was never issued." — previously: loading, forever |
+| `/passport/?public_id=not-a-real-public-id` | same message (unchanged) |
+| `/passport/` | same message — previously: loading, forever |
+
+`npm run lint` clean; `npm run build` clean (Next 15.5.29, 8 static pages).
+
+**Automated coverage.** The path form is now a test, not a manual step. The Playwright suite's origin is a test-only reverse proxy (`frontend/e2e/support/passport-rewrite-proxy.mjs`) that applies the function's passport rule to the origin request and forwards everything else — so `page.goto("/passport/<id>")` is a real document load, the address bar keeps the path form, and the page must resolve its id from it. `passport.spec.ts` asserts both directions: a scanned code renders the published passport (heading, manufacturer, its own QR image), and an unknown path id reports "not published" instead of waiting. Mocking the document with `page.route()` was tried first and rejected: Chrome classifies a synthesized response as a public address space, so the page's fetch to the loopback API is refused before it is sent — the harness has to rewrite the request, as the edge does. `next dev` moved to `:3105` behind the proxy on `:3100`, which keeps the backend's CORS allow-list (built from `PUBLIC_BASE_URL`) naming one origin. Full suite: 13 passed, 1 skipped (`npx playwright test`).
+
+**Not verified here.** The live distribution still serves the pre-fix bundle, so a real-phone scan remains broken until the next `Deploy`; the fix and its test run against a local origin applying the same rewrite, not through CloudFront itself, and the proxy deliberately does not emulate the function's directory-index rule (`next dev` serves those routes itself).
+
 ## D-104 — Every claim and every conflict says which passport block it belongs to
 
 **Date:** 2026-11-29. **Fixes:** the operator could read `/evidence` as a flat list of field keys — `manufacturer`, `product_identifier`, `alloy` — with no way to tell which part of the passport a value feeds, and the conflicts panel identified a competitor by its field key alone. **Relates to:** `specs/frontend-specification.md` (`/evidence`), D-039.

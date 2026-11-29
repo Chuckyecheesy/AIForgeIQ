@@ -261,6 +261,37 @@ function FieldRow({ field, entry, disclosure }: { field: string; entry: Passport
   );
 }
 
+/**
+ * The public id from the address bar, in either form the passport is reached.
+ *
+ * Internal links and local development use `?public_id=<id>`. A QR code, a
+ * printed passport and the projection's own `qr_target` use `/passport/<id>`,
+ * and the CloudFront Function rewrites that only for the *origin* request — so
+ * when a scanned code hydrates this shell the browser's own URL still has the
+ * path form and no query string at all (D-070). Reading the query alone left
+ * every scanned code on the loading state forever.
+ */
+function publicIdFromLocation(queryId: string | null): string | undefined {
+  if (queryId) return queryId;
+  if (typeof window === "undefined") return undefined;
+  // The query is read from the address bar too: `useSearchParams` can still be
+  // empty on the first client effect, and the id must not be called missing
+  // merely because hydration has not caught up.
+  const fromQuery = new URLSearchParams(window.location.search).get("public_id");
+  if (fromQuery) return fromQuery;
+  const match = window.location.pathname.match(/^\/passport\/([^/]+)\/?$/);
+  if (!match) return undefined;
+  let segment = match[1];
+  try {
+    segment = decodeURIComponent(segment);
+  } catch {
+    // A malformed escape is not an id; the request answers 404 for it.
+  }
+  // The static export's own file name is the shell, not a passport id.
+  if (!segment || segment === "index.html" || segment === "index") return undefined;
+  return segment;
+}
+
 function LoadingState() {
   return (
     <main className="min-h-screen bg-slate-950 px-6 py-12 text-slate-300">
@@ -277,20 +308,28 @@ function BuyerPassport() {
 
   // Static shell plus one public fetch — never a server-side internal call.
   //
-  // The id arrives as `?public_id=<id>`: a static export cannot emit one page
-  // per id, so `/passport/<id>` is rewritten to this query form by a CloudFront
-  // Function and printed QR codes keep their path form (D-070).
+  // A static export cannot emit one page per id, so the same shell is reached as
+  // `/passport/?public_id=<id>` (internal links) and as `/passport/<id>` (QR
+  // codes, printed passports, `qr_target`); the id is resolved from both.
   const searchParams = useSearchParams();
-  const publicId = searchParams.get("public_id") ?? undefined;
+  const queryId = searchParams.get("public_id");
 
   useEffect(() => {
-    if (!publicId) return;
+    const publicId = publicIdFromLocation(queryId);
+    if (!publicId) {
+      // A bare shell is a broken link, not something to wait on: the loading
+      // state must never outlive a request that will not be made.
+      setError("This passport link is not published, or was never issued.");
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     const load = async () => {
       try {
-        const response = await fetch(`${API_BASE}/api/passport/${publicId}`, {
-          cache: "no-store",
-        });
+        const response = await fetch(
+          `${API_BASE}/api/passport/${encodeURIComponent(publicId)}`,
+          { cache: "no-store" },
+        );
         if (cancelled) return;
         if (response.status === 404) {
           setError("This passport link is not published, or was never issued.");
@@ -311,7 +350,7 @@ function BuyerPassport() {
     return () => {
       cancelled = true;
     };
-  }, [publicId]);
+  }, [queryId]);
 
   if (loading) {
     return <LoadingState />;
