@@ -1497,3 +1497,5 @@ AccessDeniedException … not authorized to perform: s3:GetObject on resource:
 **Fix.** The `deploy/*` statement grants `s3:PutObject` **and** `s3:GetObject`. Nothing else widened: the web bucket, the invalidation scope and the two function ARNs are unchanged.
 
 **Evidence.** Run 46274053175: `preconditions: success`, **`frontend → S3 + CloudFront: success`** (the export with the same-origin API base and the inlined Supabase values is live), `packages → Lambda: failure` on the `s3:GetObject` denial above. The claims probe (`v1.0-oidc-claims`) is a temporary branch and gets deleted once the Lambda job is green.
+
+**Outcome.** Run 46274719904 (`Deploy`, `target=all`, ref `main`) is green: `preconditions: success`, `packages → Lambda: success`, `frontend → S3 + CloudFront: success`. Both functions were replaced — `CodeSize` 63,992,925 (api) and 78,714,242 (ingest) — and the job's post-deploy smoke test read `{"status":"ok"}` from `/api/health` on the distribution domain. The `v1.0-oidc-claims` probe branch is deleted; main's `deploy.yml` carries only `guard`, `frontend` and `lambdas`.
