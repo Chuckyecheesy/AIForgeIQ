@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app import tenancy
-from backend.app.models import ChangeEvent, Document, DocumentVersion
+from backend.app.models import ChangeEvent, Document, DocumentVersion, Product
 from backend.app.review import ReviewError
 
 router = APIRouter()
@@ -91,8 +91,17 @@ def _store_version(
     version_no: int,
     sha256: str,
 ) -> DocumentVersion:
+    # The tenant is denormalized onto the version because the uniqueness rule is
+    # per tenant and a constraint can only see its own row (D-075).
+    manufacturer_id = None
+    if document.product_id is not None:
+        owner = db.scalar(
+            select(Product.manufacturer_id).where(Product.id == int(document.product_id))
+        )
+        manufacturer_id = int(owner) if owner is not None else None
     version = DocumentVersion(
         document_id=document.id,
+        manufacturer_id=manufacturer_id,
         version_no=version_no,
         sha256=sha256,
         storage_key="",

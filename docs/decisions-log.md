@@ -1087,3 +1087,26 @@ The card labels use the same humanised field names as the value rows, with acron
 **Evidence:** `uv run pytest -q` → 306 passed, 1 skipped; Postgres run (`TEST_POSTGRES_URL`) → 15 passed; `bash scripts/demo.sh` → DEMO: PASS; `uv run ruff check .` clean; fresh SQLite `alembic upgrade head` → 21 tables with both cycle FKs.
 
 **Docs/specs:** `docs/supabase-setup.md` §10 (password rotation), `specs/database-schema.md`.
+
+## D-075 — `document_versions.sha256` is unique per tenant, not globally
+
+**Date:** 2026-11-29. **Closes the last schema blocker for a second tenant.** V0's rule — "same bytes = same version" — was global, so the first manufacturer to upload a supplier certificate made that file un-uploadable for every other tenant, and the insert failed as a database error rather than a clean answer.
+
+**Design:** a unique constraint can only see its own row, and the tenant is two joins away (`documents → products → manufacturers`). So the tenant is **denormalized** onto `document_versions.manufacturer_id` (nullable FK), set by the two paths that create versions — the upload route and the research service — from the owning product. The constraint becomes `UNIQUE (manufacturer_id, sha256)`; the global unique on `sha256` is dropped. This is the same denormalization the brief already anticipated for row-level security.
+
+Unowned documents (V0 demo noise, `product_id` NULL) have a NULL tenant and therefore sit outside the constraint. Only the unscoped demo principal can create one; a scoped upload requires a product, so anything a real tenant creates carries its tenant.
+
+**Migration `0004_tenant_scoped_sha256`:** adds the column, backfills existing rows through the join, drops `document_versions_sha256_key`, adds `fk_document_versions_manufacturer_id` and `uq_document_versions_tenant_sha256`. Postgres does this in place; SQLite cannot drop a table-level UNIQUE, so it uses one `batch_alter_table` rebuild with the pre-change shape as `copy_from` (omitting the old uniqueness is what removes it). Downgrade restores the global rule and fails loudly if cross-tenant duplicates exist rather than deleting data.
+
+**Application change:** the duplicate check in `POST /api/documents/upload` was already tenant-scoped for a scoped caller; what was missing was the database agreeing, so a legitimate second-tenant upload returned a 500 from `IntegrityError`.
+
+**Evidence:**
+- SQLite: fresh `alembic upgrade head` → `document_versions` carries `manufacturer_id`, `uq_document_versions_tenant_sha256`, `fk_document_versions_manufacturer_id`; `alembic check` clean.
+- Postgres: head `0004_tenant_scoped_sha256`, `document_versions_sha256_key` gone, the new unique and FK present; `alembic check` clean.
+- `tests/test_v11b_tenant_sha256.py` (3): two tenants store the same bytes and get different documents; one tenant's repeat upload answers `already_ingested` with one version stored; the database itself refuses the same-tenant duplicate and accepts the other tenant's copy.
+- `tests/test_models_schema.py::test_document_version_sha256_is_unique_per_tenant` replaces the global-uniqueness assertion.
+- `uv run pytest -q` → **309 passed, 1 skipped**; Postgres run (`TEST_POSTGRES_URL`) → **18 passed**; `bash scripts/demo.sh` → DEMO: PASS; `uv run ruff check .` clean.
+
+**Still open for the V1.1b gate:** tenant-prefixed S3 object keys, per-tenant vector namespaces, `TENANCY_MODE=enforced` as the deployed default, frontend sign-in.
+
+**Docs/specs:** `specs/database-schema.md` §document_versions, `AGENTS.md` V1.1 row.

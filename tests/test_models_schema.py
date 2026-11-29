@@ -75,6 +75,7 @@ EXPECTED_COLUMNS = {
     "document_versions": {
         "id",
         "document_id",
+        "manufacturer_id",
         "version_no",
         "sha256",
         "storage_key",
@@ -366,13 +367,21 @@ def test_part_number_is_unique(schema_engine):
         )
 
 
-def test_document_version_sha256_is_unique(schema_engine):
-    manufacturer_id = _manufacturer_id(schema_engine)
+def test_document_version_sha256_is_unique_per_tenant(schema_engine):
+    """One manufacturer may not hold the same bytes twice; another may (D-075)."""
+    first = _manufacturer_id(schema_engine)
+    _insert(schema_engine, "manufacturers", name="Second Tenant Ltd")
+    second = _scalar(
+        schema_engine, "SELECT id FROM manufacturers WHERE name = 'Second Tenant Ltd'"
+    )
     document_id = _document_id(schema_engine, "Fiche technique 6061-T6")
+    other_document_id = _document_id(schema_engine, "Certificate of analysis")
+
     _insert(
         schema_engine,
         "document_versions",
         document_id=document_id,
+        manufacturer_id=first,
         sha256="a" * 64,
         storage_key="v1_fiche.pdf",
     )
@@ -381,9 +390,19 @@ def test_document_version_sha256_is_unique(schema_engine):
             schema_engine,
             "document_versions",
             document_id=document_id,
+            manufacturer_id=first,
             sha256="a" * 64,
             storage_key="v1_fiche_copy.pdf",
         )
+
+    _insert(
+        schema_engine,
+        "document_versions",
+        document_id=other_document_id,
+        manufacturer_id=second,
+        sha256="a" * 64,
+        storage_key="v1_other_tenant.pdf",
+    )
 
 
 def test_document_version_version_no_defaults_to_one(schema_engine):
