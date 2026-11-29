@@ -30,6 +30,8 @@ if grep -rIl "localhost:8000" frontend/out >/dev/null 2>&1; then
   exit 1
 fi
 
+# A CI runner has no ~/Downloads, and `zip` fails if the directory is absent.
+mkdir -p "$(dirname "$ZIP")"
 rm -f "$ZIP"
 # Entries keep the `frontend/out/...` prefix: the CloudShell sync step unzips the
 # archive and copies `frontend/out/` to the bucket, which is what §7 documents.
