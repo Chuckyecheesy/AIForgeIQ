@@ -565,3 +565,11 @@ The card labels use the same humanised field names as the value rows, with acron
 
 **Result (2026-11-28):** `cd backend && uv run pytest` → **213 passed**; `uv run ruff check .` clean.
 **Date:** 2026-11-28. **Supersedes:** the optional-enhancement half of D-003/D-010, the Jev rung of D-004, and the Jev clauses of D-013.
+
+## D-043 — Keep document version numbers out of the workspace summary table
+
+**Date:** 2026-11-28.
+
+**Decision:** The Knowledge Workspace processing table omits the `v1`/`v2` column. It is a summary of document processing state, where the per-version ingest status already communicates what needs attention. Version numbers and lineage remain stored and visible in evidence provenance, document detail, and change-impact views, where they explain which source or revision is involved. This changes presentation only; version detection, immutable version rows, and change events are unchanged.
+
+**Rationale:** A first-upload label such as `v1` does not add useful context in the initial processing summary and can read like a product release number. Operators can inspect version lineage where it matters for tracing or comparing revisions.

@@ -6,7 +6,7 @@ Port `:3000`. Provenance-first: no claim, conflict, or gap renders without its s
 
 ### `/` — Knowledge Workspace (operator)
 - Product overview card (AMB-230/LH-SB-0230, manufacturer address, 10. upload target product selector).
-- Document library: table of documents with classifier tags (`doc_type`, `language`, `relevance`), version badge (v1/v2+), sha256 short, upload date; noise/privacy_blocked rows visible with parked reason (never silent).
+- Document library: table of documents with classifier tags (`doc_type`, `language`, `relevance`), sha256 short, upload date; noise/privacy_blocked rows visible with parked reason (never silent). Per-document version numbers remain in stored provenance and version detail/change views, but are omitted from this summary table.
 - **Processing activity strip:** live polling (`GET /api/documents`) per-version `ingest_status` badges: `queued → parsing → extracting → linking → complete|failed|unparseable|parked` (error surface inline); `provider_status` (active `llm`/`judge` profiles) surfaced at the edge of this strip from `GET /api/dashboard` — it reports the profiles that are answering, not the ones requested.
 - **Ask box (optional grounded answer, R16):** free-text question → `POST /api/ask` → answer text + evidence citation chips linking to the cited evidence units (drill into `/evidence`). With `LLM_PROFILE=off` the box renders the retrieval-only **search parity** view (evidence results, no answer). Cut-first under deadline pressure.
 - Upload panel (drag + file input + keyboard path); relevant version-confirmation modal when a potential new version of an existing document is detected ("already ingested" and "needs confirmation" flows inline).
