@@ -46,6 +46,17 @@ AT-019 is demonstrated locally ahead of the cloud phases it belongs to (D-057, D
 - **Commands of record:** `uv run pytest` → 264 passed; `uv run ruff check .` → clean; `scripts/demo.sh` → DEMO: PASS.
 - **Still open for V1.0:** the lease is a SQLite-friendly conditional update rather than a Postgres row lock, and a retried agent attempt replans from the start instead of resuming a half-finished loop. A lost lease can duplicate a claim set on ingestion; neither is a correctness problem for evidence, but both are revisit items once the database moves.
 
+## V1.1a progress (2026-11-29) — scoping spine, not yet the gate
+
+AT-017 is **not** satisfied yet. This records what the first increment proved locally, with SQLite, no provider and no AWS (D-060).
+
+- **Principal:** `backend/app/tenancy.py` resolves the caller from `request.app.state.principal_resolver` (the seam a provider session plugs into) or, with `TENANCY_MODE=demo` and no provider, from the single seeded manufacturer. No client-supplied value participates. `TENANCY_MODE=enforced` answers `401` without a resolved principal.
+- **404, not 403:** a not-yours product, claim, claim-evidence unit, document, evidence unit or conflict is indistinguishable from a missing one.
+- **Roles:** `manufacturer-admin` publishes; `reviewer` decides/assesses/defers/resolves/recalculates/ingests; `read-only` reads. Checked on the server in each mutating route.
+- **Scoped:** product read/preview/publish/recalculate, product claims, manual claims, the seven claim decisions plus evidence assessment, conflicts (resolve + list), approval records, claim evidence, the evidence picker, documents list/upload/version confirmation, `POST /process`. Scoped uploads must name an owned product and the duplicate-hash check is tenant-filtered.
+- **Still unscoped (AT-017 open):** change events and investigate, calculations listing, reconciliation, research, `POST /api/search` and `POST /api/ask` (the BM25/vector indexes are rebuilt globally — the largest hole), dashboard summary, version history/download, agent tool reads, and S3 key partitioning. `GET /api/passport/{public_id}` stays token-only by design.
+- **Evidence:** `tests/test_v11_tenancy.py` (8 tests, two seeded tenants, resolver-injected principals) plus the unchanged V0 suite and `scripts/demo.sh`.
+
 ## V0→V1 migration note
 
 The V0 codebase keeps provider (LLMProvider and Reranker JSIs), storage (UPLOAD_DIR abstraction), and database (SQLAlchemy models) boundaries that permit this migration without re-architecture: the same claim/evidence/change_event/passport schema moves to Postgres; the same litigation secrets remain env-provided; business logic never assumes local paths beyond `UPLOAD_DIR`. No V1 code is to be written during the hackathon window.

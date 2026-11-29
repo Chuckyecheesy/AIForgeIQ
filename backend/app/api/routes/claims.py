@@ -13,8 +13,13 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from backend.app import tenancy
 from backend.app.models import Claim, ClaimEvidence, Document, DocumentVersion, Evidence
-from backend.app.review import EXTERNAL_RESEARCH_DOC_TYPE, has_document_conflict
+from backend.app.review import (
+    EXTERNAL_RESEARCH_DOC_TYPE,
+    ReviewError,
+    has_document_conflict,
+)
 
 router = APIRouter()
 
@@ -172,13 +177,23 @@ def pick_product_evidence(
     """
     session: Session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
         statement = (
             select(Evidence, DocumentVersion, Document)
             .join(DocumentVersion, Evidence.document_version_id == DocumentVersion.id)
             .join(Document, DocumentVersion.document_id == Document.id)
         )
         if product_id is not None:
+            # Another tenant's product is a 404, not an empty list.
+            try:
+                tenancy.owned_product(session, principal, product_id)
+            except ReviewError as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
             statement = statement.where(Document.product_id == int(product_id))
+        elif principal.scoped:
+            statement = statement.where(
+                Document.product_id.in_(tenancy.product_ids_for(principal))
+            )
         needle = q.strip()
         if needle:
             statement = statement.where(Evidence.text.ilike(f"%{needle}%"))
@@ -226,6 +241,12 @@ def list_claims(
     """
     session: Session = request.app.state.session_factory()
     try:
+        try:
+            tenancy.owned_product(
+                session, tenancy.get_principal(request, session), product_id
+            )
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         statement = select(Claim).where(Claim.product_id == product_id)
         if field_key:
             statement = statement.where(Claim.field_key == field_key)
@@ -268,9 +289,12 @@ def list_claims(
 def claim_evidence(request: Request, claim_id: int):
     session: Session = request.app.state.session_factory()
     try:
-        claim = session.get(Claim, claim_id)
-        if claim is None:
-            return JSONResponse({"detail": "claim not found"}, status_code=404)
+        try:
+            claim = tenancy.owned_claim(
+                session, tenancy.get_principal(request, session), claim_id
+            )
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
         rows = session.execute(
             select(ClaimEvidence, Evidence, Document, DocumentVersion)

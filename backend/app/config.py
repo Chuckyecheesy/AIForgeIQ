@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     jobs_poll_seconds: float = 0.1
     jobs_max_attempts: int = 3
     jobs_lease_seconds: int = 1800
+    # V1.1a tenancy (D-060). `demo` resolves the single seeded tenant and leaves
+    # V0 behaviour unchanged; `enforced` refuses requests without a resolved
+    # principal, which is what V1.1b turns on once a provider is chosen.
+    tenancy_mode: Literal["demo", "enforced"] = "demo"
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"

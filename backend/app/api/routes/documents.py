@@ -8,7 +8,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app import tenancy
 from backend.app.models import ChangeEvent, Document, DocumentVersion
+from backend.app.review import ReviewError
 
 router = APIRouter()
 
@@ -120,10 +122,33 @@ async def upload_document(
 ):
     payload = await file.read()
     sha256 = hashlib.sha256(payload).hexdigest()
+    principal = tenancy.get_principal(request, db)
+    try:
+        tenancy.require_write(principal)
+    except ReviewError as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
-    existing = db.scalars(
-        select(DocumentVersion).where(DocumentVersion.sha256 == sha256)
-    ).first()
+    # Uploads land in one tenant's corpus: the product must be theirs, and a
+    # scoped caller must name one (an unowned document could belong to nobody).
+    if product_id is not None:
+        try:
+            tenancy.owned_product(db, principal, product_id)
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    elif principal.scoped:
+        return JSONResponse(
+            {"detail": "product_id is required: uploads belong to a product"},
+            status_code=400,
+        )
+
+    duplicate = select(DocumentVersion).where(DocumentVersion.sha256 == sha256)
+    if principal.scoped:
+        # Never answer "already ingested" for another tenant's file: that would
+        # confirm their corpus exists.
+        duplicate = duplicate.join(
+            Document, Document.id == DocumentVersion.document_id
+        ).where(Document.product_id.in_(tenancy.product_ids_for(principal)))
+    existing = db.scalars(duplicate).first()
     if existing is not None:
         return JSONResponse({"result": "already_ingested"}, status_code=200)
 
@@ -132,9 +157,12 @@ async def upload_document(
 
     # A human confirms the version pairing; nothing is merged silently (R2).
     if confirm_as_new_version and same_logical_document_id is not None:
-        document = db.get(Document, int(same_logical_document_id))
-        if document is None:
-            return JSONResponse({"detail": "document not found"}, status_code=404)
+        try:
+            document = tenancy.owned_document(
+                db, principal, int(same_logical_document_id)
+            )
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         latest = db.scalars(
             select(DocumentVersion)
             .where(DocumentVersion.document_id == document.id)
@@ -192,8 +220,14 @@ async def upload_document(
 
 
 @router.get("/api/documents")
-def list_documents(db: Session = Depends(get_db)):
-    documents = db.scalars(select(Document).order_by(Document.id)).all()
+def list_documents(request: Request, db: Session = Depends(get_db)):
+    principal = tenancy.get_principal(request, db)
+    statement = select(Document).order_by(Document.id)
+    if principal.scoped:
+        statement = statement.where(
+            Document.product_id.in_(tenancy.product_ids_for(principal))
+        )
+    documents = db.scalars(statement).all()
     return {
         "documents": [
             {

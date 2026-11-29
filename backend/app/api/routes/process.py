@@ -19,8 +19,10 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
+from backend.app import tenancy
 from backend.app.jobs import enqueue_ingest
 from backend.app.models import Document, DocumentVersion
+from backend.app.review import ReviewError
 
 router = APIRouter()
 
@@ -30,6 +32,12 @@ def process_product(request: Request, product_id: int = PathParam(...)):
     settings = request.app.state.settings
     session = request.app.state.session_factory()
     try:
+        try:
+            tenancy.product_for_write(
+                session, tenancy.get_principal(request, session), product_id
+            )
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         versions = session.scalars(
             select(DocumentVersion)
             .join(Document, Document.id == DocumentVersion.document_id)

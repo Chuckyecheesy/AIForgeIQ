@@ -14,8 +14,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from backend.app import review
-from backend.app.models import ClaimConflict, Product
+from backend.app import review, tenancy
+from backend.app.models import ClaimConflict
 
 router = APIRouter()
 
@@ -57,18 +57,26 @@ def _error(exc: review.ReviewError) -> JSONResponse:
     return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
-def _product_or_error(session, product_id: int):
-    product = session.get(Product, product_id)
-    if product is None:
-        raise review.ReviewError(404, "product not found")
-    return product
+def _product_or_error(request, session, product_id: int):
+    """Product lookup scoped to the caller's tenant (404 when it is not theirs)."""
+    principal = tenancy.get_principal(request, session)
+    return tenancy.owned_product(session, principal, product_id)
+
+
+def _claim_for_write(request, session, claim_id: int):
+    """Tenant-scoped claim lookup plus the reviewer/admin role check."""
+    return tenancy.claim_for_write(
+        session, tenancy.get_principal(request, session), claim_id
+    )
 
 
 @router.post("/api/claims", status_code=201)
 def create_manual_claim(request: Request, body: ManualClaimRequest):
     session = request.app.state.session_factory()
     try:
-        product = _product_or_error(session, body.product_id)
+        principal = tenancy.get_principal(request, session)
+        tenancy.require_write(principal)
+        product = tenancy.owned_product(session, principal, body.product_id)
         claim = review.manual_entry(
             session,
             product=product,
@@ -91,6 +99,7 @@ def approve_claim(request: Request, claim_id: int, body: ActionRequest | None = 
     try:
         actor = body.actor if body is not None else None
         human_name = body.human_name if body is not None else None
+        _claim_for_write(request, session, claim_id)
         claim = review.approve_claim(session, claim_id, actor=actor, human_name=human_name)
         return JSONResponse(review.serialize_claim(session, claim))
     except review.ReviewError as exc:
@@ -106,6 +115,7 @@ def reject_claim(request: Request, claim_id: int, body: ActionRequest | None = N
         actor = body.actor if body is not None else None
         reason = body.reason if body is not None else None
         human_name = body.human_name if body is not None else None
+        _claim_for_write(request, session, claim_id)
         claim = review.reject_claim(
             session, claim_id, reason, actor=actor, human_name=human_name
         )
@@ -125,6 +135,7 @@ def edit_claim(request: Request, claim_id: int, body: ActionRequest | None = Non
         human_name = body.human_name if body is not None else None
         evidence_ids = body.evidence_ids if body is not None else []
         evidence_scope = body.evidence_scope if body is not None else None
+        _claim_for_write(request, session, claim_id)
         claim = review.edit_claim(
             session,
             claim_id,
@@ -149,6 +160,7 @@ def override_claim(request: Request, claim_id: int, body: ActionRequest | None =
         value = body.value if body is not None else None
         human_name = body.human_name if body is not None else None
         reason = body.reason if body is not None else None
+        _claim_for_write(request, session, claim_id)
         claim = review.override_claim(
             session, claim_id, value, actor=actor, human_name=human_name, reason=reason
         )
@@ -166,6 +178,7 @@ def request_evidence(request: Request, claim_id: int, body: ActionRequest | None
         actor = body.actor if body is not None else None
         reason = body.reason if body is not None else None
         human_name = body.human_name if body is not None else None
+        _claim_for_write(request, session, claim_id)
         claim = review.request_evidence(
             session, claim_id, reason, actor=actor, human_name=human_name
         )
@@ -183,6 +196,7 @@ def defer_claim(request: Request, claim_id: int, body: ActionRequest | None = No
         actor = body.actor if body is not None else None
         reason = body.reason if body is not None else None
         human_name = body.human_name if body is not None else None
+        _claim_for_write(request, session, claim_id)
         claim = review.defer_claim(
             session, claim_id, reason, actor=actor, human_name=human_name
         )
@@ -202,6 +216,7 @@ def assess_claim_evidence(
 ):
     session = request.app.state.session_factory()
     try:
+        _claim_for_write(request, session, claim_id)
         link, claim = review.assess_claim_evidence(
             session,
             claim_id,
@@ -231,6 +246,9 @@ def resolve_conflict(
 ):
     session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
+        tenancy.require_write(principal)
+        tenancy.owned_conflict(session, principal, conflict_id)
         conflict = review.resolve_conflict(
             session,
             conflict_id,
@@ -266,9 +284,15 @@ def list_claim_conflicts(request: Request, product_id: int | None = None):
     """
     session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
         statement = select(ClaimConflict).where(ClaimConflict.resolved_at.is_(None))
         if product_id is not None:
+            tenancy.owned_product(session, principal, product_id)
             statement = statement.where(ClaimConflict.product_id == product_id)
+        elif principal.scoped:
+            statement = statement.where(
+                ClaimConflict.product_id.in_(tenancy.product_ids_for(principal))
+            )
         rows = session.scalars(statement.order_by(ClaimConflict.id)).all()
         return {
             "claim_conflicts": [
@@ -292,9 +316,15 @@ def list_approval_records(request: Request, product_id: int | None = None):
 
     session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
         statement = select(ApprovalRecord)
         if product_id is not None:
+            tenancy.owned_product(session, principal, product_id)
             statement = statement.where(ApprovalRecord.product_id == product_id)
+        elif principal.scoped:
+            statement = statement.where(
+                ApprovalRecord.product_id.in_(tenancy.product_ids_for(principal))
+            )
         rows = session.scalars(statement.order_by(ApprovalRecord.id)).all()
         return {
             "approval_records": [
@@ -328,7 +358,9 @@ def recalculate(request: Request, product_id: int):
 
     session = request.app.state.session_factory()
     try:
-        product = _product_or_error(session, product_id)
+        product = tenancy.product_for_write(
+            session, tenancy.get_principal(request, session), product_id
+        )
         created = recalculate_product(session, product.id)
         session.commit()
         return {
@@ -344,7 +376,7 @@ def recalculate(request: Request, product_id: int):
 def product_summary(request: Request, product_id: int):
     session = request.app.state.session_factory()
     try:
-        product = _product_or_error(session, product_id)
+        product = _product_or_error(request, session, product_id)
         summary = review.completeness_summary(session, product)
         return JSONResponse(
             {
@@ -366,7 +398,7 @@ def product_summary(request: Request, product_id: int):
 def passport_preview(request: Request, product_id: int):
     session = request.app.state.session_factory()
     try:
-        product = _product_or_error(session, product_id)
+        product = _product_or_error(request, session, product_id)
         preview = review.passport_preview(
             session, product, base_url=request.app.state.settings.public_base_url
         )
@@ -381,7 +413,9 @@ def passport_preview(request: Request, product_id: int):
 def publish_passport(request: Request, product_id: int, body: ActionRequest | None = None):
     session = request.app.state.session_factory()
     try:
-        product = _product_or_error(session, product_id)
+        product = tenancy.product_for_publish(
+            session, tenancy.get_principal(request, session), product_id
+        )
         actor = body.actor if body is not None else None
         row = review.publish_passport(
             session,
