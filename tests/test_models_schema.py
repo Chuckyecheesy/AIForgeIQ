@@ -312,6 +312,37 @@ def test_create_all_builds_full_spec_schema(schema_engine):
     assert tables == EXPECTED_TABLES
 
 
+def test_the_migration_keeps_the_cycle_foreign_keys_on_sqlite(tmp_path):
+    """SQLite cannot ALTER ADD CONSTRAINT, so the baseline attaches them inline.
+
+    Regression guard for the Postgres fix: the dialect branch must not quietly
+    drop these two constraints from the schema V0 databases are built from.
+    """
+    from sqlalchemy import create_engine, inspect
+
+    from backend.app.schema import upgrade_to_head
+
+    path = tmp_path / "fk-cycle.sqlite"
+    upgrade_to_head(str(path))
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        inspector = inspect(engine)
+        agent_fks = {
+            column
+            for fk in inspector.get_foreign_keys("agent_runs")
+            for column in fk["constrained_columns"]
+        }
+        approval_fks = {
+            column
+            for fk in inspector.get_foreign_keys("approval_records")
+            for column in fk["constrained_columns"]
+        }
+        assert "change_event_id" in agent_fks
+        assert "reconciliation_assessment_id" in approval_fks
+    finally:
+        engine.dispose()
+
+
 def test_core_columns_match_schema_spec(schema_engine):
     from sqlalchemy import inspect
 

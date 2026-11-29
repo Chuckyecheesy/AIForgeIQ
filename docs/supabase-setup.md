@@ -229,3 +229,49 @@ cd backend && uv run pytest -q
 - JWKS endpoint: https://supabase.com/docs/guides/auth/jwts
 - Publishable/secret keys and the anon/service_role deprecation:
   https://supabase.com/docs/guides/api/api-keys
+
+---
+
+## 10. Rotating the database password
+
+Rotate immediately if the password was ever shown to someone, pasted somewhere it should not be, or
+after any doubt. Rotation is a password change, not a data change: nothing is lost, and open
+connections are dropped and must reconnect.
+
+1. **Dashboard → Project Settings → Database → Reset database password.** Generate one; copy it
+   before closing the dialog. Letters and digits avoid URL-encoding questions, but symbols are fine
+   — `scripts/set_db_password.sh` percent-encodes them.
+2. **Update `.env` from the terminal, never through chat or shell history:**
+
+   ```bash
+   bash scripts/set_db_password.sh    # hidden prompt, writes both pooler URLs
+   ```
+
+3. **Verify** (both must answer `1`; the app URL is the transaction pooler, the migration URL the
+   session pooler):
+
+   ```bash
+   cd backend && uv run python - <<'PY'
+   from sqlalchemy import create_engine, text
+   from backend.app.config import Settings
+   for url in (Settings().database_url, Settings().migration_database_url):
+       with create_engine(url).connect() as connection:
+           print(connection.execute(text("select 1")).scalar())
+   PY
+   ```
+
+4. **Re-run the gate commands** so the new credential is proven, not assumed:
+
+   ```bash
+   uv run alembic -c backend/alembic.ini check          # no drift
+   TEST_POSTGRES_URL="$(uv run python -c 'from backend.app.config import Settings;print(Settings().migration_database_url)')" \
+     uv run pytest -q ../tests/test_postgres_smoke.py ../tests/test_v11b_membership_auth.py
+   ```
+
+5. **Anything else holding the old value must be updated too:** the GitHub Actions secret
+   (`DATABASE_URL`, D-067) and, once it exists, the Lambda environment. Nothing else should hold
+   it — the `supabase` CLI, the frontend and the publishable key never do.
+
+**If the password was exposed:** rotation is sufficient. The credential grants database access only;
+it does not grant the Supabase account, the project's API keys, or AWS. Confirm `.env` was never
+committed (`git log --all -- .env` returns nothing), and do not reuse the exposed value anywhere.
