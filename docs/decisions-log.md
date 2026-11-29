@@ -747,3 +747,16 @@ The card labels use the same humanised field names as the value rows, with acron
 4. **A withdrawn support recalculates.** `assess_claim_evidence` now recalculates dependent calculations when a `verified` claim returns to `needs_review`, exactly as approve and reject do. `recalculate_product` retires an approved calculation when its inputs are no longer all verified: the row is stamped `superseded` and nothing is approved in its place, so the passport cannot keep publishing a derived number its evidence no longer supports. An edit of a previously verified claim recalculates for the same reason.
 
 **Docs/API:** `specs/claim-lifecycle.md` (rejected/edit/override semantics, calculation retirement), `specs/api-specification.md` (claims list, reject, edit, override, assessment rows), `specs/frontend-specification.md` (claim detail). Tests: `tests/test_claim_evidence_loop.py` — reject hides the claim and every action returns 409; edit corrects value/scope and links a hand-found passage; override 409 without a conflict and 200 with one; withdrawing support supersedes the dependent calculation.
+
+## D-054 — V0 is frozen; V1 is the active workstream
+
+**Date:** 2026-11-29. **Owner decision:** V0 is marked done for now, and the engineering rules point at V1.
+
+**Decision:**
+1. **V0 is frozen at `main` `17f8a7a`.** Its acceptance suite (AT-001…AT-016) and the rehearsed demo story stay the regression baseline: V0 takes defect, security, and regression fixes only, and no V0 acceptance, fixture, or AT number may be weakened to make a V1 change fit.
+2. **Policy 3's condition is satisfied.** "Do not implement V1 AWS infrastructure during the hackathon unless explicitly requested" — the hackathon window closed with V0 shipped and the owner has requested V1, so V1.0 work is now in scope. The V0 application itself remains local-first and must keep running with no AWS account, no remote provider, and local SQLite/Chroma.
+3. **AGENTS.md now leads with V1**: current standing, the V1.0→V1.4 roadmap with a gate per phase (from `specs/v1/production-architecture.md`), tenant/role rules, and the V0 rulebook retained where it still binds (provenance, deterministic ownership of approvals, Standard RAG, privacy traps, no autonomous publishing).
+4. **The approval guard widens, not narrows.** Policy 10 still binds: no AWS service beyond Lambda and S3, and the open decisions (API Gateway, frontend hosting pattern, managed Postgres hosting/pooling, auth provider, secret mechanism) remain owner sign-offs.
+5. **No behavior changed by this entry.** No code, test, fixture, or V0 spec was touched; `specs/v1/` remains documentation until a phase implements it.
+
+**Supersedes:** the blanket form of the hard rule "No AWS work in V0. V1 material lives in `specs/v1/` only" — it now reads as a scope statement about V0, with V1 implementation governed by the phase gates above.
