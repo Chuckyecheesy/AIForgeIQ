@@ -908,3 +908,15 @@ The card labels use the same humanised field names as the value rows, with acron
 **Verification:** `tests/test_v11_tenancy.py` grows three tests: editing with a foreign evidence id is 404 and adds no `claim_evidence` row (then the own-evidence edit succeeds); an assessment of a foreign unit is 404 even with a link inserted by hand, while the own unit assesses; a manual claim citing foreign evidence is 404 while the own citation creates a `needs_review` claim.
 
 **Docs/specs:** `specs/v1/production-architecture.md` (§V1.1a progress), `backend/app/tenancy.py`, `backend/app/api/routes/review.py`.
+
+## D-064 — The V1.0 decision brief exists; the five choices remain the owner's
+
+**Date:** 2026-11-29. **V1.0 planning document, no implementation.** Policy 10 reserves five choices to the owner: API Gateway, the frontend hosting pattern, managed Postgres hosting and pooling, the auth provider, and the secret mechanism. V1.1a has finished the local-provable work and V1.1b is blocked on the auth choice, so the decisions were written up rather than guessed at.
+
+**Decision:** `specs/v1/v1.0-decision-brief.md` records, for each of the five, the need, the alternatives, published costs, the complexity each adds, a recommendation, and the prerequisites measured in V1.1a (the Alembic table-cycle warning; the globally unique `document_versions.sha256` that must become tenant-scoped; RLS needing a denormalized `tenant_id`). Recommendations are Clerk for identity with roles kept server-side, Neon Launch for Postgres with RDS+Proxy as the AWS-only override, Vercel for the frontend, API Gateway HTTP API, and Secrets Manager. **No option is adopted and no code changes:** the brief's sign-off table is empty until the owner fills it.
+
+**Why write recommendations at all:** policy 2 and policy 10 ask for evidence before a consequential change, not for a survey without a conclusion. The brief states one recommendation per decision so the owner can approve or override it in one pass, and every figure is a published list price dated and sourced, not an estimate presented as fact.
+
+**What follows a signature:** one decisions-log entry per signed row naming the chosen option and its constraints, then the V1.0 build in the order D2 → D4 → D5 → D3, with the Alembic-cycle fix and the tenant-scoped unique constraint as the first migration tasks.
+
+**Docs/specs:** `specs/v1/v1.0-decision-brief.md` (new), `specs/v1/production-architecture.md` (pointer from the open-decisions section).

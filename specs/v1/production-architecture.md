@@ -28,6 +28,8 @@ Per the brief §5–6: V1 turns AIForgeIQ into a secure cloud-hosted, multi-manu
 
 API Gateway, CloudFront, Cognito, RDS/Aurora, DynamoDB, SQS, Step Functions, EventBridge, ECS, and others: each requires a documented need, alternatives comparison, cost/complexity estimate, and owner sign-off. API Gateway in particular is an **open decision**, not an assumption (brief §16).
 
+**The five open decisions** — API Gateway, the frontend hosting pattern, managed Postgres hosting and pooling, the auth provider, and the secret mechanism — are written up with need, alternatives, published cost, complexity and a recommendation in [`v1.0-decision-brief.md`](./v1.0-decision-brief.md). That brief is a proposal; nothing is adopted until its sign-off table is completed (D-064).
+
 ## Lambda design constraints (brief §6)
 
 Separate short-lived HTTP from long-running parsing/agent work; design async processing beyond request limits; idempotency keys on retries; account for cold starts/concurrency/memory/timeouts/temp storage/DB connection limits; never store durable files or agent state only in Lambda's ephemeral filesystem; keep secrets outside source control via a chosen V1 secret mechanism.
