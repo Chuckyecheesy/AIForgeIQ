@@ -9,16 +9,40 @@ output mutate claim state would erase the boundary AT-016 guards.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app import change_detection, review
 from backend.app.agent.graph import run_investigation
 from backend.app.change_impact import ChangeImpactError, apply_impact_report
 from backend.app.models import AgentRun, ChangeEvent, Document, DocumentVersion
 
 router = APIRouter()
+
+
+class CreateChangeEventRequest(BaseModel):
+    product_id: int
+    field_key: str
+    claim_ids: list[int]
+    actor: str | None = None
+
+
+class ResolveChangeEventRequest(BaseModel):
+    reason: str | None = None
+    actor: str | None = None
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _error(exc: review.ReviewError) -> JSONResponse:
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
 def _reset_to_pending(session: Session, change_event_id: int) -> None:
@@ -42,14 +66,42 @@ def _version_no(session: Session, version_id: int | None) -> int | None:
     return version.version_no if version is not None else None
 
 
+def _source_documents(session: Session, event: ChangeEvent) -> list[dict]:
+    """Both documents of a cross-document event; one for a revision."""
+    version_ids = [
+        version_id
+        for version_id in (event.old_version_id, event.new_version_id)
+        if version_id is not None
+    ]
+    documents: list[dict] = []
+    for version_id in version_ids:
+        version = session.get(DocumentVersion, int(version_id))
+        if version is None:
+            continue
+        document = session.get(Document, version.document_id)
+        documents.append(
+            {
+                "document_id": int(version.document_id),
+                "version_id": int(version.id),
+                "version_no": version.version_no,
+                "title": document.title if document is not None else None,
+            }
+        )
+    return documents
+
+
 def _event_payload(session: Session, event: ChangeEvent) -> dict:
     document = session.get(Document, event.document_id)
     run = session.get(AgentRun, event.agent_run_id) if event.agent_run_id else None
     return {
         "id": event.id,
+        "kind": event.kind or "revision",
+        "recency": event.recency,
+        "resolution": event.resolution,
         "document_id": event.document_id,
         "document_title": document.title if document is not None else None,
         "product_id": document.product_id if document is not None else None,
+        "source_documents": _source_documents(session, event),
         "old_version_id": event.old_version_id,
         "new_version_id": event.new_version_id,
         "old_version_no": _version_no(session, event.old_version_id),
@@ -108,6 +160,96 @@ def change_event_detail(request: Request, change_event_id: int):
         if event is None:
             return JSONResponse({"detail": "change event not found"}, status_code=404)
         return _event_payload(session, event)
+    finally:
+        session.close()
+
+
+@router.post("/api/change-events", status_code=201)
+def create_change_event(request: Request, body: CreateChangeEventRequest):
+    """Record two different documents disagreeing about one field (D-048).
+
+    Human-only: the ordering is deterministic, and nothing is investigated,
+    verified or published by this call.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        review.ensure_human_actor(body.actor)
+        try:
+            event = change_detection.open_cross_document_event(
+                session,
+                product_id=int(body.product_id),
+                field_key=body.field_key,
+                claim_ids=body.claim_ids,
+            )
+        except change_detection.CrossDocumentError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=400)
+        return JSONResponse(
+            {
+                "change_event_id": int(event.id),
+                "kind": event.kind,
+                "recency": event.recency,
+            },
+            status_code=201,
+        )
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
+@router.post("/api/change-events/{change_event_id}/resolve")
+def resolve_change_event(
+    request: Request, change_event_id: int, body: ResolveChangeEventRequest | None = None
+):
+    """Close a report with no flip target by acknowledging the contradiction.
+
+    The reachable end state for ``recency.basis="none"``: it needs no
+    ``claim_conflicts`` row, because the change layer never guarantees one.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        actor = body.actor if body is not None else None
+        operator = review.ensure_human_actor(actor)
+        reason = (body.reason if body is not None else None) or ""
+        if not reason.strip():
+            return JSONResponse(
+                {"detail": "acknowledging a contradiction requires a reason"}, status_code=400
+            )
+        event = session.get(ChangeEvent, int(change_event_id))
+        if event is None:
+            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        if event.status != "report_ready":
+            return JSONResponse(
+                {
+                    "detail": (
+                        f"change event is {event.status}; only a report_ready event "
+                        "can be acknowledged"
+                    )
+                },
+                status_code=409,
+            )
+        if event.affected_claim_ids:
+            return JSONResponse(
+                {
+                    "detail": (
+                        "the event has affected claims to decide; approve or reject them "
+                        "instead of acknowledging it"
+                    )
+                },
+                status_code=409,
+            )
+        event.status = "resolved"
+        event.resolved_at = utcnow()
+        event.resolution = {
+            "outcome": "contradiction_acknowledged",
+            "basis": (event.recency or {}).get("basis"),
+            "reason": reason.strip(),
+            "actor": operator,
+        }
+        session.commit()
+        return JSONResponse(_event_payload(session, event))
+    except review.ReviewError as exc:
+        return _error(exc)
     finally:
         session.close()
 

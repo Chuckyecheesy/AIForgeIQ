@@ -14,7 +14,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
-from backend.app.models import Claim, Evidence
+from backend.app.models import (
+    ChangeEvent,
+    Claim,
+    DocumentVersion,
+    Evidence,
+)
 
 #: V0 investigation budget ("≤6 investigation iterations").
 MAX_ITERATIONS = 6
@@ -63,6 +68,19 @@ class RecommendedAction(BaseModel):
     evidence_ids: list[int] = Field(default_factory=list)
 
 
+class SourcePair(BaseModel):
+    """The two documents a cross-document report compared (D-048).
+
+    ``newer``/``older`` are the versions the deterministic ordering produced;
+    with ``recency_basis="none"`` they are still the two sides of the pair but
+    neither is called newer — the basis is what carries that meaning.
+    """
+
+    newer: int | None = None
+    older: int | None = None
+    recency_basis: str
+
+
 class ImpactReport(BaseModel):
     """The report shape of record — every documented key is required.
 
@@ -71,6 +89,8 @@ class ImpactReport(BaseModel):
     """
 
     change_event_id: int
+    kind: Literal["revision", "cross_document"] = "revision"
+    source_pair: SourcePair | None = None
     changed_values: list[ChangedValue]
     affected_claims: list[AffectedClaim]
     applicability_findings: list[ApplicabilityFinding]
@@ -138,4 +158,62 @@ def validate_impact_report(session: Session, payload) -> dict:
     if missing_claims:
         raise ValueError(f"impact report cites unknown claim ids: {missing_claims}")
 
+    event = session.get(ChangeEvent, int(report.change_event_id))
+    if event is None:
+        raise ValueError(f"change event {report.change_event_id} not found")
+    kind = event.kind or "revision"
+    if report.kind != kind:
+        raise ValueError(
+            f"impact report kind {report.kind!r} does not match the event's {kind!r}"
+        )
+    if kind == "cross_document":
+        _validate_cross_document(session, event, report)
+
     return report.model_dump()
+
+
+def _document_id(session: Session, version_id: int | None) -> int | None:
+    if version_id is None:
+        return None
+    version = session.get(DocumentVersion, int(version_id))
+    return version.document_id if version is not None else None
+
+
+def _validate_cross_document(
+    session: Session, event: ChangeEvent, report: ImpactReport
+) -> None:
+    """A cross-document report must respect the persisted ordering, not invent one."""
+    if report.source_pair is None:
+        raise ValueError("a cross_document report must name its source_pair")
+    recency = event.recency if isinstance(event.recency, dict) else {}
+    basis = recency.get("basis")
+    if report.source_pair.recency_basis != basis:
+        raise ValueError(
+            "source_pair.recency_basis must equal the persisted recency basis "
+            f"({basis!r} != {report.source_pair.recency_basis!r})"
+        )
+    if report.source_pair.newer != event.new_version_id:
+        raise ValueError("source_pair.newer must be the event's new_version_id")
+    if report.source_pair.older != event.old_version_id:
+        raise ValueError("source_pair.older must be the event's old_version_id")
+
+    if basis == "none":
+        if any(action.action == FLIP_ACTION for action in report.recommended_actions):
+            raise ValueError(
+                "no ordering exists: the report must not recommend replacing one value with the other"
+            )
+        if not report.unresolved_questions:
+            raise ValueError("an unordered contradiction must carry unresolved_questions")
+
+    older_document = _document_id(session, event.old_version_id)
+    newer_document = _document_id(session, event.new_version_id)
+    for entry in report.changed_values:
+        seen: set[int | None] = set()
+        for evidence_id in entry.evidence_ids:
+            evidence = session.get(Evidence, int(evidence_id))
+            if evidence is not None:
+                seen.add(_document_id(session, evidence.document_version_id))
+        if older_document not in seen or newer_document not in seen:
+            raise ValueError(
+                f"changed value {entry.field_key!r} must cite evidence from both documents"
+            )

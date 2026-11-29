@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from backend.app.api.routes.ask import router as ask_router
@@ -70,11 +70,35 @@ def _rebuild_bm25(db: Session) -> BM25Index:
     return index
 
 
+def _ensure_change_event_columns(engine) -> None:
+    """Additive migration for databases created before D-048.
+
+    ``create_all`` never alters an existing table, so a local ``data/`` database
+    from an earlier run would otherwise be missing the new columns.
+    """
+    inspector = inspect(engine)
+    if "change_events" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("change_events")}
+    additions = {
+        "kind": "VARCHAR",
+        "recency": "JSON",
+        "resolution": "JSON",
+    }
+    with engine.begin() as connection:
+        for name, column_type in additions.items():
+            if name not in existing:
+                connection.execute(
+                    text(f"ALTER TABLE change_events ADD COLUMN {name} {column_type}")
+                )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings: Settings = app.state.settings
     engine = app.state.engine
     Base.metadata.create_all(bind=engine)
+    _ensure_change_event_columns(engine)
     os.makedirs(settings.upload_dir, exist_ok=True)
 
     bm25_index = BM25Index()

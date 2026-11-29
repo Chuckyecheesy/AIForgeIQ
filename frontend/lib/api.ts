@@ -273,6 +273,12 @@ export type ChangeEventIteration = {
 
 export type ImpactReport = {
   change_event_id: number;
+  kind?: "revision" | "cross_document";
+  source_pair?: {
+    newer: number | null;
+    older: number | null;
+    recency_basis: string;
+  } | null;
   changed_values: {
     field_key: string;
     old: unknown;
@@ -304,9 +310,27 @@ export type ImpactReport = {
 
 export type ChangeEvent = {
   id: number;
+  kind: "revision" | "cross_document";
+  recency: {
+    basis: string;
+    newer_version_id: number | null;
+    older_version_id: number | null;
+  } | null;
+  resolution: {
+    outcome?: string;
+    basis?: string;
+    reason?: string;
+    actor?: string;
+  } | null;
   document_id: number;
   document_title: string | null;
   product_id: number | null;
+  source_documents: {
+    document_id: number;
+    version_id: number;
+    version_no: number | null;
+    title: string | null;
+  }[];
   old_version_id: number | null;
   new_version_id: number | null;
   old_version_no: number | null;
@@ -501,6 +525,11 @@ export const api = {
     ),
   applyChangeEvent: (changeEventId: number) =>
     post<ChangeEventApply>(`/api/change-events/${changeEventId}/apply`, {}),
+  resolveChangeEvent: (changeEventId: number, reason: string) =>
+    post<ChangeEvent>(`/api/change-events/${changeEventId}/resolve`, {
+      reason,
+      actor: "operator",
+    }),
   claimAction: (claimId: number, action: string, body: unknown) =>
     post<Claim>(`/api/claims/${claimId}/${action}`, body),
   approveCalculation: (calculationId: number) =>

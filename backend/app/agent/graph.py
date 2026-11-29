@@ -160,6 +160,22 @@ def _applicability_findings(
     return findings
 
 
+def _event_kind(change_event) -> str:
+    return getattr(change_event, "kind", None) or "revision"
+
+
+def _source_pair(change_event) -> dict | None:
+    if _event_kind(change_event) != "cross_document":
+        return None
+    recency = getattr(change_event, "recency", None)
+    recency = recency if isinstance(recency, dict) else {}
+    return {
+        "newer": change_event.new_version_id,
+        "older": change_event.old_version_id,
+        "recency_basis": recency.get("basis"),
+    }
+
+
 def _build_report(
     change_event: ChangeEvent,
     *,
@@ -168,14 +184,29 @@ def _build_report(
 ) -> dict:
     changed, affected = _diff(old_claims, new_claims)
     findings = _applicability_findings(changed, new_claims)
+    kind = _event_kind(change_event)
+    recency = getattr(change_event, "recency", None)
+    recency = recency if isinstance(recency, dict) else {}
+    no_ordering = kind == "cross_document" and recency.get("basis") == "none"
+    if no_ordering:
+        # Neither document is newer, so nothing is displaced: report the
+        # disagreement and leave the verified claim where it is.
+        affected = []
 
     uncertainties = [
         f"{entry['field_key']}: supplier-declared values are not the finished-product composition"
         for entry in changed
     ]
-    unresolved = [
-        "which aluminium lot supplies the released bracket order, and what recycled content does it carry?"
-    ] if changed else ["the revision produced no comparable claim to investigate"]
+    if no_ordering:
+        unresolved = [
+            "no document date or type separates the two sources; neither is newer, so no value is preferred"
+        ]
+    elif changed:
+        unresolved = [
+            "which aluminium lot supplies the released bracket order, and what recycled content does it carry?"
+        ]
+    else:
+        unresolved = ["the revision produced no comparable claim to investigate"]
     actions = (
         [{"action": FLIP_ACTION, "targets": [item["claim_id"] for item in affected]}]
         if affected
@@ -184,6 +215,8 @@ def _build_report(
 
     return {
         "change_event_id": int(change_event.id),
+        "kind": kind,
+        "source_pair": _source_pair(change_event),
         "changed_values": changed,
         "affected_claims": affected,
         "applicability_findings": findings,
@@ -199,6 +232,8 @@ def _exhausted_report(change_event: ChangeEvent, budget: int) -> dict:
     """No diff was produced inside the budget: open questions, never a guess."""
     return {
         "change_event_id": int(change_event.id),
+        "kind": _event_kind(change_event),
+        "source_pair": _source_pair(change_event),
         "changed_values": [],
         "affected_claims": [],
         "applicability_findings": [],

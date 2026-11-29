@@ -23,7 +23,7 @@ Which source is newer is decided in plain Python before the agent runs, and pers
 2. **Reliability, only when the dates tie or are missing.** `certificate`/`mill_certificate` > `invoice`/`spec`/`spec_sheet`/`drawing` > `bom`/`packing_slip`/`supplier_declaration` > `email` > `draft`/`note` — the rank `backend/app/reconciliation.py` already applies, persisted as `recency.basis="reliability"`.
 3. **Otherwise no ordering.** `recency.basis="none"`, `newer_version_id = null`. The event is still investigated (two documents do disagree), but nothing is called newer: the report must carry `unresolved_questions` and must not recommend replacing one value with the other.
 
-Arrival order never decides recency: re-uploading an older document after a newer one is already ingested still yields the same ordering. `upload_date` is the weak last resort, so a report on that basis must say the ordering rests on ingest order.
+Arrival order never decides recency: re-uploading an older document after a newer one is already ingested still yields the same ordering. `upload_date` compares **calendar days**, not timestamps — ingest order within a day is arrival order and never decides — so two undated, same-type documents ingested the same day have no ordering (`basis="none"`), a genuinely reachable state. `upload_date` is the weak last resort, so a report on that basis must say the ordering rests on ingest order.
 
 The agent receives the ordering as input. It may explain it; it may not overturn it. Report validation rejects a report whose `source_pair.recency_basis` differs from the persisted `recency.basis`, or whose `changed_values` cite only one of the two documents.
 

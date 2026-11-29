@@ -12,6 +12,31 @@ const STATUS_STYLES: Record<string, string> = {
   resolved: "border-emerald-500/60 text-emerald-300",
 };
 
+const KIND_LABELS: Record<string, string> = {
+  revision: "Revision",
+  cross_document: "Different document",
+};
+
+function docLabel(event: ChangeEvent, versionId: number | null): string {
+  const entry = (event.source_documents ?? []).find((item) => item.version_id === versionId);
+  if (!entry) return "an unnamed document";
+  return entry.version_no
+    ? `${entry.title ?? "document"} v${entry.version_no}`
+    : (entry.title ?? "document");
+}
+
+function recencySentence(event: ChangeEvent): string {
+  if (event.kind !== "cross_document") return "";
+  const basis = event.recency?.basis;
+  if (!basis || basis === "none") {
+    return "No ordering — neither document is newer, so this is a contradiction, not a supersession.";
+  }
+  return `${docLabel(event, event.recency?.newer_version_id ?? null)} is newer by ${basis.replace(
+    /_/g,
+    " ",
+  )} than ${docLabel(event, event.recency?.older_version_id ?? null)}.`;
+}
+
 function formatTime(value: string | null): string {
   if (!value) return "—";
   const parsed = new Date(value);
@@ -237,8 +262,9 @@ export default function ChangeImpactCenter() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<null | "investigate" | "apply">(null);
+  const [busy, setBusy] = useState<null | "investigate" | "apply" | "resolve">(null);
   const [note, setNote] = useState<string | null>(null);
+  const [resolveReason, setResolveReason] = useState("");
   const [wantedEventId, setWantedEventId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
@@ -319,15 +345,43 @@ export default function ChangeImpactCenter() {
     }
   };
 
+  // D-048 addendum: an unordered contradiction has no flip target, so it is
+  // closed by a human acknowledgement with a reason — never a conflict row.
+  const acknowledge = async () => {
+    if (!selected) return;
+    setBusy("resolve");
+    setError(null);
+    setNote(null);
+    try {
+      const result = await api.resolveChangeEvent(selected.id, resolveReason.trim());
+      setNote(
+        `Event closed as an acknowledged contradiction: ${result.resolution?.reason ?? "no value preferred"}`,
+      );
+      setResolveReason("");
+      await load();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "the contradiction could not be acknowledged");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const canInvestigate = selected?.status === "pending_confirmation";
   const canApply =
     Boolean(selected?.impact_report) && (selected?.affected_claim_ids ?? []).length === 0;
+  const canAcknowledge =
+    selected?.status === "report_ready" &&
+    selected?.kind === "cross_document" &&
+    selected?.recency?.basis === "none" &&
+    (selected?.affected_claim_ids ?? []).length === 0;
 
   const actionHint = !selected
     ? ""
     : selected.status === "pending_confirmation"
       ? "The pairing was confirmed at upload; running the agent only writes a report."
-      : canApply
+      : canAcknowledge
+        ? "No ordering: acknowledging records the contradiction and closes the event without preferring a value."
+        : canApply
         ? "Recommendations only — applying is the deterministic service, and it moves verified claims to needs_review."
         : selected.status === "resolved"
           ? "Every affected claim was decided again, so this event is resolved."
@@ -343,7 +397,9 @@ export default function ChangeImpactCenter() {
         <p className="mt-2 max-w-3xl text-sm text-slate-400">
           A confirmed new version of an already-ingested document opens a change event. The agent
           reads (documents, versions, claims, evidence), writes one report and stops; the report
-          recommends only. Change events are read from GET /api/change-events.
+          recommends only. The second shape is two different documents disagreeing about one field:
+          deterministic code orders them, and with no ordering the event is a contradiction closed
+          by an acknowledgement with a reason. Change events are read from GET /api/change-events.
         </p>
         <nav className="mt-4 flex flex-wrap gap-3 text-sm">
           <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/">
@@ -389,11 +445,19 @@ export default function ChangeImpactCenter() {
                       >
                         {event.status}
                       </span>
+                      <span className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300">
+                        {KIND_LABELS[event.kind] ?? event.kind}
+                      </span>
                       <span className="text-xs text-slate-500">
                         v{event.old_version_no ?? "—"} → v{event.new_version_no ?? "—"} · detected{" "}
                         {formatTime(event.detected_at)}
                       </span>
                     </span>
+                    {event.kind === "cross_document" ? (
+                      <span className="mt-1 block text-xs text-slate-400">
+                        {recencySentence(event)}
+                      </span>
+                    ) : null}
                   </button>
                 </li>
               ))}
@@ -418,6 +482,24 @@ export default function ChangeImpactCenter() {
                 >
                   {busy === "apply" ? "Applying…" : "Apply impact report"}
                 </button>
+                {canAcknowledge ? (
+                  <span className="flex flex-wrap items-center gap-2">
+                    <input
+                      className="w-72 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm"
+                      placeholder="Why is this contradiction closed?"
+                      value={resolveReason}
+                      onChange={(event) => setResolveReason(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy !== null || resolveReason.trim().length === 0}
+                      onClick={() => void acknowledge()}
+                      className="rounded border border-amber-600/60 px-3 py-1 text-sm text-amber-200 disabled:opacity-40"
+                    >
+                      {busy === "resolve" ? "Acknowledging…" : "Acknowledge contradiction"}
+                    </button>
+                  </span>
+                ) : null}
                 <span className="text-xs text-slate-500">{actionHint}</span>
               </div>
               {note ? (
@@ -469,6 +551,12 @@ export default function ChangeImpactCenter() {
                     re-decide them in Evidence Intelligence
                   </Link>
                 </div>
+              ) : null}
+              {selected.resolution ? (
+                <p className="mt-3 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  Closed: {selected.resolution.outcome ?? "resolved"} · {" "}
+                  {selected.resolution.reason ?? "no value preferred"}
+                </p>
               ) : null}
             </section>
           </>

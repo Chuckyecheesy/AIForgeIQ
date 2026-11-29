@@ -253,6 +253,58 @@ def test_at033_cross_document_newer_source_flips_older_verified_claim(isolated_e
         assert _title_of(client, scenario["older_document_id"]) not in titles, titles
 
 
+def test_ingestion_opens_a_cross_document_event_for_a_verified_claim(isolated_env):
+    """Bounded automatic opening: only a disagreement with a verified claim qualifies."""
+    with make_client() as client:
+        fixture_dir = isolated_env / "fixtures"
+        make_all(fixture_dir)
+        v1_path = make_supplier_declaration_v1_pdf(fixture_dir)
+        v2_path = make_supplier_declaration_v2_pdf(fixture_dir)
+        cross_copy = fixture_dir / "supplier_declaration_2026_05.pdf"
+        cross_copy.write_bytes(v2_path.read_bytes())
+
+        product_id = create_product()
+        older = upload(client, v1_path, product_id)
+        _set_document_date(older["version_id"], "2026-03-01")
+        wait_for_versions(client, process(client, product_id))
+        older_claim = wait_for_claim(
+            client,
+            product_id,
+            field_key="recycled_content",
+            version_id=older["version_id"],
+            token="35",
+        )
+        approve(client, older_claim["id"])
+
+        newer = upload(client, cross_copy, product_id)
+        _set_document_date(newer["version_id"], "2026-05-24")
+        wait_for_versions(client, process(client, product_id))
+
+        events = client.get(f"/api/change-events?product_id={product_id}").json()
+        opened = events["change_events"]
+        assert len(opened) == 1, opened
+        event = opened[0]
+        assert event["kind"] == "cross_document"
+        assert event["recency"]["basis"] == "document_date"
+        assert event["old_version_id"] == older["version_id"]
+        assert event["new_version_id"] == newer["version_id"]
+        assert event["status"] == "pending_confirmation"
+
+        newer_claim = wait_for_claim(
+            client,
+            product_id,
+            field_key="recycled_content",
+            version_id=newer["version_id"],
+            token="20",
+        )
+        assert claim_row(newer_claim["id"])["status"] != "verified", (
+            "ingestion never verifies the challenger"
+        )
+        assert claim_row(older_claim["id"])["status"] == "verified", (
+            "opening an event is not the deterministic flip; only apply moves a claim"
+        )
+
+
 def test_at034_cross_document_no_ordering_is_a_contradiction(isolated_env):
     with make_client() as client:
         scenario = _pair(client, isolated_env / "fixtures")

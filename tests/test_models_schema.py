@@ -132,10 +132,13 @@ EXPECTED_COLUMNS = {
         "new_version_id",
         "detected_at",
         "status",
+        "kind",
+        "recency",
         "agent_run_id",
         "impact_report",
         "affected_claim_ids",
         "resolved_at",
+        "resolution",
     },
     "passport_versions": {
         "id",
