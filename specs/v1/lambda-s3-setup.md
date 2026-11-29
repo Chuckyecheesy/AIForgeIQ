@@ -392,10 +392,14 @@ Each line is a command or a console observation, not an assertion that it was ru
 | --- | --- | --- |
 | 1 | `aws s3api get-public-access-block --bucket aiforgeiq-docs-029678959482-us-east-2-b` | all four `true` |
 | 3 | `aws s3api get-bucket-encryption --bucket …` | `SSEAlgorithm: AES256`, SSE-C blocked |
-| 8 (first half) | `curl $URL/api/health` | `200 {"status":"ok"}` |
-| 8 (second half) | `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` | `401` |
+| 8 (direct to API Gateway) | `curl $URL/api/health` | `200 {"status":"ok"}` |
+| 8 (negative, direct) | `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` | `401` |
+| 8 (through CloudFront) | `curl https://d3shv1r8etvbar.cloudfront.net/api/health` | `200 {"status":"ok"}` |
+| 8 (negative, through CloudFront) | `curl -o /dev/null -w '%{http_code}' https://d3shv1r8etvbar.cloudfront.net/api/dashboard` | `401` |
+| 9 (shell half) | `curl -o /dev/null -w '%{http_code}' https://d3shv1r8etvbar.cloudfront.net/passport/not-a-real-id` | `200` — the rewrite serves the shell; the published projection still needs a real `public_id` |
+| SPA fallback | `curl -o /dev/null -w '%{http_code}' https://d3shv1r8etvbar.cloudfront.net/evidence/` | `200` |
 
-Items 2, 4, 5, 6, 7 and 9 still need the CloudFront distribution and the ingest function, so they are listed as checks, not results.
+Items 2, 4, 5, 6 and 7 need a document in the bucket and the ingest function, and item 9 needs a passport published through the deployed stack, so they are listed as checks, not results.
 
 ---
 
