@@ -191,12 +191,19 @@ Create function → **Author from scratch**.
 | `S3_REGION` | `us-east-2` |
 | `VECTOR_INDEX` | `off` — the package carries no Chroma, so search is BM25-only (D-088) |
 | `LLM_PROFILE` | `openrouter`, or `off` for the degraded path |
-| `OPENROUTER_API_KEY` | injected from GitHub Actions secrets at deploy |
+| `OPENROUTER_API_KEY` | the provider key, entered in the function's environment — **never** a GitHub secret (see the note below) |
+| `OPENROUTER_MODEL` | `qwen/qwen3.8-27b` — the measured default (D-021); omit to accept it |
+| `OPENROUTER_REASONING_ENABLED` | `false` — reasoning was both costlier and less complete on the AMB-230 sample (D-021 addendum) |
+| `OPENROUTER_TIMEOUT_SECONDS` | `20` — **below** this function's 29 s ceiling, so a slow upstream degrades to the deterministic excerpt instead of being cut off by API Gateway |
 | `UPLOAD_DIR` | `/tmp/uploads` — scratch only; `S3_BUCKET` is what stores documents |
 
 **Do not set `DATABASE_PATH`.** `Settings._explicit_path_wins` nulls `database_url` whenever it is exported: one stray variable and the function silently serves a local SQLite file.
 
 **Do not set `JOBS_CONSUMER`.** `handler.py` builds its Settings with `jobs_consumer=False`; a Lambda must not own a polling thread.
+
+**The generative provider is configured in the environment, not at deploy time.** §14's workflow replaces code only — it does not touch environment variables — so `OPENROUTER_API_KEY` is pasted into the console on **both** functions and is never stored in GitHub. Both matter: `aiforgeiq-api` answers `POST /api/ask`, and `aiforgeiq-ingest` performs extraction, so a key on the API function alone leaves every upload extracting with the deterministic rule extractor while only Ask uses the model. `LLM_PROFILE=openrouter` on both functions is the switch; with the key absent the factory logs a warning and returns `OffLLM` (manual claim entry only) rather than failing, and `GET /api/dashboard`'s `provider_status.llm` reports what is actually answering — which is how a live provider is confirmed without reading logs.
+
+The provider's own timeout is set per function because their ceilings differ: **20 s** here (inside the 29 s API Gateway limit, so `OpenRouterLLM`'s failure path returns the deterministic excerpt of the best-supported unit) and **120 s** on `aiforgeiq-ingest`, which has 900 s and needs to survive a full document's extraction.
 
 **No Function URL.** The API is reachable only through API Gateway, which is what the dashboard calls.
 

@@ -1395,3 +1395,27 @@ Both fit. Both exceed the 50 MB `--zip-file` limit, so deployment uploads each t
 Also fixed by running it rather than reading it: macOS still ships `python3` 3.9, which has no `tomllib`, so the script selects a 3.11+ interpreter (or honours `PYBIN`) instead of failing with `ModuleNotFoundError`.
 
 **Evidence.** `bash scripts/build_lambda_packages.sh` from the repository root on macOS: `req_api.txt: 53 pinned distributions`, `req_ingest.txt: 41`, `api 186096 KB unzipped (6489 files)`, `ingest 207680 KB unzipped (5257 files)`, exit 0 — both under the 250 MB ceiling and within 3 MB of the packages currently deployed by hand (179.1 MB / 201.2 MB). `bash -n` clean on both scripts; `deploy.yml` parses as YAML. The packages were not invoked on Linux in this session: the workflow's smoke test is what proves a deploy, and `pymupdf`'s AL2023 import remains the one unproven item (`backend/app/parsing/__init__.py` imports it lazily).
+
+## D-095 — The AI provider is switched on in the function's environment, on both functions, not in GitHub
+
+**Date:** 2026-11-29. **Supplements:** §5 of `specs/v1/lambda-s3-setup.md` (whose `OPENROUTER_API_KEY` row said "injected from GitHub Actions secrets at deploy" — corrected in place). **Supersedes:** that row.
+
+**Decision.** The generative provider is configured by environment variables on the Lambda functions, and CD never receives them:
+
+| Variable | Where | Why |
+| --- | --- | --- |
+| `LLM_PROFILE=openrouter` | both functions | the switch; `off`/absent keeps the degraded path |
+| `OPENROUTER_API_KEY` | both functions | only the app needs it; GitHub does not |
+| `OPENROUTER_MODEL`, `OPENROUTER_REASONING_ENABLED` | both functions | the measured defaults (D-021) |
+| `OPENROUTER_TIMEOUT_SECONDS` | `20` api / `120` ingest | each function's ceiling |
+| `WEB_RESEARCH_PROFILE`, `WEB_RESEARCH_PROVIDER`, `NIMBLE_API_KEY` | api only | `/api/research` runs there; ingest never researches |
+
+**Both functions, not one.** `POST /api/ask` runs on `aiforgeiq-api`, but extraction runs inside `aiforgeiq-ingest` — the S3 notification drains the durable queue in that function. A key set only on the API function switches on grounded answers and leaves every upload extracting with the deterministic rule extractor, which looks like "the AI is on" in the Ask box and is invisible in the review queue. That is the failure this entry exists to prevent.
+
+**Why the key is not a GitHub secret.** D-094's workflow replaces code (`update-function-code`) and nothing else, so it has no reason to hold a provider key: a key in GitHub would be a second copy to rotate, readable by every workflow on the branch, for no operational gain. The one thing CI needs is the OIDC role.
+
+**Failure modes are designed, not discovered.** With `LLM_PROFILE=openrouter` and no key, `get_llm_provider` logs a warning and returns `OffLLM` — manual claim entry stays available and nothing pretends to be model-backed. `OPENROUTER_TIMEOUT_SECONDS` is set below each function's own ceiling (20 s inside API Gateway's 29 s, 120 s inside ingest's 900 s) so a slow upstream takes `OpenRouterLLM`'s fallback path — the deterministic excerpt — instead of surfacing as a gateway 504 with no diagnosis. `GET /api/dashboard` reports `provider_status.llm`, so "is the model answering" is a visible fact rather than an inference from logs.
+
+**Still open (policy 10).** A real secret store is an owner decision and a new AWS service: SSM Parameter Store `SecureString` (standard parameters carry no charge, but it adds a service and an IAM path) or Secrets Manager (~$0.40/secret/month plus API calls) versus today's Lambda environment variables, which are encrypted at rest by the service's own key and readable by anyone holding `lambda:GetFunctionConfiguration`. Nothing is adopted here; the console value is the pilot's documented position, recorded so it is a choice rather than an omission.
+
+**Consequence for cost and for the corpus.** Extraction becomes model-driven: the measured figure for the six-document AMB-230 corpus was **$0.0166** with reasoning off, and the per-request completion measured at **$0.0016** (D-021 addendum). Uploads during a rehearsal therefore spend credits, and the review queue starts showing model-extracted claims (`extracted`/`needs_review`) instead of rule-extracted ones — approval and publication stay human (policy 7).
