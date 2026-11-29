@@ -1544,15 +1544,21 @@ It also *weakens* the boundary: an environment subject has no ref, so any branch
 
 **Decision 2 — publish a version, move an alias, fail before the shift if the build cannot serve.** When the repository variable `API_ALIAS` is set (e.g. `live`), the deploy publishes the updated `$LATEST` as an immutable version and moves the alias to it — one atomic pointer change, no rebuild to roll back. Without the variable it keeps `$LATEST` and the D-100 gate still waits for the new build to answer. `scripts/create_github_oidc_role.sh` gains exactly the permissions that path needs (`PublishVersion`, `GetAlias`, `CreateAlias`, `UpdateAlias`, on the two functions and their `:*` sub-resources) and prints the new variable. The role's trust policy is unchanged.
 
-**One-time steps the owner must take (not performed here).** Repointing the API Gateway integration at the alias is an infrastructure change, not a code change, so it stays in CloudShell:
+**One-time steps the owner must take (not performed here), in order.** Repointing the API Gateway integration at the alias is an infrastructure change, not a code change, so it stays in CloudShell — and the permission and the repoint both name an alias that has to exist first:
 
 ```
-aws lambda add-permission --function-name aiforgeiq-api --qualifier live \
-  --statement-id apigw-live --action lambda:InvokeFunction \
+# 1. re-run scripts/create_github_oidc_role.sh (alias permissions on the deploy role)
+# 2. set the repository variable API_ALIAS=live
+# 3. run one Deploy (target=api): publishes a version and creates the alias
+# 4. only now the alias exists:
+aws lambda add-permission --function-name aiforgeiq-api --region us-east-2 \
+  --qualifier live --statement-id apigw-live --action lambda:InvokeFunction \
   --principal apigateway.amazonaws.com
-# then: API Gateway → the HTTP API → Integrations → the Lambda integration →
-# URI becomes .../functions/arn:aws:lambda:us-east-2:<account>:function:aiforgeiq-api:live/invocations
+# 5. API Gateway → the HTTP API → Integrations → the Lambda integration →
+#    URI becomes .../functions/arn:aws:lambda:us-east-2:<account>:function:aiforgeiq-api:live/invocations
 ```
+
+Step 5 is the only one that changes which code serves requests; steps 1–4 leave the `$LATEST` path in charge.
 
 Until that repoint, setting `API_ALIAS` publishes versions and moves an alias nothing calls — harmless, but the build still comes from `$LATEST`, which the convergence gate verifies either way.
 
