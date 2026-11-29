@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Navigation } from "@/components/Navigation";
+import { RequireSession } from "@/components/RequireSession";
+import { useActiveProductId } from "@/lib/use-product";
 import {
   api,
-  PRODUCT_ID,
   type ResearchFailure,
   type ResearchListing,
   type ResearchResult,
@@ -270,7 +271,8 @@ function FailureList({ failures }: { failures: ResearchFailure[] }) {
   );
 }
 
-export default function ResearchPage() {
+function ResearchWorkspace() {
+  const productId = useActiveProductId();
   const [listing, setListing] = useState<ResearchListing | null>(null);
   const [query, setQuery] = useState("");
   const [topic, setTopic] = useState("other");
@@ -306,7 +308,7 @@ export default function ResearchPage() {
     try {
       const response = await api.runResearch({
         query: query.trim(),
-        product_id: PRODUCT_ID,
+        product_id: productId,
         topic,
         max_results: maxResults,
         provider: activeProvider,
@@ -341,7 +343,7 @@ export default function ResearchPage() {
         <h1 className="mt-2 text-3xl font-semibold">Web Research</h1>
         <p className="mt-2 max-w-3xl text-sm text-slate-400">
           Queries the live web through Nimbleway WebRouter and stores each page as evidence with
-          its URL, retrieval timestamp, content hash and char offsets for product {PRODUCT_ID}.
+          its URL, retrieval timestamp, content hash and char offsets for product {productId}.
           Research never creates or approves a claim on its own — cite the source you trust from its card; the claim lands as needs_review and approval stays your decision.
         </p>
         <p className="mt-2 text-xs text-slate-500">
@@ -461,7 +463,7 @@ export default function ResearchPage() {
                     source={source}
                     fields={fields}
                     scopes={scopes}
-                    productId={PRODUCT_ID}
+                    productId={productId}
                   />
                 ))}
               </div>
@@ -554,5 +556,13 @@ export default function ResearchPage() {
         )}
       </section>
     </main>
+  );
+}
+
+export default function ResearchPage() {
+  return (
+    <RequireSession>
+      <ResearchWorkspace />
+    </RequireSession>
   );
 }

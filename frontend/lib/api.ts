@@ -5,11 +5,27 @@
  * id and API base come from public env vars with demo defaults.
  */
 
+import { activeProductId } from "./product";
+
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000"
 ).replace(/\/$/, "");
 
-export const PRODUCT_ID = Number(process.env.NEXT_PUBLIC_PRODUCT_ID ?? "1");
+/**
+ * The session's access token. `lib/session.tsx` sets it on sign-in and clears it
+ * on sign-out, and every request below carries it — so a new surface cannot
+ * forget the bearer header. The tenant and role still come from the server's
+ * resolution of that token, never from anything here (D-072/D-077).
+ */
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+function authorization(): Record<string, string> {
+  return authToken ? { authorization: `Bearer ${authToken}` } : {};
+}
 
 export type EvidencePreview = {
   evidence_id: number;
@@ -508,7 +524,11 @@ export function passportQrUrl(publicId: string): string {
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    headers: {
+      "content-type": "application/json",
+      ...authorization(),
+      ...(init?.headers ?? {}),
+    },
     cache: "no-store",
   });
   const text = await response.text();
@@ -535,6 +555,7 @@ async function callMultipart<T>(path: string, body: FormData): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     body,
+    headers: authorization(),
     cache: "no-store",
   });
   const text = await response.text();
@@ -560,24 +581,24 @@ export type PublishResult = {
 
 export const api = {
   claims: () =>
-    call<{ claims: Claim[] }>(`/api/products/${PRODUCT_ID}/claims`),
+    call<{ claims: Claim[] }>(`/api/products/${activeProductId()}/claims`),
   claimEvidence: (claimId: number) =>
     call<ClaimEvidenceResponse>(`/api/claims/${claimId}/evidence`),
   assessments: () =>
     call<{ reconciliation_assessments: ReconciliationAssessment[] }>(
-      `/api/reconciliation-assessments?product_id=${PRODUCT_ID}`,
+      `/api/reconciliation-assessments?product_id=${activeProductId()}`,
     ),
   calculations: () =>
     call<{ calculations: Calculation[] }>(
-      `/api/calculations?product_id=${PRODUCT_ID}`,
+      `/api/calculations?product_id=${activeProductId()}`,
     ),
   recalculate: () =>
     post<{ calculations: Calculation[] }>(
-      `/api/products/${PRODUCT_ID}/recalculate`,
+      `/api/products/${activeProductId()}/recalculate`,
     ),
-  product: () => call<ProductSummary>(`/api/products/${PRODUCT_ID}`),
+  product: () => call<ProductSummary>(`/api/products/${activeProductId()}`),
   publishPassport: () =>
-    post<PublishResult>(`/api/products/${PRODUCT_ID}/passport/publish`, {
+    post<PublishResult>(`/api/products/${activeProductId()}/passport/publish`, {
       actor: "operator",
       human_name: "operator",
     }),
@@ -603,7 +624,7 @@ export const api = {
   evidence: (params?: { q?: string; productId?: number; limit?: number }) => {
     const search = new URLSearchParams();
     if (params?.q) search.set("q", params.q);
-    search.set("product_id", String(params?.productId ?? PRODUCT_ID));
+    search.set("product_id", String(params?.productId ?? activeProductId()));
     search.set("limit", String(params?.limit ?? 20));
     return call<{ evidence_units: EvidenceOption[] }>(`/api/evidence?${search.toString()}`);
   },
@@ -617,7 +638,7 @@ export const api = {
   }) => post<Claim>("/api/claims", body),
   conflicts: () =>
     call<{ claim_conflicts: ClaimConflictRow[] }>(
-      `/api/claim-conflicts?product_id=${PRODUCT_ID}`,
+      `/api/claim-conflicts?product_id=${activeProductId()}`,
     ),
   resolveConflict: (
     conflictId: number,
@@ -637,14 +658,14 @@ export const api = {
     }>(`/api/claim-conflicts/${conflictId}/resolve`, body),
   ask: (question: string, docType?: string | null) =>
     post<AskResponse>("/api/ask", {
-      product_id: PRODUCT_ID,
+      product_id: activeProductId(),
       question,
       doc_type: docType ?? null,
       top_k: 20,
     }),
   changeEvents: () =>
     call<{ change_events: ChangeEvent[] }>(
-      `/api/change-events?product_id=${PRODUCT_ID}`,
+      `/api/change-events?product_id=${activeProductId()}`,
     ),
   investigateChangeEvent: (changeEventId: number) =>
     post<ChangeEventInvestigation>(

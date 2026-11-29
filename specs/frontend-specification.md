@@ -161,6 +161,14 @@ The stable `public_id` in the middle is the point of the story: printed QR codes
 - All times UTC ISO-8601, rendered local.
 - No UI call path exists into `99_Misc` or privacy-blocked files; they appear only as "excluded (privacy)" rows without content.
 
+## Sign-in and product selection (V1.1b, D-078)
+
+- **With a provider configured** (`NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), the four operator routes render a sign-in gate instead of their content, and the navigation shows the signed-in email with a sign-out control. `/passport/{public_id}` is never gated.
+- **Without one**, every operator route renders as it does in V0: no provider, no network, one demo tenant. This is what the E2E suite exercises.
+- The browser holds the Supabase session only. Sign-in is a client-side call; the access token is attached as `Authorization: Bearer …` to every `/api` request from one place (`lib/api.ts`), and the tenant and role are resolved server-side from `memberships`. The UI never picks a tenant, and hiding a control is never the control.
+- **Product:** the active product is a stored choice, seeded from the dashboard's product list (first product of the tenant when nothing valid is stored, cleared on sign-in). A tenant with more than one product gets a selector on the workspace; every other surface follows the selection. `NEXT_PUBLIC_PRODUCT_ID` is a fallback for the demo surface only, never the identity of the tenant's product.
+- An auth-refused request surfaces the API's message; there is no silent fallback to demo data when a provider is configured.
+
 ## API mapping
 
 Components consume only `/api/*` from `specs/api-specification.md`; no direct DB access from the frontend. Public route `/passport/{public_id}` consumes exactly `GET /api/passport/{public_id}` (+qr.png image URL) — a single projection call, enforced server-side.

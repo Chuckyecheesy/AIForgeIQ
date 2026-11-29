@@ -5,7 +5,6 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 
 import {
   api,
-  PRODUCT_ID,
   type Calculation,
   type Claim,
   type ClaimConflictRow,
@@ -16,6 +15,8 @@ import {
   type ReconciliationAssessment,
 } from "@/lib/api";
 import { Navigation } from "@/components/Navigation";
+import { RequireSession } from "@/components/RequireSession";
+import { useActiveProductId } from "@/lib/use-product";
 
 const CLASSIFICATION_STYLES: Record<string, string> = {
   new: "border-slate-600 text-slate-300",
@@ -1135,6 +1136,7 @@ function ManualClaimForm({
   onFieldChange: (field: string) => void;
   onCreated: (claim: Claim) => void;
 }) {
+  const productId = useActiveProductId();
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("unknown");
   const [evidenceId, setEvidenceId] = useState("");
@@ -1154,7 +1156,7 @@ function ManualClaimForm({
     setSearchError(null);
     try {
       setOptions(
-        (await api.evidence({ q: evidenceQuery.trim(), productId: PRODUCT_ID }))
+        (await api.evidence({ q: evidenceQuery.trim(), productId }))
           .evidence_units,
       );
     } catch (exc) {
@@ -1181,7 +1183,7 @@ function ManualClaimForm({
     try {
       const trimmed = value.trim();
       const claim = await api.createClaim({
-        product_id: PRODUCT_ID,
+        product_id: productId,
         field_key: field,
         value: trimmed ? trimmed : null,
         evidence_scope: scope,
@@ -1382,7 +1384,8 @@ function ManualClaimForm({
   );
 }
 
-export default function EvidencePage() {
+function EvidenceWorkspace() {
+  const productId = useActiveProductId();
   const [claims, setClaims] = useState<Claim[]>([]);
   const [initialClaimId, setInitialClaimId] = useState<number | null>(null);
   const [wantedEvidenceId, setWantedEvidenceId] = useState<number | null>(null);
@@ -1521,7 +1524,7 @@ export default function EvidencePage() {
         <h1 className="mt-2 text-3xl font-semibold">Evidence Reconciliation</h1>
         <p className="mt-2 max-w-3xl text-sm text-slate-400">
           Deterministic classifications of each new claim against existing claims for product{" "}
-          {PRODUCT_ID}, and the deterministic calculation engine that turns verified claims into
+          {productId}, and the deterministic calculation engine that turns verified claims into
           numbers. Nothing here publishes: every action is a human decision and writes an audit
           record.
         </p>
@@ -1953,5 +1956,13 @@ export default function EvidencePage() {
         )}
       </section>
     </main>
+  );
+}
+
+export default function EvidencePage() {
+  return (
+    <RequireSession>
+      <EvidenceWorkspace />
+    </RequireSession>
   );
 }
