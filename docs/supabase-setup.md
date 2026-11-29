@@ -206,6 +206,10 @@ cd backend && uv run alembic upgrade head && uv run alembic check
 
 # 4. The suite against Postgres, not SQLite
 cd backend && uv run pytest -q
+
+# 5. Demo data for the tenant (D-079): corpus, claims, conflicts,
+#    calculations, a published passport, a change event and one research run
+uv run --project backend python scripts/seed_demo_data.py
 ```
 
 ## 9. Where the values live
