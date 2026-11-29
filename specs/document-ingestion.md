@@ -12,6 +12,8 @@
 
 Unparseable outputs (0 extractable chars) still create `document_versions` + evidence-free listing with `ingest_status=unparseable`; excluded from index; no claims. (Real examples: `Certificat_ISO9001_Alumarel.pdf`, `Quality_Policy_signed_2025.pdf`.)
 
+Bytes that are not text at all — a mislabelled JPEG, a truncated archive, an old `.xls` that is an image — are a different terminal state: `ingest_status=parked`, `relevance=unsupported`, `parked_reason` naming the evidence (`binary content (NUL bytes — not a text document)`, `undecodable content (N control bytes…)`, or `binary content (NUL bytes in extracted text)` when a parser hands back a NUL). There is nothing to extract, and Postgres rejects NUL in a text column, so the version is parked with its reason and its bytes stay recorded rather than the ingestion failing mid-insert; no evidence rows and no claims are written. UTF-16 text is a text document: its BOM is honoured, so it parses instead of being mistaken for binary.
+
 ## Upload & immutable versioning
 
 1. `POST /api/documents/upload` (multipart) → compute `sha256`. Identical bytes to an existing version → 200 **already_ingested** (no new row).

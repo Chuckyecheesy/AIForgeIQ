@@ -104,8 +104,41 @@ def _parse_xlsx(content: bytes) -> list[dict]:
 # Plaintext — line units
 # ---------------------------------------------------------------------------
 
+def binary_reason(content: bytes) -> str | None:
+    """Why these bytes are not a text document, or ``None`` when they can be read.
+
+    A mislabelled upload — an old ``.xls`` that is really a JPEG, a truncated
+    archive — decodes through UTF-8 with replacement characters and NULs. SQLite
+    stored that text; Postgres refuses NUL in a text column, so ingestion died
+    inside the evidence insert with a ``DataError``. Nothing can be extracted
+    from such bytes, so the parser says so and the pipeline parks the version
+    with the reason instead of pretending it parsed.
+
+    UTF-16 text is a real text document and starts with a BOM, so it is not
+    mistaken for binary; the decode below honours that BOM.
+    """
+    head = content[:8192]
+    if not head or head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return None
+    if b"\x00" in head:
+        return "binary content (NUL bytes — not a text document)"
+    control = sum(1 for byte in head if byte < 32 and byte not in (9, 10, 13, 12))
+    if control / len(head) > 0.10:
+        return (
+            f"undecodable content ({control} control bytes in the first {len(head)} "
+            "— not a text document)"
+        )
+    return None
+
+
+def _decode_text(content: bytes) -> str:
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return content.decode("utf-16", errors="replace")
+    return content.decode("utf-8", errors="replace")
+
+
 def _parse_plaintext(content: bytes) -> list[dict]:
-    text = content.decode("utf-8", errors="replace")
+    text = _decode_text(content)
     full = text
     units: list[dict] = []
     offset = 0
@@ -175,26 +208,32 @@ def parse_document(
 ) -> dict[str, Any]:
     """Parse a document into evidence units.
 
-    Returns {"units": [...], "page_count": int|None}. Unparseable documents
-    (zero extractable chars) yield an empty units list.
+    Returns {"units": [...], "page_count": int|None, "unsupported_reason": str|None}.
+    Unparseable documents (zero extractable chars) yield an empty units list;
+    bytes that are not text at all yield ``unsupported_reason`` instead, so the
+    caller can park them rather than write text no database will accept.
     """
     units: list[dict] = []
     page_count: int | None = None
+    unsupported_reason: str | None = None
     name = (filename or "").lower()
 
     if name.endswith(".pdf") or (mime_type and "pdf" in mime_type):
         units, page_count = _parse_pdf(content)
     elif name.endswith(".xlsx") or (mime_type and "spreadsheet" in mime_type):
         units = _parse_xlsx(content)
-    elif name.endswith((".txt", ".csv", ".eml")) or (
-        mime_type and ("text" in mime_type or "csv" in mime_type)
-    ):
-        units = _parse_plaintext(content)
     else:
-        # Fallback: treat as plaintext.
-        units = _parse_plaintext(content)
+        # Declared text and the unknown-extension fallback are the two paths
+        # that decode raw bytes, so they are the two that can produce garbage.
+        unsupported_reason = binary_reason(content)
+        if unsupported_reason is None:
+            units = _parse_plaintext(content)
 
-    return {"units": units, "page_count": page_count}
+    return {
+        "units": units,
+        "page_count": page_count,
+        "unsupported_reason": unsupported_reason,
+    }
 
 
 def parse_webpage(url: str) -> dict[str, Any]:
