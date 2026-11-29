@@ -606,6 +606,9 @@ function Workspace() {
     dashboard?.products.find((entry) => entry.id === productId) ??
     dashboard?.products[0] ??
     null;
+  // A tenant with no product is a real state, not a slow load: nothing below
+  // can be uploaded, reviewed or published until one exists.
+  const emptyTenant = dashboard !== null && dashboard.products.length === 0;
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -724,11 +727,25 @@ function Workspace() {
 
       <div className="mx-auto mt-8 max-w-5xl space-y-6">
         {error ? <ErrorBanner message={error} /> : null}
-        <ProductCard product={product} />
+        {emptyTenant ? (
+          <section className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-5">
+            <h2 className="text-lg font-semibold text-amber-100">
+              This manufacturer has no product yet
+            </h2>
+            <p className="mt-1 max-w-3xl text-sm text-amber-100/80">
+              A product is what documents, claims and a passport hang from, so there is nothing to
+              show until this tenant has one. Create its first product (part number, name and the
+              manufacturer it belongs to) and reload this page.
+            </p>
+          </section>
+        ) : (
+          <ProductCard product={product} />
+        )}
         {product?.public_id ? <PassportQrCard publicId={product.public_id} /> : null}
 
-        <UploadPanel productId={productId} onUploaded={afterUpload} />
+        {emptyTenant ? null : <UploadPanel productId={productId} onUploaded={afterUpload} />}
 
+        {emptyTenant ? null : (
         <section className="rounded-lg border border-slate-800 p-5">
           <div className="flex items-baseline justify-between">
             <h2 className="text-lg font-semibold">Processing activity</h2>
@@ -751,8 +768,9 @@ function Workspace() {
             />
           </div>
         </section>
+        )}
 
-        <AskBox />
+        {emptyTenant ? null : <AskBox />}
 
         <section className="rounded-lg border border-slate-800 p-5 text-sm text-slate-400">
           <h2 className="text-lg font-semibold text-slate-100">Next</h2>
