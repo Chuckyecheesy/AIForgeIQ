@@ -15,20 +15,24 @@ the JWKS URL are the parts that matter and they are stable.
 
 ## 1. Create the project
 
-1. supabase.com → **New project**. Pick the region closest to the Lambda region (same continent,
-   not necessarily the same city).
-2. Generate a long random **database password** and store it in your password manager. It cannot
-   be recovered later, only reset (and resetting it breaks every connection string).
-3. Plan: **Free** for now (D-069). Note the trade: Free pauses a project after **7 days of
-   inactivity** and takes no automatic backups. Section 7 handles the pause.
+1. supabase.com → **New project**. Organization: whatever the free org is.
+2. **Project name:** `aiforgeiq` (the display name only; the project ref in the URL is generated).
+3. **Database password:** use **Generate a password** and copy it into your password manager before clicking create — it is shown once, and it can only be reset later, which breaks every connection string already using it.
+4. **Region:** pick the specific region nearest the Lambda region (for `us-east-1`, choose East US / North Virginia). Region cannot be changed after creation without a migration.
+5. **GitHub (optional): skip it.** Our schema is Alembic's; connecting the repo here would invite a second migration mechanism (D-056).
+6. **Data access toggles** — see §2 for why:
+   - Enable Data API → **off**
+   - Grant API access to new tables automatically → **off**
+   - Enable RLS on new tables automatically → **on**
+7. Plan: **Free** for now (D-069). Note the trade: Free pauses a project after **7 days of inactivity** and takes no automatic backups. Section 7 handles the pause.
 
 ## 2. Turn off what we do not use
 
-**Disable the Data API.** It exposes the `public` schema over HTTP with the *publishable* key,
-which is public by design; with RLS not yet enabled (D-070 defers RLS), every table in that schema
-would be readable and writable by anyone holding the key. We never call it, so switch it off in
-**Settings → API** (the Data API / PostgREST toggle). Storage and Realtime need nothing done —
-we do not use them, and they are inert without their own setup.
+**Disable the Data API.** It exposes the `public` schema over HTTP with the *publishable* key, which is public by design; with RLS not yet applied to our tables (D-070 defers RLS), every table in that schema would be readable and writable by anyone holding the key. We never call it, so switch it off in **Settings → API** (the Data API / PostgREST toggle). Storage and Realtime need nothing done — we do not use them, and they are inert without their own setup.
+
+**Grant API access to new tables automatically: off.** It is the second half of the same exposure — it hands new `public` tables to the Data API's roles by default. Off is also what the dashboard recommends.
+
+**Enable RLS on new tables automatically: on.** It costs nothing for us (our own `postgres` role owns the tables and is not restricted by RLS) and it is a safety net: if the Data API is ever switched back on, or a table is created through the dashboard by mistake, the default answer is "no rows" rather than "all rows". Our Alembic-created tables still need the explicit RLS work deferred to D-070; this toggle only governs tables created through the dashboard.
 
 Re-enable the Data API only if a later phase deliberately adopts PostgREST *with* RLS policies.
 
