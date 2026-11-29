@@ -342,6 +342,19 @@ const ASSESSMENT_STYLES: Record<string, string> = {
   insufficient: "border-amber-500/60 text-amber-300",
 };
 
+/**
+ * The verdict in words, and always about the claim.
+ *
+ * A passage is not judged on whether the value is true in the abstract: it is
+ * judged as the evidence cited for this claim, so the badge names that relation
+ * rather than printing the raw `supports|contradicts|insufficient` enum.
+ */
+const ASSESSMENT_LABELS: Record<string, string> = {
+  supports: "supports claim",
+  contradicts: "contradicts claim",
+  insufficient: "doesn't support claim",
+};
+
 function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -507,8 +520,11 @@ function EvidenceUnitCard({ unit, value }: { unit: ClaimEvidenceUnit; value: str
           hash {(unit.unit_hash ?? "").slice(0, 12)}
           {unit.unit_hash ? "…" : ""}
         </span>
-        <span className={`rounded border px-2 py-0.5 uppercase tracking-wide ${assessmentStyle}`}>
-          {unit.assessment ?? "unassessed"}
+        <span
+          className={`rounded border px-2 py-0.5 uppercase tracking-wide ${assessmentStyle}`}
+          title="The RuleGrader's verdict on this passage as evidence for this claim"
+        >
+          {ASSESSMENT_LABELS[unit.assessment ?? ""] ?? "unassessed"}
         </span>
         {unit.assessed_by ? <span className="text-slate-500">{unit.assessed_by}</span> : null}
       </header>
@@ -785,7 +801,7 @@ function ClaimDetail({
           <input
             className="min-w-[12rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-600"
             onChange={(event) => setEvidenceQuery(event.target.value)}
-            placeholder="search the passage text to cite"
+            placeholder="search for the passage that supports this claim"
             value={evidenceQuery}
           />
           <button
@@ -879,27 +895,34 @@ function ClaimDetail({
           key={unit.evidence_id}
         >
           <EvidenceUnitCard unit={unit} value={value} />
-          <div className="ml-3 flex flex-wrap items-center gap-2 pb-2 text-xs">
-            <span className="text-slate-500">Judge this passage:</span>
-            {(
-              [
-                ["supports", "Supports the value"],
-                ["contradicts", "Contradicts it"],
-                ["insufficient", "Does not support it"],
-              ] as const
-            ).map(([assessment, label]) => (
-              <button
-                key={assessment}
-                className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 disabled:opacity-40"
-                disabled={
-                  busy !== null || (assessment !== "supports" && reason.trim().length === 0)
-                }
-                onClick={() => void assess(unit.evidence_id, assessment)}
-                type="button"
-              >
-                {busy === `evidence-${unit.evidence_id}-${assessment}` ? "Saving…" : label}
-              </button>
-            ))}
+          <div className="ml-3 pb-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-slate-500">Judge this passage:</span>
+              {(
+                [
+                  ["supports", "Supports the claim"],
+                  ["contradicts", "Contradicts the claim"],
+                  ["insufficient", "Doesn't support the claim"],
+                ] as const
+              ).map(([assessment, label]) => (
+                <button
+                  key={assessment}
+                  className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 disabled:opacity-40"
+                  disabled={
+                    busy !== null || (assessment !== "supports" && reason.trim().length === 0)
+                  }
+                  onClick={() => void assess(unit.evidence_id, assessment)}
+                  type="button"
+                >
+                  {busy === `evidence-${unit.evidence_id}-${assessment}` ? "Saving…" : label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-slate-600">
+              One question: does the passage cited for this claim support the claim? The RuleGrader
+              scores it, and a human verdict here replaces that score — either way it is evidence
+              for the claim, never a verdict on whether the claim is true.
+            </p>
           </div>
         </div>
       ))}

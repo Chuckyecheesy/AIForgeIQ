@@ -76,6 +76,13 @@ test.describe("Evidence Intelligence", () => {
     await expect(page.getByText(/Net mass: 1\.42 kg/)).toBeVisible();
     await expect(page.getByText(/evidence #\d+/)).toBeVisible();
     await expect(page.getByText(/p\.1/)).toBeVisible();
+
+    // A passage is judged as evidence *for the claim* — one referent across the
+    // row, and never worded as if the value itself had been verified (D-105).
+    await expect(page.getByText("Judge this passage:")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Supports the claim" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Contradicts the claim" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Doesn't support the claim" })).toBeVisible();
   });
 
   test("filters claims by value", async ({ page }) => {
