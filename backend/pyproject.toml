@@ -33,6 +33,10 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["../tests"]
 pythonpath = [".."]
+# The whole suite runs in ~90 s. A single test sitting for two minutes is a hang,
+# not slowness: dump every thread's stack and fail it instead of waiting forever
+# with no evidence of where it stopped (one such run cost 14 quiet minutes).
+faulthandler_timeout = 120
 
 [tool.ruff]
 line-length = 100
