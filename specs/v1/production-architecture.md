@@ -36,6 +36,16 @@ Separate short-lived HTTP from long-running parsing/agent work; design async pro
 
 V1.0 Foundation (cloud deploy design; Lambda packaging; S3 private storage; DB selection; environments/secrets) → V1.1 Multi-manufacturer (auth, roles, tenant isolation, audit) → V1.2 Reliable AI workflows (persistent jobs, retry/idempotency, durable agent state) → V1.3 Production RAG (tenant-scoped indexing, re-indexing, evaluation) → V1.4 Operational readiness (backups, alerts, rate limits, security review, rollback, retention). Phases are a proposed roadmap, not a first-release promise; prioritize security, data isolation, reliable storage, recoverable workflows first.
 
+## V1.2 gate evidence (2026-11-29)
+
+AT-019 is demonstrated locally ahead of the cloud phases it belongs to (D-057, D-058). Everything here runs with SQLite, no remote provider and no AWS account.
+
+- **Durable work queue:** `processing_jobs` carries ingestion and agent investigations, one row per target under an idempotency key, claimed by conditional update with a lease and bounded by `max_attempts`. `tests/test_v12_durable_jobs.py` (9 tests) proves enqueue idempotency, an exclusive claim, expired-lease reclaim, an exhausted budget ending `failed`, a failed job re-enqueued as the same row, `POST /process` returning 200 with exactly one job row, and a job queued by an HTTP process drained by `backend.app.worker --once` in a separate process.
+- **Agent durability:** `run_investigation` checkpoints `agent_runs.trace` after every iteration; a retry closes the abandoned run as `interrupted` and opens a new one rather than overwriting it; `POST /api/change-events/{id}/investigate` claims and runs the durable `agent` job so a process death mid-run leaves recoverable work. `tests/test_v12_agent_durability.py` (4 tests) covers the crash/reclaim/retry path and the stopped-server case.
+- **Readable traces:** `GET /api/change-events/{id}/agent-runs` returns every attempt for an event with its full trace, interrupted runs included; `GET /api/change-events` carries `agent_runs` summaries beside the existing `agent_run`, so `/change` is unchanged.
+- **Commands of record:** `uv run pytest` → 264 passed; `uv run ruff check .` → clean; `scripts/demo.sh` → DEMO: PASS.
+- **Still open for V1.0:** the lease is a SQLite-friendly conditional update rather than a Postgres row lock, and a retried agent attempt replans from the start instead of resuming a half-finished loop. A lost lease can duplicate a claim set on ingestion; neither is a correctness problem for evidence, but both are revisit items once the database moves.
+
 ## V0→V1 migration note
 
 The V0 codebase keeps provider (LLMProvider and Reranker JSIs), storage (UPLOAD_DIR abstraction), and database (SQLAlchemy models) boundaries that permit this migration without re-architecture: the same claim/evidence/change_event/passport schema moves to Postgres; the same litigation secrets remain env-provided; business logic never assumes local paths beyond `UPLOAD_DIR`. No V1 code is to be written during the hackathon window.

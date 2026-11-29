@@ -18,9 +18,10 @@ import threading
 import uuid
 from time import monotonic
 
+from backend.app.agent.execution import interrupt_investigation, run_agent_investigation
 from backend.app.ingestion.execution import MISSING, process_version
 from backend.app.ingestion.pipeline import TERMINAL_STATUSES
-from backend.app.jobs import claim_next, complete_job, fail_job, recover_expired
+from backend.app.jobs import AGENT, claim_next, complete_job, fail_job, recover_expired
 from backend.app.models import DocumentVersion
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,26 @@ class JobConsumer:
 
     # -- execution --------------------------------------------------------
     def _execute(self, job) -> None:
+        if job.kind == AGENT:
+            self._execute_agent(job)
+            return
+        self._execute_ingest(job)
+
+    def _execute_agent(self, job) -> None:
+        """One investigation attempt, with its run kept even when it dies."""
+        try:
+            run_agent_investigation(self.app, job.target_id)
+        except Exception as exc:  # noqa: BLE001 - an attempt must not kill the loop
+            logger.warning("agent job %s attempt failed: %s", job.id, exc)
+            error = f"investigation error: {exc}"
+            with self.app.state.session_factory() as session:
+                interrupt_investigation(session, job.target_id, error)
+                fail_job(session, job.id, error, owner=self.owner)
+            return
+        with self.app.state.session_factory() as session:
+            complete_job(session, job.id, owner=self.owner)
+
+    def _execute_ingest(self, job) -> None:
         try:
             status = process_version(self.app, job.target_id)
         except Exception as exc:  # noqa: BLE001 - an attempt must not kill the loop

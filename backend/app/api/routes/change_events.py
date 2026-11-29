@@ -9,6 +9,8 @@ output mutate claim state would erase the boundary AT-016 guards.
 
 from __future__ import annotations
 
+import os
+import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Query, Request
@@ -18,8 +20,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app import change_detection, review
+from backend.app.agent.execution import interrupt_investigation, runs_for_event
 from backend.app.agent.graph import run_investigation
 from backend.app.change_impact import ChangeImpactError, apply_impact_report
+from backend.app.jobs import claim_job, complete_job, enqueue_agent, fail_job
 from backend.app.models import AgentRun, ChangeEvent, Document, DocumentVersion
 
 router = APIRouter()
@@ -45,17 +49,41 @@ def _error(exc: review.ReviewError) -> JSONResponse:
     return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
-def _reset_to_pending(session: Session, change_event_id: int) -> None:
-    """A failed run must not strand the event in ``investigating`` (D-044)."""
-    session.rollback()
-    event = session.get(ChangeEvent, change_event_id)
-    if event is not None and event.status == "investigating":
-        event.status = "pending_confirmation"
-        session.commit()
-
-
 def _iso(value):
     return value.isoformat() if value is not None else None
+
+
+def _agent_run_payload(run: AgentRun) -> dict:
+    """One investigation attempt with the trace it retained, partial runs included."""
+    return {
+        "id": int(run.id),
+        "change_event_id": int(run.change_event_id),
+        "created_at": _iso(run.created_at),
+        "finished_at": _iso(run.finished_at),
+        "iterations_used": run.iterations_used,
+        "llm_profile": run.llm_profile,
+        "outcome": run.outcome,
+        "error": run.error,
+        "iterations": [
+            {
+                "iteration": entry.get("iteration"),
+                "tool": entry.get("tool"),
+                "input": entry.get("input"),
+                "output": entry.get("output"),
+                "planner": entry.get("planner"),
+            }
+            for entry in (run.trace or [])
+            if isinstance(entry, dict)
+        ],
+    }
+
+
+def _agent_run_summary(run: AgentRun) -> dict:
+    return {
+        key: value
+        for key, value in _agent_run_payload(run).items()
+        if key != "iterations"
+    }
 
 
 def _version_no(session: Session, version_id: int | None) -> int | None:
@@ -133,6 +161,11 @@ def _event_payload(session: Session, event: ChangeEvent) -> dict:
             if run is not None
             else None
         ),
+        # Every attempt for the event, newest first: an interrupted run keeps the
+        # trace it checkpointed, so a crash is inspectable rather than invisible.
+        "agent_runs": [
+            _agent_run_summary(item) for item in runs_for_event(session, event.id)
+        ],
     }
 
 
@@ -276,13 +309,40 @@ def resolve_change_event(
         session.close()
 
 
+@router.get("/api/change-events/{change_event_id}/agent-runs")
+def list_agent_runs(request: Request, change_event_id: int):
+    """Every investigation attempt for an event, with the trace each retained.
+
+    Reads retained ``agent_runs`` rows, including a run a worker restart
+    interrupted, so a partial investigation is still inspectable.
+    """
+    session: Session = request.app.state.session_factory()
+    try:
+        event = session.get(ChangeEvent, int(change_event_id))
+        if event is None:
+            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        return {
+            "change_event_id": int(change_event_id),
+            "agent_runs": [
+                _agent_run_payload(item)
+                for item in runs_for_event(session, int(change_event_id))
+            ],
+        }
+    finally:
+        session.close()
+
+
 @router.post("/api/change-events/{change_event_id}/investigate")
 def investigate_change_event(request: Request, change_event_id: int):
     """Run the bounded read-only agent for one confirmed version pairing.
 
     Human-triggered and side-effect free on claims: the only writes are the
-    ``agent_runs`` trace and ``change_events.impact_report``.
+    ``agent_runs`` trace and ``change_events.impact_report``. The investigation
+    is a durable ``agent`` job (AT-019): this request claims the row and runs it
+    inline so the response stays synchronous, but a process that dies mid-run
+    leaves the job and its checkpointed trace for the consumer or worker.
     """
+    settings = request.app.state.settings
     session: Session = request.app.state.session_factory()
     try:
         event = session.get(ChangeEvent, change_event_id)
@@ -298,17 +358,41 @@ def investigate_change_event(request: Request, change_event_id: int):
                 },
                 status_code=409,
             )
+        job, _ = enqueue_agent(
+            session, int(event.id), max_attempts=settings.jobs_max_attempts
+        )
+        owner = f"investigate:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        claimed = claim_job(
+            session,
+            int(job.id),
+            owner=owner,
+            lease_seconds=settings.jobs_lease_seconds,
+        )
+        if claimed is None:
+            return JSONResponse(
+                {
+                    "detail": (
+                        "an investigation for this change event is already queued "
+                        "or running"
+                    )
+                },
+                status_code=409,
+            )
         try:
             run = run_investigation(session, int(event.id))
         except ValueError as exc:
             # The report failed schema/ID validation: no guess is persisted.
-            _reset_to_pending(session, change_event_id)
-            return JSONResponse(
-                {"detail": f"investigation refused the report: {exc}"}, status_code=409
-            )
-        except Exception:
-            _reset_to_pending(session, change_event_id)
+            detail = f"investigation refused the report: {exc}"
+            interrupt_investigation(session, int(event.id), detail)
+            fail_job(session, int(job.id), detail, permanent=True, owner=owner)
+            return JSONResponse({"detail": detail}, status_code=409)
+        except Exception as exc:
+            error = f"investigation error: {exc}"
+            interrupt_investigation(session, int(event.id), error)
+            fail_job(session, int(job.id), error, owner=owner)
             raise
+        complete_job(session, int(job.id), owner=owner)
+        session.refresh(event)
         return JSONResponse(
             {
                 "change_event_id": int(event.id),

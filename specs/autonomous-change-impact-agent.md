@@ -70,6 +70,21 @@ its final iteration, so no plan can place a write mid-run. A step that raises is
 recorded in the trace as an error and the investigation continues, because a bad
 read is information, not a failure to hide.
 
+## Durability (AT-019, D-058)
+
+The investigation is durable work, not request-local state.
+`POST /api/change-events/{id}/investigate` enqueues one `processing_jobs` row
+(`kind='agent'`, key `agent:change-event:<id>`), claims it and runs the loop inline, so the
+response stays synchronous while the row outlives the process. `agent_runs.trace` is
+checkpointed after every iteration; if the worker dies, the claim expires, the job is
+reclaimed, and the retry closes the abandoned run as `outcome='interrupted'` with its
+partial trace intact before opening a new one. Every attempt is readable at
+`GET /api/change-events/{id}/agent-runs`, and `GET /api/change-events/{id}` lists them as
+summaries beside the latest `agent_run`. A retry replans from the start: the reads are
+deterministic and the budget is six iterations, so resuming mid-loop buys nothing.
+Durability never widens authority — the agent still writes only its trace and the report,
+and `apply` remains the deterministic step that moves a claim.
+
 ## Impact report schema (Pydantic `/`JSON)
 
 ```json

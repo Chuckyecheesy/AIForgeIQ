@@ -1,15 +1,21 @@
 """Durable processing-job queue (V1.2, AT-019).
 
 A ``processing_jobs`` row is the unit of background work. The HTTP layer only
-writes rows (:func:`enqueue_ingest`); a consumer claims one with a conditional
-update and a lease (:func:`claim_next`), runs it, then records the outcome
-(:func:`complete_job` / :func:`fail_job`). :func:`recover_expired` puts work
-whose worker died back on the queue, so a restart loses no run.
+writes rows (:func:`enqueue_job`); a consumer claims one with a conditional
+update and a lease (:func:`claim_job` / :func:`claim_next`), runs it, then
+records the outcome (:func:`complete_job` / :func:`fail_job`).
+:func:`recover_expired` puts work whose worker died back on the queue, so a
+restart loses no run.
 
-The rules this module enforces (``specs/database-schema.md``, D-057):
+Kinds: ``ingest`` (one document version) and ``agent`` (one change-event
+investigation). Both use the same lease, retry and idempotency rules; the work
+itself lives in ``backend.app.ingestion.execution`` and
+``backend.app.agent.execution``.
 
-- one row per ``idempotency_key`` — enqueueing the same version twice returns
-  the same row, so a retried request cannot start a second ingestion;
+The rules this module enforces (``specs/database-schema.md``, D-057/D-058):
+
+- one row per ``idempotency_key`` — enqueueing the same target twice returns the
+  same row, so a retried request cannot start a second run;
 - a claim is ``UPDATE ... WHERE id = :id AND state = 'queued'``, so two workers
   cannot both win the same job;
 - an attempt is counted at claim time, so a worker that dies mid-run still
@@ -17,8 +23,7 @@ The rules this module enforces (``specs/database-schema.md``, D-057):
   looping forever;
 - a lease owner's result is only recorded while it still holds the lease.
 
-Nothing here approves, verifies or publishes: the work itself lives in
-``backend.app.ingestion.execution``.
+Nothing here approves, verifies or publishes.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from sqlalchemy.orm import Session
 from backend.app.models import ProcessingJob
 
 INGEST = "ingest"
+AGENT = "agent"
 
 QUEUED = "queued"
 RUNNING = "running"
@@ -56,17 +62,30 @@ def ingest_key(version_id: int) -> str:
     return f"ingest:version:{version_id}"
 
 
-def enqueue_ingest(
-    session: Session, version_id: int, *, max_attempts: int = 3
+def agent_key(change_event_id: int) -> str:
+    """The idempotency key for investigating one change event.
+
+    One investigation row per event: a repeated ``/investigate`` returns the same
+    job, and a retry after a crash runs that row rather than opening a second one.
+    """
+    return f"agent:change-event:{change_event_id}"
+
+
+def enqueue_job(
+    session: Session,
+    *,
+    kind: str,
+    target_id: int,
+    key: str,
+    max_attempts: int = 3,
 ) -> tuple[ProcessingJob, bool]:
-    """Queue ingestion for ``version_id``; returns ``(job, should_run)``.
+    """Queue work for ``target_id``; returns ``(job, should_run)``.
 
     ``should_run`` is true for a new row and for a previously failed job that is
     being retried, so the caller can tell "already queued" from "work is ready".
-    An explicit re-enqueue of a failed job resets its attempts: a human pressing
-    process again is a new intent, not a replay.
+    An explicit re-enqueue of a failed job resets its attempts: a human asking
+    again is a new intent, not a replay.
     """
-    key = ingest_key(version_id)
     existing = session.scalar(
         select(ProcessingJob).where(ProcessingJob.idempotency_key == key)
     )
@@ -84,8 +103,8 @@ def enqueue_ingest(
         return existing, True
 
     job = ProcessingJob(
-        kind=INGEST,
-        target_id=version_id,
+        kind=kind,
+        target_id=target_id,
         idempotency_key=key,
         state=QUEUED,
         attempts=0,
@@ -95,7 +114,7 @@ def enqueue_ingest(
     try:
         session.commit()
     except IntegrityError:
-        # Another worker enqueued the same version between the select and the
+        # Another worker enqueued the same target between the select and the
         # insert; the unique key is the arbiter, and its row is the one to use.
         session.rollback()
         existing = session.scalar(
@@ -105,6 +124,65 @@ def enqueue_ingest(
             raise
         return existing, False
     return job, True
+
+
+def enqueue_ingest(
+    session: Session, version_id: int, *, max_attempts: int = 3
+) -> tuple[ProcessingJob, bool]:
+    """Queue ingestion for one document version."""
+    return enqueue_job(
+        session,
+        kind=INGEST,
+        target_id=version_id,
+        key=ingest_key(version_id),
+        max_attempts=max_attempts,
+    )
+
+
+def enqueue_agent(
+    session: Session, change_event_id: int, *, max_attempts: int = 3
+) -> tuple[ProcessingJob, bool]:
+    """Queue the investigation of one change event."""
+    return enqueue_job(
+        session,
+        kind=AGENT,
+        target_id=change_event_id,
+        key=agent_key(change_event_id),
+        max_attempts=max_attempts,
+    )
+
+
+def claim_job(
+    session: Session,
+    job_id: int,
+    *,
+    owner: str,
+    lease_seconds: int,
+    now: datetime | None = None,
+) -> ProcessingJob | None:
+    """Lease one specific job to ``owner``, or return ``None`` if it was taken.
+
+    Used by the synchronous ``/investigate`` path, which runs the job it just
+    queued in-request and must not race the consumer for it.
+    """
+    now = now or utcnow()
+    result = session.execute(
+        update(ProcessingJob)
+        .where(ProcessingJob.id == job_id, ProcessingJob.state == QUEUED)
+        .values(
+            state=RUNNING,
+            lease_owner=owner,
+            lease_expires_at=now + timedelta(seconds=lease_seconds),
+            attempts=ProcessingJob.attempts + 1,
+            started_at=func.coalesce(ProcessingJob.started_at, func.now()),
+        )
+    )
+    session.commit()
+    if result.rowcount != 1:
+        return None
+    # populate_existing: the UPDATE changed columns the identity map may still
+    # hold stale (unset) values for, and the caller acts on exactly those.
+    return session.get(ProcessingJob, job_id, populate_existing=True)
 
 
 def claim_next(
@@ -120,7 +198,6 @@ def claim_next(
     returns ``None`` rather than stealing work. ``attempts`` is incremented here
     because an attempt that kills its worker still counts against the budget.
     """
-    now = now or utcnow()
     candidate_id = session.scalar(
         select(ProcessingJob.id)
         .where(
@@ -132,23 +209,9 @@ def claim_next(
     )
     if candidate_id is None:
         return None
-    result = session.execute(
-        update(ProcessingJob)
-        .where(ProcessingJob.id == candidate_id, ProcessingJob.state == QUEUED)
-        .values(
-            state=RUNNING,
-            lease_owner=owner,
-            lease_expires_at=now + timedelta(seconds=lease_seconds),
-            attempts=ProcessingJob.attempts + 1,
-            started_at=func.coalesce(ProcessingJob.started_at, func.now()),
-        )
+    return claim_job(
+        session, candidate_id, owner=owner, lease_seconds=lease_seconds, now=now
     )
-    session.commit()
-    if result.rowcount != 1:
-        return None
-    # populate_existing: the UPDATE changed columns the identity map may still
-    # hold stale (unset) values for, and the caller acts on exactly those.
-    return session.get(ProcessingJob, candidate_id, populate_existing=True)
 
 
 def complete_job(session: Session, job_id: int, *, owner: str | None = None) -> bool:

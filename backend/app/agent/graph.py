@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.agent.planner import InvestigationState, Planner, get_planner
@@ -304,6 +305,31 @@ def _run_tool(
     raise ValueError(f"unknown investigation tool {tool!r}")
 
 
+def close_unfinished_runs(session: Session, change_event_id: int, error: str) -> int:
+    """Close runs an earlier worker left open, keeping their partial traces.
+
+    A crash mid-loop leaves an ``agent_runs`` row with ``finished_at`` null and
+    whatever the last checkpoint committed. That trace stays readable; the row
+    is stamped ``interrupted`` so a reader can tell it apart from a completed run.
+    Returns how many rows were closed.
+    """
+    stale = session.scalars(
+        select(AgentRun).where(
+            AgentRun.change_event_id == int(change_event_id),
+            AgentRun.finished_at.is_(None),
+        )
+    ).all()
+    for previous in stale:
+        previous.finished_at = utcnow()
+        previous.outcome = "interrupted"
+        previous.error = error[:2000]
+        if previous.iterations_used is None:
+            previous.iterations_used = len(previous.trace or [])
+    if stale:
+        session.commit()
+    return len(stale)
+
+
 def run_investigation(
     session: Session,
     change_event_id: int,
@@ -315,6 +341,14 @@ def run_investigation(
     event = session.get(ChangeEvent, int(change_event_id))
     if event is None:
         raise ValueError(f"change event {change_event_id} not found")
+
+    # A retry after a crash starts a new run; the old one keeps its trace and is
+    # marked interrupted rather than being silently overwritten (AT-019).
+    close_unfinished_runs(
+        session,
+        int(event.id),
+        "worker stopped before the run finished; retried as a new run",
+    )
 
     settings = Settings(_env_file=None)
     run = AgentRun(
@@ -368,6 +402,11 @@ def run_investigation(
                 "planner": chosen_planner.name,
             }
         )
+        # Checkpoint after every iteration: a worker that dies here leaves a
+        # readable trace instead of an empty run row (AT-019).
+        run.trace = list(trace)
+        run.iterations_used = len(trace)
+        session.commit()
 
     # Both sides of the revision are what a diff needs; otherwise the budget must
     # have covered the documented reads.
