@@ -1499,3 +1499,17 @@ AccessDeniedException … not authorized to perform: s3:GetObject on resource:
 **Evidence.** Run 46274053175: `preconditions: success`, **`frontend → S3 + CloudFront: success`** (the export with the same-origin API base and the inlined Supabase values is live), `packages → Lambda: failure` on the `s3:GetObject` denial above. The claims probe (`v1.0-oidc-claims`) is a temporary branch and gets deleted once the Lambda job is green.
 
 **Outcome.** Run 46274719904 (`Deploy`, `target=all`, ref `main`) is green: `preconditions: success`, `packages → Lambda: success`, `frontend → S3 + CloudFront: success`. Both functions were replaced — `CodeSize` 63,992,925 (api) and 78,714,242 (ingest) — and the job's post-deploy smoke test read `{"status":"ok"}` from `/api/health` on the distribution domain. The `v1.0-oidc-claims` probe branch is deleted; main's `deploy.yml` carries only `guard`, `frontend` and `lambdas`.
+
+## D-099 — The live URL lives in the run summary, not in an `environment`
+
+**Date:** 2026-11-29. **Related:** D-098 (the same `sub` claim, a different suffix).
+
+**Problem.** A green deploy ended with no address a person could click: the run page named no URL, so the site had to be remembered or reconstructed from `DISTRIBUTION_DOMAIN`.
+
+**Option tried and rejected.** A job-level `environment: {name: production, url: https://<domain>/}` makes GitHub render a *View deployment* button, and it does produce the right record — the deployment created in run 46275353359 carries `environment_url = https://d3shv1r8etvbar.cloudfront.net/`. But declaring an environment **rewrites the OIDC subject** to `repo:<owner>@<id>/<repo>@<id>:environment:<name>`, which contains **no ref**, so the trust policy written from D-098 stops matching and the run died at `configure-aws-credentials` with the same `Not authorized to perform sts:AssumeRoleWithWebIdentity` as before. The substitution is silent in the workflow file, which is what makes it a trap: the job reads as "just add a URL".
+
+It also *weakens* the boundary: an environment subject has no ref, so any branch that declares the same environment can request it, whereas `ref:refs/heads/main` cannot.
+
+**Decision.** No `environment:` on the deploy jobs. The three jobs write the site, passport and health URLs into `$GITHUB_STEP_SUMMARY` (and `tee` them to the log so the content is verifiable), which puts clickable links at the top of every run with no AWS trust change and no widening. The button form stays available later as an owner decision: it needs the environment subject added to the trust **and** a deployment branch policy pinning that environment to `main`.
+
+**Evidence.** Run 46275353359 (rejected, environment present) → `##[error]Could not assume role with OIDC`; the correction is verified by the run recorded in this entry's follow-up, where the summary step prints the URLs and the job is green.
