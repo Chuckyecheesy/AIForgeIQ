@@ -20,7 +20,7 @@ test.describe("Knowledge Workspace", () => {
     const table = page.getByRole("table");
     await expect(table.getByText(/product_spec_sheet/)).toBeVisible();
     await expect(table.getByText(/draft_dpp_data/)).toBeVisible();
-    await expect(table.getByText("v1").first()).toBeVisible();
+    await expect(table.getByRole("columnheader", { name: "Version" })).toHaveCount(0);
     await expect(table.getByText("complete").first()).toBeVisible();
     await expect(page.getByText("idle · every version is terminal")).toBeVisible();
   });
