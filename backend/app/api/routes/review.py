@@ -34,6 +34,10 @@ class ActionRequest(BaseModel):
     reason: str | None = None
     value: Any = None
     human_name: str | None = None
+    # Edit may amend the value, its applicability scope and its citations in
+    # one human act (a manual claim, or a passage found by hand).
+    evidence_ids: list[int] = Field(default_factory=list)
+    evidence_scope: str | None = None
 
 
 class EvidenceAssessmentRequest(BaseModel):
@@ -119,8 +123,16 @@ def edit_claim(request: Request, claim_id: int, body: ActionRequest | None = Non
         actor = body.actor if body is not None else None
         value = body.value if body is not None else None
         human_name = body.human_name if body is not None else None
+        evidence_ids = body.evidence_ids if body is not None else []
+        evidence_scope = body.evidence_scope if body is not None else None
         claim = review.edit_claim(
-            session, claim_id, value, actor=actor, human_name=human_name
+            session,
+            claim_id,
+            value,
+            actor=actor,
+            human_name=human_name,
+            evidence_ids=evidence_ids,
+            evidence_scope=evidence_scope,
         )
         return JSONResponse(review.serialize_claim(session, claim))
     except review.ReviewError as exc:

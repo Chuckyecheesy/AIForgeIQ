@@ -10,11 +10,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.models import Claim, ClaimEvidence, Document, DocumentVersion, Evidence
-from backend.app.review import EXTERNAL_RESEARCH_DOC_TYPE
+from backend.app.review import EXTERNAL_RESEARCH_DOC_TYPE, has_document_conflict
 
 router = APIRouter()
 
@@ -112,6 +112,7 @@ def _claim_payload(
     evidence_ids: list[int],
     previews: list[dict] | None = None,
     flip: dict | None = None,
+    override_allowed: bool = False,
 ) -> dict:
     return {
         "id": claim.id,
@@ -130,6 +131,9 @@ def _claim_payload(
         "created_at": _iso(claim.created_at),
         "updated_at": _iso(claim.updated_at),
         "flagged_by_change_event": flip,
+        # The same predicate the override endpoint enforces (D-053), so the
+        # button cannot drift from the server's rule.
+        "override_allowed": override_allowed,
     }
 
 
@@ -211,7 +215,15 @@ def list_claims(
     product_id: int,
     field_key: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    include_rejected: bool = Query(default=False),
 ):
+    """Claims in the operator's working set.
+
+    A rejected claim has left the working set: it is no longer returned unless
+    the caller asks for it explicitly (``status=rejected`` for the audit trail,
+    or ``include_rejected=true``). Its history stays readable; nothing is
+    deleted.
+    """
     session: Session = request.app.state.session_factory()
     try:
         statement = select(Claim).where(Claim.product_id == product_id)
@@ -219,6 +231,10 @@ def list_claims(
             statement = statement.where(Claim.field_key == field_key)
         if status:
             statement = statement.where(Claim.status.in_([status]))
+        elif not include_rejected:
+            statement = statement.where(
+                or_(Claim.status.is_(None), Claim.status != "rejected")
+            )
         claims = session.scalars(statement.order_by(Claim.id)).all()
 
         links = session.execute(
@@ -239,6 +255,7 @@ def list_claims(
                     evidence_ids.get(int(claim.id), []),
                     previews.get(int(claim.id), []),
                     flips.get(int(claim.id)),
+                    has_document_conflict(session, claim),
                 )
                 for claim in claims
             ]
