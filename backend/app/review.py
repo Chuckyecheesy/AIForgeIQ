@@ -318,6 +318,85 @@ def approve_claim(
     return claim
 
 
+#: The vocabulary a human may set on one claim↔evidence link.
+EVIDENCE_ASSESSMENTS = ("supports", "contradicts", "insufficient")
+
+
+def assess_claim_evidence(
+    session: Session,
+    claim_id: int,
+    evidence_id: int,
+    *,
+    assessment: str,
+    reason: str | None = None,
+    actor: str | None = None,
+) -> tuple[ClaimEvidence, Claim]:
+    """Operator judgment over one cited passage (the Evidence Intelligence loop).
+
+    ``supports`` confirms the passage; ``contradicts``/``insufficient`` record
+    that it does not carry the value, and a verified claim returns to
+    ``needs_review`` so it cannot publish on support a person has withdrawn.
+    """
+    operator = ensure_human_actor(actor)
+    if assessment not in EVIDENCE_ASSESSMENTS:
+        raise ReviewError(422, f"unknown assessment: {assessment!r}")
+    claim = get_claim(session, claim_id)
+    link = session.scalars(
+        select(ClaimEvidence).where(
+            ClaimEvidence.claim_id == claim_id,
+            ClaimEvidence.evidence_id == evidence_id,
+        )
+    ).first()
+    if link is None:
+        raise ReviewError(404, "evidence unit is not linked to this claim")
+    note = (reason or "").strip()
+    if assessment != "supports" and not note:
+        raise ReviewError(400, "a non-supporting assessment requires a reason")
+
+    previous = link.assessment
+    link.assessment = assessment
+    link.assessed_by = operator
+    link.assessment_meta = {
+        **(link.assessment_meta or {}),
+        "overridden": True,
+        "previous_assessment": previous,
+        "operator": operator,
+        "operator_reason": note or None,
+    }
+    if assessment != "supports" and claim.status == "verified":
+        _append_history(
+            session,
+            claim,
+            "needs_review",
+            {
+                "code": "evidence_assessment_override",
+                "evidence_id": evidence_id,
+                "assessment": assessment,
+                "operator": operator,
+                "operator_reason": note or None,
+            },
+        )
+        claim.status = "needs_review"
+        claim.verification_status = "needs_review"
+        claim.updated_at = utcnow()
+    _add_approval_record(
+        session,
+        product_id=claim.product_id,
+        activity=claim.field_key,
+        actor=operator,
+        human_name=None,
+        decision="accept" if assessment == "supports" else "reject",
+        previous_value=claim.value,
+        proposed_value=claim.value,
+        final_value=claim.value if assessment == "supports" else None,
+        reason=note or None,
+        evidence_ids=[evidence_id],
+        claim_id=claim.id,
+    )
+    session.commit()
+    return link, claim
+
+
 def reject_claim(
     session: Session,
     claim_id: int,
@@ -770,6 +849,11 @@ def completeness_summary(session: Session, product: Product) -> dict:
         "total_fields": TOTAL_FIELDS,
         "open_conflicts": len(open_conflicts),
         "gaps": gaps,
+        # The vocabulary the review surface accepts: the DPP field set and the
+        # applicability tags. Served with the product so the pickers cannot
+        # drift from what manual entry validates (D-050).
+        "fields": sorted(FIELD_BLOCKS),
+        "scopes": list(SCOPES),
         # What the publish button would refuse right now, block by block.
         "publish_gate": publish_gate_report(session, product.id),
     }

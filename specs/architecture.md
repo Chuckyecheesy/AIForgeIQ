@@ -5,7 +5,7 @@
 - **frontend/** — Next.js 15 + TypeScript + Tailwind. Port `:3000`. Four experiences (see `specs/frontend-specification.md`) + public passport route (no auth; URL-space separation).
 - **backend/** — FastAPI on `:8000` (uvicorn), SQLAlchemy 2.x on **SQLite** (`data/db.sqlite`), Pydantic schemas everywhere. See `specs/api-specification.md`.
 - **Bounded pipelines (LangGraph-shaped; LangGraph itself is not a V0 dependency — D-045)** — two:
-  - `ingestion_graph`: parse → classify (doc_type, relevance, PII gate) → extract claims (LLM or skip when `LLM_PROFILE=off`) → retrieve via Standard RAG → link evidence + support assessment (RuleGrader) → validate (conflicts / gaps / applicability).
+  - `ingestion_graph`: parse → classify (doc_type, relevance, PII gate) → extract claims (LLM or skip when `LLM_PROFILE=off`) → link each candidate to the evidence unit that states it + support assessment (RuleGrader) → validate (conflicts / gaps / applicability). No retrieval stage: extraction is document-scoped (D-049).
   - `agent_graph` (Change Impact Agent): a planner (`backend/app/agent/planner.py`) chooses the next of the 6 read-only tools, one per iteration, ≤6 iterations, observing each result → structured impact report. `RulePlanner` under `LLM_PROFILE=mock|off`; a model planner under `LLM_PROFILE=openrouter`. The report write is never a planner choice. See `specs/autonomous-change-impact-agent.md`.
 - **Retrieval (Standard RAG)** — rank-bm25 + sentence-transformers `all-MiniLM-L6-v2` embeddings in a persistent **Chroma** collection (`data/chroma`) with metadata filters; RRF fusion (k=60); StandardReranker; deterministic ContextSelector. No remote client is constructed. See `specs/rag-pipeline.md`.
 - **Parsers** — PyMuPDF (PDF page text blocks), openpyxl (XLSX sheet/row/cell), httpx (webpage fetch, demo mock site), plaintext fallback. See `specs/document-ingestion.md`.
@@ -24,7 +24,7 @@ All approvals/rejections, status transitions (incl. change-event `verified→nee
 ```
 upload → sha256 → document_versions (immutable; bytes in UPLOAD_DIR)
   → [background worker] ingestion_graph:
-      parse → classify/PII-gate → extract → Standard RAG retrieve → evidence link → validate
+      parse → classify/PII-gate → extract → evidence link + RuleGrader → validate
   → claims (+evidence units, conflicts/gaps) → Review Center (human approve/reject/edit)
   → publish (human) → passport_versions (immutable snapshot, public_id stable) → QR
 new version of existing doc (human confirm) → change_event(kind=revision) → agent_graph investigation

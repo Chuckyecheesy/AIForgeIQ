@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from backend.app import review
-from backend.app.models import Product
+from backend.app.models import ClaimConflict, Product
 
 router = APIRouter()
 
@@ -34,6 +34,12 @@ class ActionRequest(BaseModel):
     reason: str | None = None
     value: Any = None
     human_name: str | None = None
+
+
+class EvidenceAssessmentRequest(BaseModel):
+    assessment: str
+    reason: str | None = None
+    actor: str | None = None
 
 
 class ConflictResolutionRequest(BaseModel):
@@ -175,6 +181,38 @@ def defer_claim(request: Request, claim_id: int, body: ActionRequest | None = No
         session.close()
 
 
+@router.post("/api/claims/{claim_id}/evidence/{evidence_id}/assessment")
+def assess_claim_evidence(
+    request: Request,
+    claim_id: int,
+    evidence_id: int,
+    body: EvidenceAssessmentRequest,
+):
+    session = request.app.state.session_factory()
+    try:
+        link, claim = review.assess_claim_evidence(
+            session,
+            claim_id,
+            evidence_id,
+            assessment=body.assessment,
+            reason=body.reason,
+            actor=body.actor,
+        )
+        return JSONResponse(
+            {
+                "claim_id": claim.id,
+                "evidence_id": link.evidence_id,
+                "assessment": link.assessment,
+                "assessed_by": link.assessed_by,
+                "claim_status": claim.status,
+            }
+        )
+    except review.ReviewError as exc:
+        return _error(exc)
+    finally:
+        session.close()
+
+
 @router.post("/api/claim-conflicts/{conflict_id}/resolve")
 def resolve_conflict(
     request: Request, conflict_id: int, body: ConflictResolutionRequest
@@ -203,6 +241,35 @@ def resolve_conflict(
         )
     except review.ReviewError as exc:
         return _error(exc)
+    finally:
+        session.close()
+
+
+@router.get("/api/claim-conflicts")
+def list_claim_conflicts(request: Request, product_id: int | None = None):
+    """Open conflict groups for the review surface (D-026).
+
+    Read-only: rows are opened by deterministic ingestion validation, and
+    resolving one stays the human conflict action.
+    """
+    session = request.app.state.session_factory()
+    try:
+        statement = select(ClaimConflict).where(ClaimConflict.resolved_at.is_(None))
+        if product_id is not None:
+            statement = statement.where(ClaimConflict.product_id == product_id)
+        rows = session.scalars(statement.order_by(ClaimConflict.id)).all()
+        return {
+            "claim_conflicts": [
+                {
+                    "id": row.id,
+                    "product_id": row.product_id,
+                    "field_key": row.field_key,
+                    "claim_ids": [int(item) for item in (row.claim_ids or [])],
+                    "detected_at": row.detected_at.isoformat() if row.detected_at else None,
+                }
+                for row in rows
+            ]
+        }
     finally:
         session.close()
 

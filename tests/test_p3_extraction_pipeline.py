@@ -182,3 +182,98 @@ def _claims_or_empty(client, product_id):
     response = client.get("/api/products/%d/claims" % product_id)
     assert response.status_code == 200, response.text
     return response.json()["claims"]
+
+
+def test_ingestion_never_queries_a_retrieval_index(isolated_env, monkeypatch):
+    """D-049: extraction is document-scoped; only search/ask/agent retrieve.
+
+    The worker indexes a version's units *after* linking, so a retrieval call
+    during extraction would query an index that does not yet hold the document
+    being read. Refusing every search entry point must not change ingestion.
+    """
+    from backend.app.retrieval import indexing, pipeline
+    from tests.fixtures.make_fixtures import make_all
+
+    calls: list[str] = []
+
+    def refuse(*args, **kwargs):
+        calls.append("search")
+        raise AssertionError("ingestion must not query a retrieval index (D-049)")
+
+    monkeypatch.setattr(pipeline, "search", refuse)
+    monkeypatch.setattr(indexing.BM25Index, "search", refuse)
+    monkeypatch.setattr(indexing.VectorIndex, "search", refuse)
+
+    make_all(isolated_env / "fixtures")
+    with make_client() as client:
+        product_id = create_product()
+        upload(
+            client, isolated_env / "fixtures" / "supplier_declaration_v1.pdf", product_id
+        )
+        queued = process(client, product_id)
+        wait_for_versions(client, queued)
+        found = wait_for_claims(client, product_id)
+
+    assert found, "extraction must still produce claims with retrieval refused"
+    assert calls == [], "ingestion called a retrieval index %d time(s)" % len(calls)
+
+
+def test_each_candidate_is_graded_against_the_unit_it_cites(isolated_env, monkeypatch):
+    """D-049: RuleGrader sees the citing passage, never a corpus neighbour."""
+    from backend.app.providers import judge as judge_module
+    from tests.fixtures.make_fixtures import make_all
+
+    original = judge_module.RuleGrader.assess_support
+    graded: list[tuple[str, str]] = []
+
+    def record(self, question, unit_text, candidate_value):
+        graded.append((str(question), str(unit_text)))
+        return original(self, question, unit_text, candidate_value)
+
+    monkeypatch.setattr(judge_module.RuleGrader, "assess_support", record)
+
+    make_all(isolated_env / "fixtures")
+    with make_client() as client:
+        product_id = create_product()
+        uploaded = upload(
+            client, isolated_env / "fixtures" / "supplier_declaration_v1.pdf", product_id
+        )
+        queued = process(client, product_id)
+        wait_for_versions(client, queued)
+        found = wait_for_claims(client, product_id)
+
+    con = connect()
+    try:
+        links = con.execute(
+            "SELECT c.field_key AS field_key, e.text AS text "
+            "FROM claims c "
+            "JOIN claim_evidence ce ON ce.claim_id = c.id "
+            "JOIN evidence e ON e.id = ce.evidence_id "
+            "WHERE c.product_id = ?",
+            (product_id,),
+        ).fetchall()
+        version_texts = {
+            row["text"]
+            for row in con.execute(
+                "SELECT text FROM evidence WHERE document_version_id = ?",
+                (uploaded["version_id"],),
+            )
+        }
+    finally:
+        con.close()
+
+    assert graded, "no candidate was graded"
+    assert len(links) == len(found), "every claim must carry exactly one evidence link"
+    assert len(graded) == len(links), (
+        "every candidate is graded exactly once, against the unit it cites"
+    )
+
+    graded_pairs = set(graded)
+    for link in links:
+        assert (link["field_key"], link["text"]) in graded_pairs, (
+            "claim %r was not graded against the passage it cites"
+            % (link["field_key"],)
+        )
+    assert all(unit_text in version_texts for _question, unit_text in graded), (
+        "a candidate was graded against a passage from outside the ingested document"
+    )
