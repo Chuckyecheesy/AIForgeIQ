@@ -45,10 +45,12 @@ A build is correct when **all** of the following hold:
 
 ## 4. Final pre-event checklist
 
+Last rehearsal 2026-11-28: snapshot built through the real API, two consecutive default `scripts/demo.sh` runs, one `LLM_PROFILE=off` run. Storyline frames are committed as `docs/screenshots/story-01…05-*.png`.
+
 - [ ] All phases' gates pass; commands of record green; changes logged in `docs/decisions-log.md`
-- [ ] Rehearsal matrix included one full run with `LLM_PROFILE=off` (Standard RAG + RuleGrader only — R12/R15 proof)
-- [ ] Demo DB snapshot cached before showtime (fallback if a provider is flaky); MockLLM profile rehearsed for the same reason
-- [ ] `PUBLIC_BASE_URL` set to LAN IP; QR scanned from a real phone during rehearsal
-- [ ] Corpus-subset demo uploaded in under 3 minutes; noise file parks visibly; fiche rev2026-05 change trigger live
+- [x] Rehearsal matrix included one full run with `LLM_PROFILE=off` (Standard RAG + RuleGrader only — R12/R15 proof) — `LLM_PROFILE=off scripts/demo.sh` exited 0 on 2026-11-28; the two consecutive default runs (MockLLM) also passed
+- [x] Demo DB snapshot cached before showtime (fallback if a provider is flaky); MockLLM profile rehearsed for the same reason — `data/demo-snapshot.sqlite` holds a published passport v1 (`public_id=5Z16LrclZDL4V-7dc2DCvA`) and change event #1 (`pending_confirmation`, fiche rev2026-05, v1→v2); built through the real API, Chroma rebuilt for it, the previous `data/` kept aside as `*.pre-snapshot-20261128-221756`
+- [x] `PUBLIC_BASE_URL` set to LAN IP (`http://10.36.195.205:3000`); QR PNG bytes match a regeneration of that passport URL — a real-phone scan is still outstanding
+- [ ] Corpus-subset demo uploaded in under 3 minutes; noise file parks visibly; fiche rev2026-05 change trigger live — noise file parks visibly and the change event is open in the snapshot, but rehearsal wall-clock is not yet timed
 - [ ] Privacy traps visibly absent from every public surface
 - [ ] V1 (`specs/v1/`) untouched by any V0 code
