@@ -1565,3 +1565,21 @@ Until that repoint, setting `API_ALIAS` publishes versions and moves an alias no
 **Evidence.** `ZIP=/tmp/frontend-out.zip BUILD_SHA=deadbeefcafe bash scripts/build_frontend.sh` → 36 files, `no localhost API base in the export`, `/version.json` = `{"build": "deadbeefcafe", "built_at": "2026-11-29T15:40:41Z"}`, and `grep -rl deadbeefcafe frontend/out` finds the layout chunk (the inlined id) plus `version.json`; `npm run lint` clean; `next build` clean; `bash -n` clean on the three scripts; `deploy.yml` parses with jobs `guard/frontend/lambdas`.
 
 **Not verified here:** the alias path and the edge-convergence loop were not exercised against AWS in this session — they run on the next `Deploy`. The live URL is currently healthy and the export it serves predates `version.json`, so the watcher is inert until that deploy lands.
+
+## D-102 — A release that fails its own gate moves the alias back, by itself
+
+**Date:** 2026-11-29. **Supplements:** D-100 (convergence and auth gate), D-101 (alias release). **Extends:** `.github/workflows/deploy.yml`, `specs/v1/lambda-s3-setup.md` §14, `AGENTS.md`.
+
+**Problem.** D-101 shrinks a bad release to one `update-alias --function-version <previous>`, but only if someone reads the red run and runs it. The workflow moves `live` immediately after `publish-version` — that is, *before* the convergence and auth gates run — so a build that fails either gate is already the version a repointed API Gateway serves. "A rollback exists" is not "a bad release cannot stay live", and the person who has to act is often not watching.
+
+**Decision.** The publish step records what a rollback would restore *before* anything moves (`ALIAS_PREV_VERSION`, `none` when this run is creating the alias) and sets `ALIAS_MOVED=1` only once the alias actually moved. The gate step writes `GATE_PASSED=1` as its last action, so that marker exists only when both the convergence check and the auth check passed. A final step with `if: failure()` then restores `ALIAS_PREV_VERSION` when the shift happened and the gate did not pass, polls `/api/health` until the edge stops reporting the failed commit, and writes a "Rolled back" block into the run summary.
+
+Three properties are deliberate:
+
+- **It cannot undo a good release.** A failure after `GATE_PASSED=1` (the summary step, a subsequent step) leaves the alias where it is.
+- **It does not guess.** When this run created the alias there is no earlier version; the step refuses to delete the alias — that would break an integration that already targets it — and prints the exact `update-alias` to run instead.
+- **The run stays red.** The rollback repairs what is serving; it does not convert a failed release into a passing one, so the failure is still investigated.
+
+**Evidence.** `.github/workflows/deploy.yml` parses (`yaml.safe_load`); every `run:` block in the `lambdas` job passes `bash -n`; the rollback step was executed against a stubbed `aws`/`curl` in four cases: no shift → no AWS call; gate passed → no AWS call; gate failed with a known previous version → `update-alias --name live --function-version 6`, `Rolled back` in the summary; gate failed on a just-created alias → no AWS call, remediation printed.
+
+**Not verified here.** The failure branch has not run against AWS — that would mean shipping a deliberately broken build to production. Its first real firing is the evidence to append above.
