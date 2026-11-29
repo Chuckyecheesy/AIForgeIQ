@@ -1314,3 +1314,29 @@ Both fit. Both exceed the 50 MB `--zip-file` limit, so deployment uploads each t
 **Exit criteria.** V1.3 puts vectors in Postgres (pgvector) behind the same index surface; the dense leg returns there and `off` retires. If the hybrid must return sooner, a container image on ECR is the alternative, and that is a fresh policy-10 decision.
 
 **Evidence.** `tests/test_v10_bm25_only.py` — 2 tests: with `VECTOR_INDEX=off` an ingested corpus answers `GET /api/search?q=recycled content` from BM25 alone and `app.state.vector_index` is a `NullVectorIndex`; and, in a subprocess whose meta-path finder refuses `chromadb`, the API's whole import graph loads and `build_vector_index("off", …)` answers with nothing created on disk. The `--no-deps` and layout-strip choices were measured, not assumed: `import pymupdf` and `parse_document` on a fixture PDF (1 unit) and XLSX (9 units) succeed with `onnxruntime` blocked, and again from a copy of the 110 MB package with `layout/` deleted (60 MB). Full suite: `uv run pytest -q` → **364 passed, 1 skipped**; `uv run ruff check .` → clean. Not verified: the Linux wheel set was measured and listed but not executed — the manylinux `pymupdf` still has to import under AL2023 on the first real invocation, which §8 flags as the remaining unknown.
+
+## D-089 — The pilot's documents bucket carries a `-b` suffix, because bucket names are global and the intended one was held elsewhere
+
+**Date:** 2026-11-29. **Supplements:** §1 of `specs/v1/lambda-s3-setup.md`. **Supersedes:** nothing.
+
+**What happened.** The deployment was driven from a workstation whose `default` AWS profile is `arn:aws:iam::668302078505:user/aiengineer` — a different account from the console session (`029678959482`) that owns the Lambda functions. The first run therefore created `aiforgeiq-docs-029678959482-us-east-2` and uploaded both packages **in the wrong account**, then failed at `update-function-code` with `Function not found`. The bucket name was right and the account was not: nothing compared the caller's identity to the console's before writing.
+
+**Cleanup.** That bucket held exactly the two packages uploaded minutes earlier — two object versions, listed before deletion — and was emptied and deleted, returning `668302078505` to its prior state. Deleting it did **not** free the name: S3 answered `CreateBucket` with `OperationAborted: a conflicting conditional operation is currently in progress against this resource` for several minutes afterwards. That is the behaviour to expect when a global name is reclaimed, and it is why the deployment did not simply wait.
+
+**Decision.** The pilot bucket is **`aiforgeiq-docs-029678959482-us-east-2-b`**, created in `029678959482` with all four public-access blocks, versioning and SSE-S3 default encryption, and the role's inline `aiforgeiq-api-access` policy rewritten against its ARN. The suffix is a deployment detail, not a naming rule: a fresh environment uses the canonical name in §1.
+
+**Rules this adds**, each of which cost a step to learn: a deploy runs as the account that owns the functions, so `aws sts get-caller-identity` comes first and the account is compared before anything is written; `$B` must live in one shell session, because a new tab expands it to nothing and `s3://$B` silently becomes `s3://`; and a bucket rename is also an IAM change, because the S3 resource ARNs in the execution role name the bucket literally.
+
+## D-090 — Stripping `*.dist-info` left psycopg version-less, and SQLAlchemy refused the DBAPI
+
+**Date:** 2026-11-29. **Supplements:** §8 of `specs/v1/lambda-s3-setup.md`. **Amends:** the "strip all package metadata" step and the size table in D-088.
+
+**Symptom.** The first invocation of `aiforgeiq-api` in `029678959482` — with `DATABASE_URL` configured and the package otherwise loading — died during init inside `sqlalchemy/engine/default.py::_check_minimum_dbapi_version`, raising `InvalidRequestError` before any route ran. `INIT_REPORT Init Duration: 3613.33 ms`, `Max Memory Used: 149 MB`: imports, the model layer and the app factory all worked, and only the engine construction failed.
+
+**Cause.** D-088 removed every `*.dist-info` to buy 43 MB. `psycopg/version.py` is four lines that read `importlib.metadata.version("psycopg")` and fall back to `__version__ = "0.0.0.0"` on `PackageNotFoundError`. SQLAlchemy's `postgresql+psycopg` dialect declares `minimum_dbapi_version = (3, 0, 2)` and refuses a DBAPI below it. Reproduced off Lambda without guessing: the venv's packages on `PYTHONPATH` with no `*.dist-info` report `psycopg 0.0.0.0` and raise the identical `InvalidRequestError`; adding back only `psycopg-3.3.9.dist-info` restores `3.3.9` and `create_engine` succeeds.
+
+**Decision.** Both packages keep `psycopg-*.dist-info` and `psycopg_binary-*.dist-info`; every other `*.dist-info` is still stripped. §8's `find` now excludes `psycopg*`, and §8 gained a step 3a that asserts `metadata.version('psycopg')` resolves **inside** each built package. The check exists because this failure is invisible everywhere else: the app boots happily on SQLite, so it survives local testing, unit tests and a clean Lambda import, and only appears when a Postgres URL is present on a deployed function.
+
+**Cost.** 14 files and ~140 KB of metadata per package: api **179.1 MB** unzipped / 60.7 MiB zipped / 5,848 files, ingest **201.2 MB** / 74.9 MiB / 4,668 files. Both still clear the 250 MB ceiling.
+
+**Rule this adds.** Metadata is not dead weight when a package reads its own version through `importlib.metadata` — and the packages most likely to do it are the ones whose version a dialect gates on. Strip `*.dist-info` only after checking what reads it, and assert the survivors in the build rather than in production.

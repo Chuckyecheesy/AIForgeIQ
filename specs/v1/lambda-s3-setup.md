@@ -35,6 +35,8 @@ Postgres and auth are Supabase (D-068/D-072), secrets arrive from GitHub Actions
 
 **Region:** one region for both functions and both buckets, `us-east-2`. An S3 notification cannot cross regions, and neither can an OAC-signed origin.
 
+**Deployed name (2026-11-29, D-089):** the pilot's documents bucket is `aiforgeiq-docs-029678959482-us-east-2-b`. S3 bucket names are global, and the canonical name above was held for several minutes by a bucket created in another AWS account, so the deployment took a `-b` suffix; the IAM policy in §7 and `S3_BUCKET` on both functions name the suffixed bucket literally. A fresh environment can use the canonical name.
+
 ---
 
 ## 2. S3 bucket — documents
@@ -256,21 +258,33 @@ for d in /tmp/pkg_api /tmp/pkg_ingest; do
     | tar -xf - -C "$d"
 done
 
-# 3. Strip package metadata (43 MB) and the ONNX layout engine (50 MB).
-find /tmp/pkg_api /tmp/pkg_ingest -name '*.dist-info' -prune -exec rm -rf {} +
+# 3. Strip package metadata (43 MB) and the ONNX layout engine (50 MB) —
+#    except psycopg's. psycopg/version.py reads importlib.metadata and falls
+#    back to "0.0.0.0" when its distribution is missing, and SQLAlchemy's
+#    postgresql+psycopg dialect refuses a DBAPI below 3.0.2. Dropping it
+#    fails the first invocation with a database configured (D-090).
+find /tmp/pkg_api /tmp/pkg_ingest -name '*.dist-info' ! -name 'psycopg*' \
+  -prune -exec rm -rf {} +
 rm -rf /tmp/pkg_ingest/pymupdf/layout
+
+# 3a. Assert the metadata that has to survive actually survived. Without this
+#     the failure is invisible until DATABASE_URL is set on a deployed function.
+for d in /tmp/pkg_api /tmp/pkg_ingest; do
+  PYTHONPATH="$d" python3 -S -c \
+    "from importlib import metadata; print(metadata.version('psycopg'))"
+done   # must print the pinned version, never 0.0.0.0
 
 # 4. Zip.
 (cd /tmp/pkg_api && zip -qr ../aiforgeiq-api.zip .)
 (cd /tmp/pkg_ingest && zip -qr ../aiforgeiq-ingest.zip .)
 ```
 
-**Measured 2026-11-29** (D-088):
+**Measured 2026-11-29** (D-088; re-measured in D-090 once psycopg's metadata was restored):
 
 | Package | Unzipped | Zipped | Files |
 | --- | --- | --- | --- |
-| `aiforgeiq-api.zip` | **179 MB** | 61 MiB | 5,834 |
-| `aiforgeiq-ingest.zip` | **202 MB** | 75 MiB | 4,654 |
+| `aiforgeiq-api.zip` | **179.1 MB** (183,360 KB) | 60.7 MiB | 5,848 |
+| `aiforgeiq-ingest.zip` | **201.2 MB** (206,020 KB) | 74.9 MiB | 4,668 |
 
 Both clear the **250 MB unzipped** ceiling. Both exceed the **50 MB** `--zip-file` upload limit, so neither is uploaded directly — copy each to the documents bucket and deploy from there:
 
