@@ -981,3 +981,21 @@ The card labels use the same humanised field names as the value rows, with acron
 **What V1.1b now needs before implementation:** a Supabase project with the auth provider enabled, the JWT signing secret in the GitHub Actions store, and the `memberships` table plus its migration. The provider work is behind the existing seam, so it lands without touching claim, evidence or publication authority.
 
 **Docs/specs:** `specs/v1/v1.0-decision-brief.md` (D1 recommendation, cost table, sign-off row), `AGENTS.md` (V1.1 row).
+
+## D-069 — Hackathon deployment scope: free frontend, Lambda credit for the API, Supabase Free
+
+**Date:** 2026-11-29. **Scope decision for the event, recorded during brief review.** The owner is building solo and wants the frontend free; a **$100 Lambda credit** is available. This records the stack for the hackathon submission. The production-posture rows (D-066, D-067, D-068) stay in the record for after the event and are not deleted.
+
+**Decision:**
+1. **Frontend: Vercel Hobby, $0.** Native Next.js with no adapter work, which is the whole point of dropping Next-on-Lambda for the event. Caveat: the Hobby plan is personal/non-commercial, acceptable for a hackathon submission; before any commercial launch, move to Pro ($20/seat) or swap to Cloudflare Pages (free, commercial-friendly).
+2. **API: Lambda Function URL, $0 at demo volume**, covered by the $100 Lambda credit. No API Gateway and no CloudFront. The credit is Lambda-only, which is precisely why CloudFront and DynamoDB/SQS are deferred: they would bill outside it.
+3. **Database and auth: Supabase Free**, one project for Postgres and Auth, with a daily keep-alive so the seven-day inactivity pause cannot take the demo down. One month of Pro ($25) is the fallback if judging makes the pause unacceptable.
+4. **Secrets: GitHub Actions**, OIDC to an AWS role, deploy-time environment variables (D-067).
+5. **Storage: S3 for documents and published artifacts only**, accessed with presigned URLs; no static hosting, no CDN. Pennies at demo volume and outside the Lambda credit.
+6. **Deferred for the event:** CloudFront, DynamoDB/SQS, Next-on-Lambda, RLS, tenant-scoped `sha256` uniqueness, per-tenant vector namespaces, V1.3 and V1.4. None of these weakens the isolation evidence: the 27 V1.1a tests run against the application layer.
+
+**Budget for the event:** $0 (Lambda within the credit, Supabase Free, Vercel Hobby, GitHub Actions), plus pennies of S3. The only charge worth considering is one month of Supabase Pro at $25.
+
+**Order of work:** V1.1b (Supabase JWT resolver + `memberships` migration behind the existing seam) → Lambda packaging and Function URL → S3 presigned upload/download → the V0 vertical slice on that stack. `TENANCY_MODE=demo` stays the local default and `scripts/demo.sh` must keep passing at every step.
+
+**Docs/specs:** `specs/v1/v1.0-decision-brief.md` (§Solo-hackathon profile).
