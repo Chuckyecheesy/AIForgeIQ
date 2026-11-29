@@ -24,6 +24,8 @@
 #   var     API_FUNCTION            aiforgeiq-api
 #   var     INGEST_FUNCTION         aiforgeiq-ingest
 #   var     DISTRIBUTION_DOMAIN     dxxxxxxxxxxxxx.cloudfront.net (no scheme)
+#   var     NEXT_PUBLIC_SUPABASE_URL
+#   var     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY   (inlined into the bundle; public by design)
 
 name: Deploy
 
@@ -84,7 +86,14 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build the export (fails on a localhost API base)
+      - name: Build the export (fails on a localhost API base or missing sign-in config)
+        # These two are inlined into the bundle at build time. Absent, the page
+        # renders without sign-in while the API answers 401 — so CI requires
+        # them (`REQUIRE_AUTH=1`) rather than deploying a signed-out site.
+        env:
+          REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
         run: bash scripts/build_frontend.sh
 
       - uses: aws-actions/configure-aws-credentials@v4

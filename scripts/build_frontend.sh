@@ -21,8 +21,29 @@ cd "$(dirname "$0")/.."
 API_BASE="${NEXT_PUBLIC_API_BASE-/}"
 ZIP="${ZIP:-$HOME/Downloads/frontend-out.zip}"
 
-printf 'building with NEXT_PUBLIC_API_BASE=%s\n' "$API_BASE"
-(cd frontend && NEXT_PUBLIC_API_BASE="$API_BASE" npm run build)
+# The browser's sign-in client is configured at build time too: `NEXT_PUBLIC_*`
+# values are inlined into the bundle (`lib/supabase.ts`), and with them absent the
+# page keeps the V0 demo surface — no provider, no sign-in — while an API on
+# TENANCY_MODE=enforced answers 401 to every call. Nothing on the page explains
+# that, so `REQUIRE_AUTH=1` (what CI sets) turns the omission into a build
+# failure instead of a silent, signed-out deployment.
+SUPABASE_URL="${NEXT_PUBLIC_SUPABASE_URL:-}"
+SUPABASE_KEY="${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:-}"
+if [[ "${REQUIRE_AUTH:-0}" == "1" ]]; then
+  [[ -n "$SUPABASE_URL" ]] || { echo "refusing: NEXT_PUBLIC_SUPABASE_URL is required when REQUIRE_AUTH=1" >&2; exit 1; }
+  [[ -n "$SUPABASE_KEY" ]] || { echo "refusing: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY is required when REQUIRE_AUTH=1" >&2; exit 1; }
+elif [[ -n "$SUPABASE_URL" && -z "$SUPABASE_KEY" ]] || [[ -z "$SUPABASE_URL" && -n "$SUPABASE_KEY" ]]; then
+  echo "refusing: set both Supabase build variables or neither — half of a client is not a client" >&2
+  exit 1
+fi
+
+printf 'building with NEXT_PUBLIC_API_BASE=%s, sign-in %s\n' "$API_BASE" \
+  "$([[ -n "$SUPABASE_URL" && -n "$SUPABASE_KEY" ]] && echo configured || echo 'not configured (demo surface)')"
+(cd frontend && \
+  NEXT_PUBLIC_API_BASE="$API_BASE" \
+  NEXT_PUBLIC_SUPABASE_URL="$SUPABASE_URL" \
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$SUPABASE_KEY" \
+  npm run build)
 
 if grep -rIl "localhost:8000" frontend/out >/dev/null 2>&1; then
   printf 'refusing: the export still calls http://localhost:8000 (D-093)\n' >&2

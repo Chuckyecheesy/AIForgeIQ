@@ -449,8 +449,13 @@ Fixed ceilings worth knowing: Lambda synchronous payload **6 MB** (10 MB at API 
 | variable | `DISTRIBUTION_ID` | the CloudFront distribution id |
 | variable | `API_FUNCTION` | `aiforgeiq-api` |
 | variable | `INGEST_FUNCTION` | `aiforgeiq-ingest` |
+| variable | `DISTRIBUTION_DOMAIN` | `d3shv1r8etvbar.cloudfront.net`, no scheme — the host the post-deploy smoke test curls |
+| variable | `NEXT_PUBLIC_SUPABASE_URL` | the project URL, **inlined into the bundle at build time** |
+| variable | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | the publishable key, inlined the same way; public by design (`lib/supabase.ts`), so a variable and not a secret |
 
-Only `AWS_ROLE_ARN` is a secret; the rest are names, which is why they are variables and stay readable in the UI. No database URL, no Supabase key and no AWS access key belongs in GitHub: the Lambda functions already hold their environment, and a deploy only replaces code.
+Only `AWS_ROLE_ARN` is a secret; the rest are names, which is why they are variables and stay readable in the UI. No database URL, no service-role key and no AWS access key belongs in GitHub: the Lambda functions already hold their environment, and a deploy only replaces code.
+
+The two `NEXT_PUBLIC_*` entries are there for a **build-time** reason, not an operational one. Next inlines them into the export, so the workflow must hold the Supabase URL and publishable key or it builds a site with no sign-in against an API running `TENANCY_MODE=enforced` — every call answers 401 and nothing on the page explains why. `scripts/build_frontend.sh` takes both and, under `REQUIRE_AUTH=1`, fails the build when either is missing; passing them explicitly also stops a stale value in a developer's `.env.local` from winning, which is exactly what baked `localhost:8000` into a deployable build (D-093).
 
 **The workflow runs the same scripts a developer runs**, so CI and a workstation cannot drift: `scripts/build_frontend.sh` (builds with a same-origin API base and fails if `localhost:8000` survives — D-093), `scripts/deploy_frontend.sh` (account guard, split cache headers, `/*` invalidation — D-089/D-091), and `scripts/build_lambda_packages.sh` (the §8 recipe with its assertions — D-090). Nothing in the workflow re-implements a step; the only inline bash is the per-function update loop, because "which function" is the one thing the input chooses.
 
