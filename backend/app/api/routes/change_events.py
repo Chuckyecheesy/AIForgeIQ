@@ -23,7 +23,7 @@ from backend.app import change_detection, review, tenancy
 from backend.app.agent.execution import interrupt_investigation, runs_for_event
 from backend.app.agent.graph import run_investigation
 from backend.app.change_impact import ChangeImpactError, apply_impact_report
-from backend.app.jobs import claim_job, complete_job, enqueue_agent, fail_job
+from backend.app.jobs import claim_agent_job, complete_job, fail_job
 from backend.app.models import AgentRun, ChangeEvent, Document, DocumentVersion
 
 router = APIRouter()
@@ -382,17 +382,20 @@ def investigate_change_event(request: Request, change_event_id: int):
                 },
                 status_code=409,
             )
-        job, _ = enqueue_agent(
-            session, int(event.id), max_attempts=settings.jobs_max_attempts
-        )
         owner = f"investigate:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-        claimed = claim_job(
+        # Queue and lease in one commit. Enqueueing first would leave the row
+        # briefly ``queued``, where the in-process consumer can claim it: this
+        # request then reports 409 while an investigation runs under another
+        # owner, which is invisible to the caller and was observed as a CI-only
+        # failure of AT-033 on the SQLite job.
+        job = claim_agent_job(
             session,
-            int(job.id),
+            int(event.id),
             owner=owner,
             lease_seconds=settings.jobs_lease_seconds,
+            max_attempts=settings.jobs_max_attempts,
         )
-        if claimed is None:
+        if job is None:
             return JSONResponse(
                 {
                     "detail": (

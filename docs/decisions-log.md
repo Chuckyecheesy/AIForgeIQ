@@ -1443,3 +1443,22 @@ Every one of them was a `FileNotFoundError` on `frontend/app/passport/[public_id
 **Why not restore the dynamic route.** It cannot exist in a static export, and the printed QR target must stay `/passport/<id>` (D-070). Moving the tests to the query-keyed page keeps the check where the behaviour is instead of resurrecting a route the deployment cannot serve.
 
 **Evidence.** From `backend/`: `uv run pytest -q` → **364 passed, 1 skipped** (was 5 failed, 359 passed); `uv run ruff check .` → clean. No application code changed — tests only.
+
+## D-097 — `/investigate` leases its job in the commit that creates it
+
+**Date:** 2026-11-29. **Fixes:** the AT-033 failure that survived D-096 on the SQLite CI job. **Supersedes:** the enqueue-then-claim order inside `POST /api/change-events/{id}/investigate`.
+
+**Symptom.** With the five stale-path tests fixed, Postgres went green and SQLite failed one test:
+
+```
+FAILED test_p5_cross_document.py::test_at033_cross_document_newer_source_flips_older_verified_claim
+E  AssertionError: {"detail":"an investigation for this change event is already queued or running"}
+```
+
+The request had done nothing wrong: it queued the investigation, and something else took it first.
+
+**Cause.** The route called `enqueue_agent` (commits the row `queued`) and then `claim_job` (a second commit flipping it to `running`). `claim_job`'s own docstring says it exists so the synchronous path "must not race the consumer for it" — but two commits leave a window, and the in-process consumer (`JOBS_CONSUMER=true` in the suite) polls every 0.1 s and **also runs `agent` jobs** (`consumer.py:82`). When the consumer won that window, the route's conditional `UPDATE … WHERE state='queued'` matched nothing and it returned `409` — for an investigation that was running perfectly well under another owner. It is a user-visible defect, not a test artifact: pressing "Investigate" could answer 409 at random while a report was already being produced. It surfaced on SQLite because the window is timing-dependent; Postgres and local runs are not immune, they were lucky.
+
+**Decision.** A new `jobs.claim_agent_job` queues **and** leases in a single commit: the row is inserted already `running`, with the request's owner and lease, so no consumer can ever observe it as work to take. A consumer can then only find *abandoned* work, which is exactly what lease recovery is for. The previous semantics are preserved deliberately: an attempt already `running` returns `None` (genuine concurrent request → 409), a row left `queued` by a retryable failure or `recover_expired` **is** leased (that work is waiting for an owner), a `failed` row is re-leased with a fresh budget (a human asking again is new intent), and a `succeeded` row returns `None` (an event with a report is not investigated twice).
+
+**Evidence.** Two new tests in `tests/test_v12_durable_jobs.py` pin the property that removes the race: the row is `running` with `attempts == 1` immediately after the claim, `claim_next` from a **separate session** finds nothing to take, a second claim of the same event returns `None`, and a retry queued by `fail_job` is claimable while a completed run is not. Targeted run: 17 passed. Full suite: see the commit's accompanying run. `uv run ruff check .` clean.

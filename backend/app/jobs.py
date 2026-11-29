@@ -152,6 +152,84 @@ def enqueue_agent(
     )
 
 
+def claim_agent_job(
+    session: Session,
+    change_event_id: int,
+    *,
+    owner: str,
+    lease_seconds: int,
+    max_attempts: int = 3,
+    now: datetime | None = None,
+) -> ProcessingJob | None:
+    """Queue **and** lease one event's investigation in a single commit.
+
+    ``/investigate`` runs the job it queues, in-request, so the row must never be
+    observable in ``queued`` state: the in-process consumer also runs ``agent``
+    jobs and polls every ``jobs_poll_seconds``, so between an enqueue commit and
+    a separate claim commit it can take the job — and the request then answers
+    ``409`` for an investigation that is running perfectly well under another
+    owner. Writing the row already leased removes the window entirely; a
+    consumer can then only ever find an *abandoned* job, which is what its lease
+    recovery is for.
+
+    ``None`` means there is nothing to run: an attempt is already running (the
+    genuine concurrent-request case, reported as ``409``), or the event already
+    has a report, so re-investigating it is refused. A job left ``queued`` by a
+    retry or by ``recover_expired`` is leased rather than ignored — that work is
+    waiting for an owner, and the request is a valid one.
+    """
+    now = now or utcnow()
+    lease_expires_at = now + timedelta(seconds=lease_seconds)
+    key = agent_key(change_event_id)
+
+    def _lease(job: ProcessingJob, attempts: int) -> ProcessingJob:
+        job.state = RUNNING
+        job.attempts = attempts
+        job.max_attempts = max_attempts
+        job.lease_owner = owner
+        job.lease_expires_at = lease_expires_at
+        job.started_at = now
+        job.finished_at = None
+        job.last_error = None
+        session.commit()
+        return job
+
+    existing = session.scalar(
+        select(ProcessingJob).where(ProcessingJob.idempotency_key == key)
+    )
+    if existing is not None:
+        if existing.state == RUNNING:
+            return None
+        if existing.state == QUEUED:
+            # Retry pending or recovered after a dead worker: claim it now.
+            return _lease(existing, existing.attempts + 1)
+        if existing.state == FAILED:
+            # A human asking again is new intent, not a replay.
+            return _lease(existing, 1)
+        # SUCCEEDED: the event already has a report; do not start a second run.
+        return None
+
+    job = ProcessingJob(
+        kind=AGENT,
+        target_id=change_event_id,
+        idempotency_key=key,
+        state=RUNNING,
+        attempts=1,
+        max_attempts=max_attempts,
+        lease_owner=owner,
+        lease_expires_at=lease_expires_at,
+        started_at=now,
+    )
+    session.add(job)
+    try:
+        session.commit()
+    except IntegrityError:
+        # A concurrent request inserted the same key first; it owns the run.
+        session.rollback()
+        return None
+    return job
+
+
 def claim_job(
     session: Session,
     job_id: int,
