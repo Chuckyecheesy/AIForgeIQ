@@ -913,7 +913,7 @@ The card labels use the same humanised field names as the value rows, with acron
 
 **Date:** 2026-11-29. **V1.0 planning document, no implementation.** Policy 10 reserves five choices to the owner: API Gateway, the frontend hosting pattern, managed Postgres hosting and pooling, the auth provider, and the secret mechanism. V1.1a has finished the local-provable work and V1.1b is blocked on the auth choice, so the decisions were written up rather than guessed at.
 
-**Decision:** `specs/v1/v1.0-decision-brief.md` records, for each of the five, the need, the alternatives, published costs, the complexity each adds, a recommendation, and the prerequisites measured in V1.1a (the Alembic table-cycle warning; the globally unique `document_versions.sha256` that must become tenant-scoped; RLS needing a denormalized `tenant_id`). Recommendations are Clerk for identity with roles kept server-side, Neon Launch for Postgres with RDS+Proxy as the AWS-only override, Vercel for the frontend, API Gateway HTTP API, and Secrets Manager. **No option is adopted and no code changes:** the brief's sign-off table is empty until the owner fills it.
+**Decision:** `specs/v1/v1.0-decision-brief.md` records, for each of the five, the need, the alternatives, published costs, the complexity each adds, a recommendation, and the prerequisites measured in V1.1a (the Alembic table-cycle warning; the globally unique `document_versions.sha256` that must become tenant-scoped; RLS needing a denormalized `tenant_id`). Recommendations are Clerk for identity with roles kept server-side, Neon Launch for Postgres with RDS+Proxy as the AWS-only override, Vercel for the frontend, API Gateway HTTP API, and Secrets Manager. **No option was adopted when this entry was written and no code changed.** (Superseded in part: D2–D5 were signed during brief review — D-066, D-067 — and D1 in D-068; the table is no longer empty.)
 
 **Why write recommendations at all:** policy 2 and policy 10 ask for evidence before a consequential change, not for a survey without a conclusion. The brief states one recommendation per decision so the owner can approve or override it in one pass, and every figure is a published list price dated and sourced, not an estimate presented as fact.
 
@@ -963,3 +963,21 @@ The card labels use the same humanised field names as the value rows, with acron
 **Still open:** D1 (auth provider), which blocks V1.1b. D2 was recorded as Supabase Pro in D-066.
 
 **Docs/specs:** `specs/v1/v1.0-decision-brief.md` (D3/D4/D5 recommendations, cost table, sign-off rows).
+
+## D-068 — D1 is Supabase Auth, and two stale status lines are corrected
+
+**Date:** 2026-11-29. **V1.0 decision recorded during brief review; documentation only.**
+
+**D1 — Supabase Auth.** The brief recommended Clerk; the owner selected Supabase Auth and asked whether Firebase Auth would be better. Supabase Auth is the better fit and is recorded as the choice.
+
+1. **Why not Firebase:** it is a second vendor whose users live outside the Postgres we are already adopting for D2, it also has no manufacturer/organization primitive (custom claims must be set through the Admin SDK), and its advantages — mobile SDKs, phone auth — do not serve a B2B dashboard. Supabase Auth keeps identities in the D2 database and exposes `auth.uid()` for the RLS work D2 requires.
+2. **Roles and membership stay ours.** Supabase has no organization primitive, so a `memberships` table (`user_subject` → `manufacturer_id`, `role`) is the source of truth and `Principal` is built from it. This is the same design the Clerk option would have used; the provider never supplies authorization.
+3. **JWT verification is local.** The Lambda verifies the Supabase-issued JWT with the project signing secret — one more value in the GitHub Actions secret store (D5). No auth call per request; tests and local development keep using `principal_resolver` and `TENANCY_MODE=demo`, so the suite stays network-free.
+4. **SSO and MFA are plan-dependent** and not assumed: email/password, magic link, OAuth and TOTP are core, while SAML SSO availability must be confirmed when V1.1b is implemented.
+5. **Nothing about enforcement changes.** The JWT establishes identity; role checks and tenant scoping remain exactly as V1.1a built and tested them.
+
+**Corrections made with this entry.** Two statements had gone stale as the rows were signed: the brief's compute note still said neither Lambda-shaped option was selected (D3/D4 now select both), and D-064 still said the sign-off table was empty (D2–D5 are recorded in D-066/D-067, D1 here). Both are corrected in place; the brief's compute note now also names the still-outstanding CloudFront/DynamoDB approval from D-067.
+
+**What V1.1b now needs before implementation:** a Supabase project with the auth provider enabled, the JWT signing secret in the GitHub Actions store, and the `memberships` table plus its migration. The provider work is behind the existing seam, so it lands without touching claim, evidence or publication authority.
+
+**Docs/specs:** `specs/v1/v1.0-decision-brief.md` (D1 recommendation, cost table, sign-off row), `AGENTS.md` (V1.1 row).
