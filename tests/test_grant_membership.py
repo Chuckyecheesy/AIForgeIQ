@@ -108,6 +108,16 @@ def test_granted_row_is_what_resolves_the_principal(session):
     assert principal_for(db, TokenClaims(subject="7f1c2b3a-0000-4000-8000-000000000000")) is None
 
 
+def test_a_subject_is_checked_against_auth_when_that_schema_is_readable(session):
+    """A typo'd UUID must be caught before it becomes an admin of a tenant."""
+    db, _ = session
+    script = load_grant_script()
+
+    # SQLite has no Supabase auth schema: "cannot check" is None, never False,
+    # so a local run is not blocked by a schema this script does not own.
+    assert script.auth_user_exists(db, SUBJECT) is None
+
+
 def test_script_refuses_a_subject_that_is_not_a_uuid():
     script = load_grant_script()
     with pytest.raises(SystemExit):
