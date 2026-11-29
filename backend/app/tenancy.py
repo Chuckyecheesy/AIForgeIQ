@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.models import (
+    ChangeEvent,
     Claim,
     ClaimConflict,
     Document,
@@ -36,6 +37,7 @@ from backend.app.models import (
     Manufacturer,
     Product,
 )
+from backend.app.retrieval.indexing import BM25Index
 
 MANUFACTURER_ADMIN = "manufacturer-admin"
 REVIEWER = "reviewer"
@@ -199,3 +201,136 @@ def product_for_write(session: Session, principal: Principal, product_id) -> Pro
 def product_for_publish(session: Session, principal: Principal, product_id) -> Product:
     require_admin(principal)
     return owned_product(session, principal, product_id)
+
+
+# -- retrieval and change events ----------------------------------------
+def owned_change_event(
+    session: Session, principal: Principal, change_event_id
+) -> ChangeEvent:
+    event = session.get(ChangeEvent, int(change_event_id))
+    if event is None or event.document_id is None:
+        raise _error(404, "change event not found")
+    if principal.scoped:
+        document = session.get(Document, int(event.document_id))
+        if document is None or document.product_id is None:
+            raise _error(404, "change event not found")
+        owned_product(session, principal, document.product_id)
+    return event
+
+
+def evidence_ids_for(session: Session, principal: Principal) -> set[str] | None:
+    """Every evidence id this principal may retrieve, or None when unscoped.
+
+    This is the authoritative retrieval scope: it is intersected with whatever
+    the product/doc_type filter allows, so a request can only ever narrow it.
+    """
+    if not principal.scoped:
+        return None
+    statement = (
+        select(Evidence.id)
+        .join(DocumentVersion, Evidence.document_version_id == DocumentVersion.id)
+        .join(Document, DocumentVersion.document_id == Document.id)
+        .where(Document.product_id.in_(product_ids_for(principal)))
+    )
+    return {str(row) for row in session.scalars(statement).all()}
+
+
+def _index_units(session: Session, tenant_id: int) -> list[dict]:
+    rows = session.execute(
+        select(
+            Evidence.id,
+            Evidence.text,
+            Evidence.document_version_id,
+        )
+        .join(DocumentVersion, Evidence.document_version_id == DocumentVersion.id)
+        .join(Document, DocumentVersion.document_id == Document.id)
+        .join(Product, Document.product_id == Product.id)
+        .where(Product.manufacturer_id == int(tenant_id))
+    ).all()
+    return [
+        {
+            "id": evidence_id,
+            "text": text or "",
+            "metadata": {"document_version_id": version_id},
+        }
+        for evidence_id, text, version_id in rows
+    ]
+
+
+def rebuild_tenant_indexes(session: Session) -> dict[int, BM25Index]:
+    """One BM25 index per manufacturer, built at startup.
+
+    A shared index would rank another tenant's passages against this tenant's
+    query before the results are filtered — slow leakage of *ranking*, and a
+    recall hole when a foreign corpus dominates the candidate list. The vector
+    collection is still physically shared (V1.3 gives it per-tenant namespaces);
+    its results are filtered by the same authoritative evidence-id set.
+    """
+    rows = session.execute(
+        select(
+            Product.manufacturer_id,
+            Evidence.id,
+            Evidence.text,
+            Evidence.document_version_id,
+        )
+        .join(DocumentVersion, Evidence.document_version_id == DocumentVersion.id)
+        .join(Document, DocumentVersion.document_id == Document.id)
+        .join(Product, Document.product_id == Product.id)
+        .where(Product.manufacturer_id.isnot(None))
+    ).all()
+    grouped: dict[int, list[dict]] = {}
+    for manufacturer_id, evidence_id, text, version_id in rows:
+        grouped.setdefault(int(manufacturer_id), []).append(
+            {
+                "id": evidence_id,
+                "text": text or "",
+                "metadata": {"document_version_id": version_id},
+            }
+        )
+    indexes: dict[int, BM25Index] = {}
+    for tenant_id, units in grouped.items():
+        index = BM25Index()
+        index.add(units)
+        indexes[tenant_id] = index
+    return indexes
+
+
+def tenant_index_for_units(
+    app, tenant_id: int, units: list[dict] | None
+) -> BM25Index:
+    """Add units to one tenant's index, creating it first.
+
+    The caller holds ``app.state.retrieval_lock``; taking it here would deadlock
+    the ingestion path, which already holds it while indexing a version.
+    """
+    indexes = getattr(app.state, "bm25_by_tenant", None)
+    if indexes is None:
+        indexes = {}
+        app.state.bm25_by_tenant = indexes
+    index = indexes.get(int(tenant_id))
+    if index is None:
+        index = BM25Index()
+        indexes[int(tenant_id)] = index
+    if units:
+        index.add(units)
+    return index
+
+
+def bm25_for(app, principal: Principal, session: Session) -> BM25Index:
+    """The index a scoped caller's query runs against (lazily built)."""
+    if not principal.scoped:
+        return app.state.bm25_index
+    indexes = app.state.bm25_by_tenant
+    tenant_id = int(principal.tenant_id)
+    index = indexes.get(tenant_id)
+    if index is not None:
+        return index
+    units = _index_units(session, tenant_id)
+    lock = getattr(app.state, "retrieval_lock", None)
+    if lock is None:
+        return tenant_index_for_units(app, tenant_id, units)
+    with lock:
+        index = indexes.get(tenant_id)
+        if index is None:
+            index = tenant_index_for_units(app, tenant_id, units)
+    return index

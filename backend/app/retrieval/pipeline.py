@@ -103,6 +103,7 @@ def search(
     reranker: StandardReranker | None = None,
     token_budget: int | None = None,
     apply_context: bool = False,
+    allowed_evidence_ids: set[str] | None = None,
 ) -> list[dict]:
     query = _normalize_query(query)
     if not query:
@@ -110,6 +111,16 @@ def search(
 
     candidate_limit = max(top_k * 3, 20)
     allowed = _allowed_evidence_ids(db, product_id, doc_type)
+    # A tenant scope is a hard ceiling: product/doc_type can only narrow it. The
+    # intersection is always a set, so a caller-supplied filter cannot widen it.
+    if allowed_evidence_ids is not None:
+        allowed = (
+            set(allowed_evidence_ids)
+            if allowed is None
+            else allowed & set(allowed_evidence_ids)
+        )
+        if not allowed:
+            return []
 
     # BM25 leg — rank the whole corpus, then scope to the product's evidence.
     bm25_ids = bm25_index.search(query, top_k=None)

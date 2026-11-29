@@ -261,6 +261,7 @@ def answer_question(
     vector_index,
     doc_type: str | None = None,
     top_k: int = 20,
+    allowed_evidence_ids: set[str] | None = None,
 ) -> dict:
     """Retrieve → select context → answer → guard citations."""
     product = session.get(Product, int(product_id))
@@ -285,6 +286,7 @@ def answer_question(
         reranker=StandardReranker(),
         token_budget=getattr(settings, "rag_context_token_budget", None),
         apply_context=True,
+        allowed_evidence_ids=allowed_evidence_ids,
     )
 
     payload = {

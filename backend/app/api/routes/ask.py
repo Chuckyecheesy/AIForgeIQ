@@ -11,7 +11,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from backend.app import tenancy
 from backend.app.answer import AskError, answer_question
+from backend.app.review import ReviewError
 
 router = APIRouter()
 
@@ -27,6 +29,11 @@ class AskRequest(BaseModel):
 def ask(request: Request, body: AskRequest):
     session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
+        try:
+            tenancy.owned_product(session, principal, body.product_id)
+        except ReviewError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         payload = answer_question(
             session,
             product_id=body.product_id,
@@ -34,10 +41,11 @@ def ask(request: Request, body: AskRequest):
             provider=request.app.state.llm_provider,
             judge=request.app.state.judge,
             settings=request.app.state.settings,
-            bm25_index=request.app.state.bm25_index,
+            bm25_index=tenancy.bm25_for(request.app, principal, session),
             vector_index=request.app.state.vector_index,
             doc_type=body.doc_type,
             top_k=body.top_k,
+            allowed_evidence_ids=tenancy.evidence_ids_for(session, principal),
         )
         return JSONResponse(payload)
     except AskError as exc:

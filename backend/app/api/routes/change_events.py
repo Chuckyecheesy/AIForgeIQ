@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app import change_detection, review
+from backend.app import change_detection, review, tenancy
 from backend.app.agent.execution import interrupt_investigation, runs_for_event
 from backend.app.agent.graph import run_investigation
 from backend.app.change_impact import ChangeImpactError, apply_impact_report
@@ -175,11 +175,20 @@ def list_change_events(
 ):
     session: Session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
         statement = select(ChangeEvent).order_by(ChangeEvent.id)
         if product_id is not None:
+            try:
+                tenancy.owned_product(session, principal, product_id)
+            except review.ReviewError as exc:
+                return _error(exc)
             statement = statement.join(
                 Document, ChangeEvent.document_id == Document.id
             ).where(Document.product_id == int(product_id))
+        elif principal.scoped:
+            statement = statement.join(
+                Document, ChangeEvent.document_id == Document.id
+            ).where(Document.product_id.in_(tenancy.product_ids_for(principal)))
         events = session.scalars(statement).all()
         return {"change_events": [_event_payload(session, event) for event in events]}
     finally:
@@ -190,9 +199,12 @@ def list_change_events(
 def change_event_detail(request: Request, change_event_id: int):
     session: Session = request.app.state.session_factory()
     try:
-        event = session.get(ChangeEvent, change_event_id)
-        if event is None:
-            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        try:
+            event = tenancy.owned_change_event(
+                session, tenancy.get_principal(request, session), change_event_id
+            )
+        except review.ReviewError as exc:
+            return _error(exc)
         return _event_payload(session, event)
     finally:
         session.close()
@@ -207,6 +219,9 @@ def create_change_event(request: Request, body: CreateChangeEventRequest):
     """
     session: Session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
+        tenancy.require_write(principal)
+        tenancy.owned_product(session, principal, body.product_id)
         review.ensure_human_actor(body.actor)
         try:
             event = change_detection.open_cross_document_event(
@@ -242,16 +257,18 @@ def resolve_change_event(
     """
     session: Session = request.app.state.session_factory()
     try:
+        principal = tenancy.get_principal(request, session)
+        tenancy.require_write(principal)
         actor = body.actor if body is not None else None
         operator = review.ensure_human_actor(actor)
         reason = (body.reason if body is not None else None) or ""
+        # Ownership before validation: another tenant's event answers 404 whatever
+        # the request body says.
+        event = tenancy.owned_change_event(session, principal, change_event_id)
         if not reason.strip():
             return JSONResponse(
                 {"detail": "acknowledging a contradiction requires a reason"}, status_code=400
             )
-        event = session.get(ChangeEvent, int(change_event_id))
-        if event is None:
-            return JSONResponse({"detail": "change event not found"}, status_code=404)
         if event.status != "report_ready":
             return JSONResponse(
                 {
@@ -318,9 +335,12 @@ def list_agent_runs(request: Request, change_event_id: int):
     """
     session: Session = request.app.state.session_factory()
     try:
-        event = session.get(ChangeEvent, int(change_event_id))
-        if event is None:
-            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        try:
+            tenancy.owned_change_event(
+                session, tenancy.get_principal(request, session), change_event_id
+            )
+        except review.ReviewError as exc:
+            return _error(exc)
         return {
             "change_event_id": int(change_event_id),
             "agent_runs": [
@@ -345,9 +365,12 @@ def investigate_change_event(request: Request, change_event_id: int):
     settings = request.app.state.settings
     session: Session = request.app.state.session_factory()
     try:
-        event = session.get(ChangeEvent, change_event_id)
-        if event is None:
-            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        principal = tenancy.get_principal(request, session)
+        tenancy.require_write(principal)
+        try:
+            event = tenancy.owned_change_event(session, principal, change_event_id)
+        except review.ReviewError as exc:
+            return _error(exc)
         if event.status != "pending_confirmation":
             return JSONResponse(
                 {
@@ -418,9 +441,12 @@ def apply_change_event(request: Request, change_event_id: int):
     """
     session: Session = request.app.state.session_factory()
     try:
-        event = session.get(ChangeEvent, change_event_id)
-        if event is None:
-            return JSONResponse({"detail": "change event not found"}, status_code=404)
+        principal = tenancy.get_principal(request, session)
+        tenancy.require_write(principal)
+        try:
+            event = tenancy.owned_change_event(session, principal, change_event_id)
+        except review.ReviewError as exc:
+            return _error(exc)
         if not isinstance(event.impact_report, dict):
             return JSONResponse(
                 {"detail": "change event has no impact report to apply"}, status_code=409

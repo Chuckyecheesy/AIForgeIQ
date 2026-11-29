@@ -7,9 +7,11 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
+from backend.app import tenancy
 from backend.app.api.routes.ask import router as ask_router
 from backend.app.api.routes.calculations import router as calculations_router
 from backend.app.api.routes.change_events import router as change_events_router
@@ -33,6 +35,7 @@ from backend.app.research import (
     selectable_backends,
 )
 from backend.app.retrieval.indexing import BM25Index, VectorIndex
+from backend.app.review import ReviewError
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -103,13 +106,19 @@ async def lifespan(app: FastAPI):
 
     bm25_index = BM25Index()
     vector_index = VectorIndex(persist_dir=settings.chroma_persist_dir)
+    tenant_indexes: dict[int, BM25Index] = {}
     db = app.state.session_factory()
     try:
         bm25_index = _rebuild_bm25(db)
+        # One index per manufacturer: a scoped query never ranks another
+        # tenant's corpus (V1.1a, D-061). The demo (unscoped) principal keeps
+        # the single global index V0 had.
+        tenant_indexes = tenancy.rebuild_tenant_indexes(db)
     finally:
         db.close()
 
     app.state.bm25_index = bm25_index
+    app.state.bm25_by_tenant = tenant_indexes
     app.state.vector_index = vector_index
     app.state.retrieval_lock = threading.Lock()
 
@@ -182,6 +191,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(change_events_router)
     app.include_router(calculations_router)
     app.include_router(reconciliation_router)
+
+    @app.exception_handler(ReviewError)
+    def _review_error(request, exc: ReviewError):
+        """A tenancy or role refusal raised outside a route's own handler.
+
+        Routes that map ReviewError themselves are unchanged; without this an
+        uncaught 401/403/404 would surface as a 500.
+        """
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
     @app.get("/api/health")
     def health():

@@ -77,10 +77,31 @@ class ChangeImpactTools:
         *,
         bm25_index: BM25Index | None = None,
         vector_index: VectorIndex | None = None,
+        product_id: int | None = None,
     ) -> None:
         self.session = session
         self._bm25_index = bm25_index
         self._vector_index = vector_index
+        # The event's product is this agent's whole world: every read below is
+        # narrowed to it, so an investigation cannot pull another product's —
+        # or another tenant's — claims, documents or passages into its report.
+        self.product_id = int(product_id) if product_id is not None else None
+
+    def _assert_product(self, product_id) -> None:
+        if self.product_id is not None and int(product_id or 0) != self.product_id:
+            raise ValueError("that record belongs to another product")
+
+    def _evidence_statement(self):
+        statement = select(Evidence)
+        if self.product_id is not None:
+            statement = (
+                statement.join(
+                    DocumentVersion, Evidence.document_version_id == DocumentVersion.id
+                )
+                .join(Document, DocumentVersion.document_id == Document.id)
+                .where(Document.product_id == self.product_id)
+            )
+        return statement
 
     # -- index handles -----------------------------------------------------
     def _bm25(self) -> BM25Index:
@@ -93,7 +114,7 @@ class ChangeImpactTools:
                         "text": row.text or "",
                         "metadata": {"document_version_id": row.document_version_id},
                     }
-                    for row in self.session.scalars(select(Evidence)).all()
+                    for row in self.session.scalars(self._evidence_statement()).all()
                 ]
             )
             self._bm25_index = index
@@ -111,7 +132,10 @@ class ChangeImpactTools:
     # -- read-only tools ---------------------------------------------------
     def search_documents(self, query: str, filters: dict | None = None) -> list[dict]:
         """Standard RAG retrieval: BM25 + vector → RRF → standard rerank."""
-        filters = filters or {}
+        filters = dict(filters or {})
+        if self.product_id is not None:
+            # The agent cannot widen its scope through a tool_input filter.
+            filters["product_id"] = self.product_id
         results = rag_search(
             query,
             bm25_index=self._bm25(),
@@ -161,6 +185,7 @@ class ChangeImpactTools:
         document = self.session.get(Document, int(document_id))
         if document is None:
             raise ValueError(f"document {document_id} not found")
+        self._assert_product(document.product_id)
         versions = self.session.scalars(
             select(DocumentVersion)
             .where(DocumentVersion.document_id == document.id)
@@ -187,6 +212,10 @@ class ChangeImpactTools:
         status: str | None = None,
         product_id: int | None = None,
     ) -> list[dict]:
+        if self.product_id is not None:
+            if product_id is not None:
+                self._assert_product(product_id)
+            product_id = self.product_id
         statement = select(Claim)
         if product_id is not None:
             statement = statement.where(Claim.product_id == int(product_id))
@@ -245,6 +274,11 @@ class ChangeImpactTools:
             document = (
                 self.session.get(Document, version.document_id) if version else None
             )
+            if document is None:
+                if self.product_id is not None:
+                    raise ValueError(f"evidence unit {evidence_id} not found")
+            else:
+                self._assert_product(document.product_id)
             units.append(
                 {
                     "evidence_id": evidence.id,
@@ -269,6 +303,8 @@ class ChangeImpactTools:
             raise ValueError(f"claim {claim_id_a} not found")
         if claim_b is None:
             raise ValueError(f"claim {claim_id_b} not found")
+        self._assert_product(claim_a.product_id)
+        self._assert_product(claim_b.product_id)
 
         value_changed = canonical_value(claim_a.value) != canonical_value(claim_b.value)
         scope_changed = (claim_a.evidence_scope or "") != (claim_b.evidence_scope or "")
@@ -297,6 +333,12 @@ class ChangeImpactTools:
             raise ValueError(
                 f"change event {payload['change_event_id']} not found"
             )
+        document = self.session.get(Document, event.document_id)
+        if document is None:
+            if self.product_id is not None:
+                raise ValueError(f"change event {event.id} not found")
+        else:
+            self._assert_product(document.product_id)
         event.impact_report = payload
         self.session.commit()
         return int(event.id)

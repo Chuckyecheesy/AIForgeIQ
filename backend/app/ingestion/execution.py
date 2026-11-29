@@ -16,6 +16,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app import tenancy
 from backend.app.ingestion.pipeline import TERMINAL_STATUSES, ingest_version
 from backend.app.models import Document, DocumentVersion, Evidence, Product
 
@@ -97,6 +98,10 @@ def process_version(app, version_id: int) -> str:
     with lock:
         bm25_index.add(new_units)
         vector_index.add(new_units)
+        if product is not None:
+            # Keep the tenant's own index current; a fresh upload must be
+            # searchable by the tenant without a restart.
+            tenancy.tenant_index_for_units(app, int(product.manufacturer_id), new_units)
 
     with Session(engine) as session:
         current = session.get(DocumentVersion, version_id)

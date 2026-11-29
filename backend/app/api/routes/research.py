@@ -18,8 +18,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app import review
-from backend.app.models import ResearchRun
+from backend.app import review, tenancy
+from backend.app.models import Product, ResearchRun
 from backend.app.research.claims import create_claim_from_source
 from backend.app.research.service import TOPICS, WebResearchService, build_index_units
 
@@ -68,7 +68,9 @@ def _run_payload(run: ResearchRun) -> dict:
     }
 
 
-def _index_new_evidence(request: Request, db: Session, sources: list[dict]) -> None:
+def _index_new_evidence(
+    request: Request, db: Session, sources: list[dict], product_id: int | None = None
+) -> None:
     """Index acquired pages for Standard RAG (same shape as ingested evidence)."""
     new_ids: list[int] = []
     for source in sources:
@@ -78,9 +80,17 @@ def _index_new_evidence(request: Request, db: Session, sources: list[dict]) -> N
     units = build_index_units(db, new_ids)
     if not units:
         return
+    manufacturer_id = None
+    if product_id is not None:
+        product = db.get(Product, int(product_id))
+        manufacturer_id = product.manufacturer_id if product is not None else None
     with request.app.state.retrieval_lock:
         request.app.state.bm25_index.add(units)
         request.app.state.vector_index.add(units)
+        if manufacturer_id is not None:
+            tenancy.tenant_index_for_units(
+                request.app, int(manufacturer_id), units
+            )
 
 
 @router.post("/api/research")
@@ -119,7 +129,9 @@ def run_research(request: Request, payload: ResearchRequest):
             )
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
-        _index_new_evidence(request, db, result.get("sources", []))
+        _index_new_evidence(
+            request, db, result.get("sources", []), product_id=payload.product_id
+        )
         return JSONResponse(result)
     finally:
         db.close()

@@ -362,9 +362,10 @@ def run_investigation(
     event.status = "investigating"
     session.commit()
 
-    tools = ChangeImpactTools(session)
     document = session.get(Document, event.document_id)
     product_id = document.product_id if document is not None else None
+    # Bound to the event's product: the agent's tools cannot read across it.
+    tools = ChangeImpactTools(session, product_id=product_id)
     trace: list[dict] = []
 
     # The report write is the final iteration; the rest of the budget pays for reads.
