@@ -23,6 +23,7 @@ import {
   type ProductSummary,
   type UploadMatch,
 } from "@/lib/api";
+import { Navigation } from "@/components/Navigation";
 import { downloadPassportQr } from "@/lib/qr";
 
 /** Polling cadence for the processing strip (stop on every-terminal status). */
@@ -53,33 +54,6 @@ function ErrorBanner({ message }: { message: string }) {
     <p className="rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
       {message}
     </p>
-  );
-}
-
-function Navigation({ publicId }: { publicId: string | null }) {
-  return (
-    <nav className="flex flex-wrap gap-3 text-sm">
-      <span className="rounded border border-slate-700 px-3 py-1 text-slate-200">
-        Knowledge Workspace
-      </span>
-      <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/evidence">
-        Evidence Intelligence
-      </Link>
-      <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/change">
-        Change Impact Center
-      </Link>
-      <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/research">
-        External Research
-      </Link>
-      {publicId ? (
-        <Link
-          className="rounded border border-emerald-700/60 px-3 py-1 text-emerald-300 hover:border-emerald-500"
-          href={`/passport/${publicId}`}
-        >
-          Buyer Passport
-        </Link>
-      ) : null}
-    </nav>
   );
 }
 
@@ -579,7 +553,7 @@ function AskBox() {
                 <Link
                   key={evidenceId}
                   className="rounded border border-sky-600/60 px-2 py-0.5 text-sky-300"
-                  href="/evidence"
+                  href={`/evidence?evidence=${evidenceId}`}
                 >
                   evidence #{evidenceId}
                 </Link>
@@ -589,12 +563,17 @@ function AskBox() {
           {response.evidence.length ? (
             <ol className="space-y-2 text-xs text-slate-400">
               {response.evidence.slice(0, 6).map((unit) => (
-                <li key={unit.evidence_id} className="rounded border border-slate-800 p-2">
-                  <p className="font-mono text-slate-500">
-                    #{unit.evidence_id} · document {unit.document_id} v{unit.version_no}
-                    {response.citations.includes(unit.evidence_id) ? " · cited" : ""}
-                  </p>
-                  <p className="mt-1 text-slate-300">{unit.preview}</p>
+                <li key={unit.evidence_id}>
+                  <Link
+                    className="block rounded border border-slate-800 p-2 hover:border-slate-600"
+                    href={`/evidence?evidence=${unit.evidence_id}`}
+                  >
+                    <p className="font-mono text-slate-500">
+                      #{unit.evidence_id} · document {unit.document_id} v{unit.version_no}
+                      {response.citations.includes(unit.evidence_id) ? " · cited" : ""}
+                    </p>
+                    <p className="mt-1 text-slate-300">{unit.preview}</p>
+                  </Link>
                 </li>
               ))}
             </ol>
@@ -705,7 +684,7 @@ export default function Home() {
             source; approvals and publication are human actions. Product id {PRODUCT_ID}.
           </p>
         </div>
-        <Navigation publicId={product?.public_id ?? null} />
+        <Navigation current="workspace" publicId={product?.public_id ?? null} />
       </header>
 
       <div className="mx-auto mt-8 max-w-5xl space-y-6">

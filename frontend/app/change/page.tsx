@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { Navigation } from "@/components/Navigation";
 import { api, type ChangeEvent, type ChangeEventIteration, type ImpactReport } from "@/lib/api";
 
 const STATUS_STYLES: Record<string, string> = {
@@ -89,7 +90,7 @@ function EvidenceLinks({ ids }: { ids: number[] }) {
         <Link
           key={id}
           className="rounded border border-sky-600/60 px-1.5 py-0.5 text-xs text-sky-300"
-          href="/evidence"
+          href={`/evidence?evidence=${id}`}
         >
           evidence #{id}
         </Link>
@@ -416,14 +417,9 @@ export default function ChangeImpactCenter() {
           deterministic code orders them, and with no ordering the event is a contradiction closed
           by an acknowledgement with a reason. Change events are read from GET /api/change-events.
         </p>
-        <nav className="mt-4 flex flex-wrap gap-3 text-sm">
-          <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/">
-            Knowledge Workspace
-          </Link>
-          <Link className="rounded border border-slate-800 px-3 py-1 hover:border-slate-600" href="/evidence">
-            Evidence Intelligence
-          </Link>
-        </nav>
+        <div className="mt-4">
+          <Navigation current="change" />
+        </div>
       </header>
 
       <div className="mx-auto mt-8 max-w-5xl space-y-6">

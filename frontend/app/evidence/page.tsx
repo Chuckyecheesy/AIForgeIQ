@@ -15,6 +15,7 @@ import {
   type PublishResult,
   type ReconciliationAssessment,
 } from "@/lib/api";
+import { Navigation } from "@/components/Navigation";
 
 const CLASSIFICATION_STYLES: Record<string, string> = {
   new: "border-slate-600 text-slate-300",
@@ -485,9 +486,11 @@ function EvidenceUnitCard({ unit, value }: { unit: ClaimEvidenceUnit; value: str
 /** One claim and the passages it cites: the whole point of "verified". */
 function ClaimDetail({
   claim,
+  focusEvidenceId,
   onChanged,
 }: {
   claim: Claim;
+  focusEvidenceId?: number | null;
   onChanged: () => Promise<void>;
 }) {
   const [units, setUnits] = useState<ClaimEvidenceUnit[] | null>(null);
@@ -509,6 +512,14 @@ function ClaimDetail({
     setUnits(null);
     void loadUnits();
   }, [loadUnits]);
+
+  // A deep-linked unit is marked and brought into view once its passage loads.
+  useEffect(() => {
+    if (focusEvidenceId === null || focusEvidenceId === undefined || units === null) return;
+    document
+      .getElementById(`evidence-${focusEvidenceId}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [focusEvidenceId, units]);
 
   const value = claimText(claim.value);
   const statusStyle = EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
@@ -642,7 +653,13 @@ function ClaimDetail({
         </p>
       ) : null}
       {units?.map((unit) => (
-        <div key={unit.evidence_id}>
+        <div
+          className={
+            unit.evidence_id === focusEvidenceId ? "rounded ring-2 ring-sky-500/60" : undefined
+          }
+          id={`evidence-${unit.evidence_id}`}
+          key={unit.evidence_id}
+        >
           <EvidenceUnitCard unit={unit} value={value} />
           <div className="ml-3 flex flex-wrap items-center gap-2 pb-2 text-xs">
             <span className="text-slate-500">Judge this passage:</span>
@@ -676,11 +693,13 @@ function ClaimsExplorer({
   claims,
   loading,
   initialClaimId,
+  focusEvidenceId,
   onChanged,
 }: {
   claims: Claim[];
   loading: boolean;
   initialClaimId?: number | null;
+  focusEvidenceId?: number | null;
   onChanged: () => Promise<void>;
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -764,7 +783,11 @@ function ClaimsExplorer({
       </div>
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
         {selected ? (
-          <ClaimDetail claim={selected} onChanged={onChanged} />
+          <ClaimDetail
+            claim={selected}
+            focusEvidenceId={focusEvidenceId}
+            onChanged={onChanged}
+          />
         ) : (
           <p className="text-sm text-slate-400">No claims yet — upload a document or enter one.</p>
         )}
@@ -1185,6 +1208,7 @@ function ManualClaimForm({
 export default function EvidencePage() {
   const [claims, setClaims] = useState<Claim[]>([]);
   const [initialClaimId, setInitialClaimId] = useState<number | null>(null);
+  const [wantedEvidenceId, setWantedEvidenceId] = useState<number | null>(null);
   const [conflicts, setConflicts] = useState<ClaimConflictRow[]>([]);
   const [manualField, setManualField] = useState("");
   const [assessments, setAssessments] = useState<ReconciliationAssessment[]>([]);
@@ -1234,6 +1258,20 @@ export default function EvidencePage() {
     const parsed = raw ? Number(raw) : Number.NaN;
     if (Number.isFinite(parsed)) setInitialClaimId(parsed);
   }, []);
+
+  // Deep link from a citation or evidence chip: ?evidence=412 opens the claim
+  // that cites that unit (and the detail highlights it).
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("evidence");
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) setWantedEvidenceId(parsed);
+  }, []);
+
+  useEffect(() => {
+    if (wantedEvidenceId === null) return;
+    const citing = claims.find((claim) => claim.evidence_ids.includes(wantedEvidenceId));
+    if (citing) setInitialClaimId(citing.id);
+  }, [wantedEvidenceId, claims]);
 
   const claimsById = useMemo(
     () => new Map(claims.map((claim) => [claim.id, claim])),
@@ -1309,6 +1347,9 @@ export default function EvidencePage() {
           numbers. Nothing here publishes: every action is a human decision and writes an audit
           record.
         </p>
+        <div className="mt-4">
+          <Navigation current="evidence" publicId={product?.public_id ?? null} />
+        </div>
       </header>
 
       {error ? (
@@ -1463,8 +1504,17 @@ export default function EvidencePage() {
           <em>Supplier-declared</em>, depending on whether it speaks for the product or only for the
           supplier&apos;s material — a machine-extracted claim appears nowhere on it.
         </p>
+        {wantedEvidenceId !== null && !loading ? (
+          claims.some((claim) => claim.evidence_ids.includes(wantedEvidenceId)) ? null : (
+            <p className="mt-2 rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+              Evidence #{wantedEvidenceId} is not cited by any claim yet, so there is no claim
+              detail to open. It becomes traceable once a claim cites it.
+            </p>
+          )
+        ) : null}
         <ClaimsExplorer
           claims={claims}
+          focusEvidenceId={wantedEvidenceId}
           initialClaimId={initialClaimId}
           loading={loading}
           onChanged={load}

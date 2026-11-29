@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Navigation } from "@/components/Navigation";
 import {
   api,
   PRODUCT_ID,
@@ -348,6 +349,9 @@ export default function ResearchPage() {
           backend <span className="text-slate-300">{listing?.provider ?? "…"}</span>
           {offline ? " · research is off, so no page will be fetched" : ""}
         </p>
+        <div className="mt-4">
+          <Navigation current="research" />
+        </div>
       </header>
 
       {error ? (
