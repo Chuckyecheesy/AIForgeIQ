@@ -205,8 +205,18 @@ class ChangeEvent(Base):
     kind: Mapped[str | None] = mapped_column(String, nullable=True, default="revision")
     field_key: Mapped[str | None] = mapped_column(String, nullable=True)
     recency: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Cyclic with agent_runs.change_event_id. ``use_alter`` defers this
+    # constraint so the schema can be sorted for DDL/autogenerate (D-065); the
+    # frozen Alembic revision still creates it inline, and no runtime DDL uses
+    # metadata ordering.
     agent_run_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("agent_runs.id"), nullable=True
+        Integer,
+        ForeignKey(
+            "agent_runs.id",
+            name="fk_change_events_agent_run_id",
+            use_alter=True,
+        ),
+        nullable=True,
     )
     impact_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     affected_claim_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
@@ -393,8 +403,16 @@ class ApprovalRecord(Base):
     claim_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("claims.id"), nullable=True
     )
+    # Cyclic with reconciliation_assessments.resolved_approval_id; deferred for
+    # the same reason as change_events.agent_run_id (D-065).
     reconciliation_assessment_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("reconciliation_assessments.id"), nullable=True
+        Integer,
+        ForeignKey(
+            "reconciliation_assessments.id",
+            name="fk_approval_records_reconciliation_assessment_id",
+            use_alter=True,
+        ),
+        nullable=True,
     )
     at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=False, server_default=func.now()

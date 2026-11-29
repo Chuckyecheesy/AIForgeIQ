@@ -920,3 +920,15 @@ The card labels use the same humanised field names as the value rows, with acron
 **What follows a signature:** one decisions-log entry per signed row naming the chosen option and its constraints, then the V1.0 build in the order D2 → D4 → D5 → D3, with the Alembic-cycle fix and the tenant-scoped unique constraint as the first migration tasks.
 
 **Docs/specs:** `specs/v1/v1.0-decision-brief.md` (new), `specs/v1/production-architecture.md` (pointer from the open-decisions section).
+
+## D-065 — Enforced-mode coverage for every route, and the metadata cycles are broken
+
+**Date:** 2026-11-29. **V1.1a hardening + V1.0 prerequisite.**
+
+**Enforced mode.** `TENANCY_MODE=enforced` is the contract V1.1b deploys: with no `principal_resolver`, no operator request is served. It was implemented but only exercised indirectly, so a route could have been added without a principal check and nothing would fail. `tests/test_v11_enforced_mode.py` now walks the app's own OpenAPI path set: every registered `/api` path and method must have an entry in the request table, so a new route fails the completeness assertion until it has a case. With enforced mode and no resolver, all 39 operator routes answer **401** — including the multipart upload, the seven claim decisions, change-event investigate/apply/resolve, and the research paths that guard before any provider call. The three deliberately public routes are excluded and separately asserted: `/api/health` is 200 and `/api/passport/{id}` answers 404 (unknown token), not 401, because the token is that surface's authorization.
+
+**Metadata cycles.** `Base.metadata.sorted_tables` and `alembic check` emitted `SAWarning: Cannot correctly sort tables; unresolvable cycles between "agent_runs, approval_records, change_events, reconciliation_assessments"`. Two mutually dependent foreign-key pairs cause it: `change_events.agent_run_id ↔ agent_runs.change_event_id`, and `approval_records.reconciliation_assessment_id ↔ reconciliation_assessments.resolved_approval_id`. One side of each pair is now declared `use_alter=True` with an explicit constraint name (`fk_change_events_agent_run_id`, `fk_approval_records_reconciliation_assessment_id`), so sorting can defer it. No Alembic revision is needed: the constraints themselves do not change, the frozen `0002` baseline still creates them inline, the app never emits metadata DDL (schema is Alembic's), and suppressing the warning was rejected in favour of removing its cause — SQLAlchemy says the warning "may raise an error in a future release".
+
+**Verification:** `Base.metadata.sorted_tables` prints all 19 tables with no warning; a fresh database runs `alembic upgrade head` with no warning and `alembic check` reports "No new upgrade operations detected"; `uv run ruff check .` clean; full suite and `scripts/demo.sh` green (below).
+
+**Docs/specs:** `specs/v1/production-architecture.md` (§V1.1a progress), `specs/v1/v1.0-decision-brief.md` (D2 prerequisite marked fixed), `backend/app/models.py`, `tests/test_v11_enforced_mode.py`.
