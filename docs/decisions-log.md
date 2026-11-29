@@ -1029,3 +1029,20 @@ The card labels use the same humanised field names as the value rows, with acron
 **Still outstanding for the implementation:** URL-aware engine and Alembic env (SQLite default preserved), `psycopg[binary]`, the `memberships` revision, the resolver, and tenant-scoped `document_versions.sha256` uniqueness.
 
 **Docs/specs:** `docs/supabase-setup.md`, `specs/v1/v1.0-decision-brief.md`.
+
+## D-072 — V1.1b identity slice: memberships, JWKS resolver, DATABASE_URL behind the SQLite default
+
+**Date:** 2026-11-29. **Implementation of D-068/D-071's credential-free half.** Branch `v1.1b-supabase-auth`, not yet merged: the phase gate still needs a real Postgres run and the tenant-scoped `sha256` change.
+
+**What landed:**
+1. **`memberships`** (model + `0003_memberships` revision): `user_subject` UNIQUE, `manufacturer_id` FK, `role` CHECK against the three roles, `email` for display. It is the only source of tenant and role. The unused V0 `users` stub is superseded and reads nothing.
+2. **`backend/app/authn.py`**: `SupabaseTokenVerifier` verifies a bearer token against the project's JWKS (ES256/RS256 only, `aud` and `iss` required, `exp`/`sub` required) with a cached key set; `build_resolver` turns it into the `app.state.principal_resolver` V1.1a expects; `principal_for` maps the verified subject to a membership row. `TokenClaims` carries only `subject` and `email`, so the provider's `role` claim cannot reach an authorization decision — a signed token claiming `manufacturer-admin` still resolves to its row's `read-only` (tested).
+3. **Wire-up is opt-in by configuration.** The resolver is installed only when `SUPABASE_URL` is set; without it the app keeps the demo principal, so the suite and `scripts/demo.sh` stay network-free and credential-free.
+4. **`DATABASE_URL`** (settings, engine, Alembic): Postgres through the Supabase transaction pooler with prepared statements off and a 2-connection client pool; migrations use the URL directly and skip SQLite batch mode. `DATABASE_PATH` remains the default and the only target in V0 environments.
+5. **Tests:** `tests/test_v11b_membership_auth.py` (14) — 401 without a token, 401 for an unknown subject, tenant supplied by the row and a guessed foreign id answering 404, read-only refused on write and publish, reviewer writing but not publishing, locally signed token accepted, wrong audience and expired token rejected, the token's own role claim unable to grant a role, and the CHECK constraint refusing an unknown role.
+
+**Evidence:** `uv run pytest -q` → 305 passed; `uv run ruff check .` clean; fresh `alembic upgrade head` + `alembic check` → "No new upgrade operations detected"; `bash scripts/demo.sh` → DEMO: PASS.
+
+**Still open for the V1.1b gate:** run the suite against a real Postgres database; make `document_versions.sha256` tenant-scoped; tenant-prefixed S3 object keys and per-tenant vector namespaces; flip the deployed default to `TENANCY_MODE=enforced`; frontend sign-in with the publishable key and bearer transport.
+
+**Docs/specs:** `specs/database-schema.md` (§memberships), `docs/supabase-setup.md` §6, `AGENTS.md` V1.1 row.

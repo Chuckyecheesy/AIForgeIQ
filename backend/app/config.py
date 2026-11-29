@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     # V0 behaviour unchanged; `enforced` refuses requests without a resolved
     # principal, which is what V1.1b turns on once a provider is chosen.
     tenancy_mode: Literal["demo", "enforced"] = "demo"
+    # V1.1b: a Postgres URL (Supabase transaction pooler) supersedes the path
+    # when set. Leaving it unset keeps V0's local-first SQLite default.
+    database_url: str | None = None
+    # Migrations use the session pooler (D-071); set this in CI and locally when
+    # DATABASE_URL points at the transaction pooler.
+    migration_database_url: str | None = None
+    # V1.1b: the project URL whose JWKS verifies bearer tokens. Unset means no
+    # provider is configured, so TENANCY_MODE=demo stays the local behaviour.
+    supabase_url: str | None = None
+    supabase_jwt_audience: str = "authenticated"
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"

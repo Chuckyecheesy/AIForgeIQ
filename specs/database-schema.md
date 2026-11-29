@@ -2,13 +2,19 @@
 
 V0 uses a simplified subset of the brief §9 baseline. SQLite file at `DATABASE_PATH` (default `data/db.sqlite`). Uploaded file bytes live on disk under `UPLOAD_DIR` — never in the DB.
 
+V1.1b adds one optional target: when `DATABASE_URL` is set the same schema runs on Postgres (Supabase, D-066/D-071). The tables below stay dialect-portable, Alembic remains the only migration mechanism (D-056), and the SQLite default is unchanged so V0 keeps running with no account or remote provider (policy 3).
+
 ## Tables
 
 ### manufacturers
 `id` PK · `name` UNIQUE · `legal_address` · `created_at`. V0: single row — Avonbrook Precision Works (Example) Inc.
 
-### users (stub)
-`id` PK · `manufacturer_id` FK → manufacturers · `name` · `role` · `created_at`. No auth in V0; the operator is implicit. Never used for authorization decisions.
+### users (stub, superseded)
+`id` PK · `manufacturer_id` FK → manufacturers · `name` · `role` · `created_at`. No auth in V0; the operator is implicit. Never used for authorization decisions, and superseded by `memberships` in V1.1b — no code reads it.
+
+### memberships (V1.1b, D-068)
+`id` PK · `user_subject` UNIQUE (the provider's `sub` claim — opaque, not an email) · `manufacturer_id` FK → manufacturers · `role` ∈ `manufacturer-admin|reviewer|read-only` (CHECK) · `email` (display only, nullable) · `created_at`.
+One row per authenticated user: the **source of truth for tenant and role**. The token identifies, this row authorizes — a token's own `role` claim is the provider's (`authenticated`) and is never read as an application role. No FK to `auth.users`: that table is Postgres-only and the suite runs on SQLite; a stale row for a deleted user is refused by token verification before it is read. `AUTOINCREMENT`/serial `id` is dialect-portable through SQLAlchemy.
 
 ### products
 `id` PK · `manufacturer_id` FK · `part_number` UNIQUE (AMB-230) · `customer_part_number` (LH-SB-0230) · `name` · `public_id` (unguessable, created for demo convenience) · `created_at`.

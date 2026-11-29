@@ -41,7 +41,9 @@ Re-enable the Data API only if a later phase deliberately adopts PostgREST *with
 ## 3. Copy the two connection strings
 
 The Supabase dashboard's **Connect** dialog is the source of truth; do not compose the hostname
-by hand — the `aws-N-<region>` prefix contains a pooler cluster index, not a region number.
+by hand — the `aws-N-<region>` prefix contains a pooler cluster index, not a region number. On the
+project created 2026-11-29 it was `aws-2-us-east-1`, not `aws-0`; both pooler ports accepted TCP
+connections from the development machine.
 
 | Use | Mode | Port | Username | Why |
 | --- | --- | --- | --- | --- |
@@ -98,7 +100,8 @@ https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
 ```
 
 So the API verifies locally with the public keys and caches them, rather than carrying the legacy
-HS256 JWT secret in GitHub Actions as D-068 originally assumed:
+HS256 JWT secret in GitHub Actions as D-068 originally assumed. **Verified on the project created
+2026-11-29:** the JWKS endpoint returned one `ES256`/`EC` key, so no JWT secret exists to manage.
 
 ```python
 from jwt import PyJWKClient
@@ -128,8 +131,7 @@ it removes a long-lived secret and gives zero-downtime rotation.
 
 ## 6. What the repository must change before it can use this
 
-Supabase alone is not enough: the app is SQLite-only today. These are V1.1b changes, listed so the
-setup has a visible finish line.
+Supabase alone is not enough while the app defaults to SQLite. These are the V1.1b changes, listed so the setup has a visible finish line. **Status after D-072:** items 1–6 have landed on `v1.1b-supabase-auth`; items 7–8 are open.
 
 1. **`DATABASE_URL` setting.** `backend/app/config.py` gains an optional URL; `backend/app/db.py`
    stops hardcoding `sqlite:///` and builds the engine from whichever is set, keeping

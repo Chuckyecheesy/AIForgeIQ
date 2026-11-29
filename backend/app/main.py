@@ -148,13 +148,25 @@ async def lifespan(app: FastAPI):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
-    engine = make_engine(settings.database_path)
+    engine = make_engine(settings.database_path, database_url=settings.database_url)
     session_factory = make_session_factory(engine)
 
     app = FastAPI(title="AIForgeIQ API", lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = session_factory
+    # V1.1b: an identity provider is configured only when SUPABASE_URL is set.
+    # Without it the app keeps V0's demo principal, so local runs and the whole
+    # suite stay network-free and credential-free.
+    if settings.supabase_url:
+        from backend.app import authn
+
+        app.state.principal_resolver = authn.build_resolver(
+            session_factory,
+            authn.SupabaseTokenVerifier(
+                settings.supabase_url, audience=settings.supabase_jwt_audience
+            ),
+        )
     app.state.upload_dir = settings.upload_dir
     app.state.llm_provider = get_llm_provider(settings)
     app.state.judge = get_judge()
