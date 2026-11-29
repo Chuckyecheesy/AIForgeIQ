@@ -1218,3 +1218,52 @@ The app instance runs with `tenancy_mode=demo` and no provider: seeding is local
 **Cost and limits:** this bypasses GoTrue's own update path, so it writes no `auth.audit_log_entries` row and applies no password policy; it is a local-demo device only. Rotate the passwords before the project is shared, and use the Admin API or the dashboard whenever a secret key is configured. The direct write is also why the earlier "the password is right" assumption had to be tested against the hash rather than argued.
 
 **Evidence:** password grants for `admin@avonbrook.example`, `reviewer@avonbrook.example` and `admin@northline.example` all answer `200` with `expires_in 3600`; `last_sign_in_at` is set on all three; the AT-017 probe then ran with those tokens — 25 PASS · 0 FAIL · 2 SKIP (two admins) and 26 PASS · 0 FAIL · 1 SKIP (reviewer vs tenant 2), recorded in `specs/v1/production-architecture.md` §V1.1 gate evidence.
+
+## D-084 — API Gateway HTTP API replaces the Lambda Function URL as the API entry point; the S3 + CloudFront static export stands
+
+**Date:** 2026-11-29. **Owner-approved under policy 10.** **Supersedes:** D-070 item 1 (the `/api/*` origin only) and the D4 sign-off row in `specs/v1/v1.0-decision-brief.md`. D-070 items 2–5 stand unchanged: no DynamoDB, no SQS, no Next server runtime, the CloudFront Function that preserves `/passport/<id>`, and a same-origin API.
+
+**Decision:** one CloudFront distribution with two origins. The default behavior serves the static export from a private S3 bucket through OAC; `/api/*` goes to an **API Gateway HTTP API** (`ANY /{proxy+}`, Lambda proxy payload format 2.0, `$default` stage with auto-deploy) fronting the `aiforgeiq-api` Lambda. No Lambda Function URL is created. **API Gateway is now an approved policy-10 service**; CloudFront was already approved (D-070), and no other service is added — no DynamoDB, no SQS, no ECR, no EventBridge.
+
+**Rationale.** The dashboard needs one origin and a domain: a session that works without cross-site CORS, a stable Supabase callback URL, and a route to a custom domain. A Function URL offers none of those (no native custom domain, throttling only by reserved concurrency), and putting CloudFront in front of it we would still be hand-rolling routing and per-path behaviour. HTTP API is $1.00/million requests — ≈$0.10/month at the 100,000-request planning workload — and gives throttling, stages and a domain natively. CloudFront is inside its free tier at this volume, so the whole entry path costs less than a dollar.
+
+**What it costs, accepted with the choice.** A 30 s integration timeout (the API Lambda's 29 s fits) and a 10 MB request payload. Uploads therefore never traverse API Gateway: the file goes `presign → S3 → ObjectCreated → aiforgeiq-ingest`, which also keeps long parsing off the request path. One more deploy resource (integration, route, stage) exists to manage, and a custom domain needs an ACM certificate in `us-east-1` while the distribution's origin stays in `us-east-2`.
+
+**Considered and rejected the same day: Next.js on a Lambda Function URL.** Every page under `frontend/app` is a `"use client"` component — no route handlers, middleware, `next/image` or ISR — so a Node Lambda would exist to serve static files with no CDN cache, no custom domain, and one invocation per `/_next/static` chunk; `/passport/[public_id]` would need an adapter to resolve a route the CloudFront Function resolves without any server. The static export also removes the only Node runtime from the system: Python 3.13 is the only runtime deployed.
+
+**Evidence:** `specs/v1/lambda-s3-setup.md` (console values, IAM, CloudFront Function, verification list); `handler.py` provides the Mangum entry point API Gateway invokes. Nothing was created in an AWS account as part of this entry — it records the approval and the configuration to apply.
+
+## D-085 — Document bytes go through a storage boundary; the Lambda entry points boot once per container
+
+**Date:** 2026-11-29. **Supersedes:** nothing. Implements the storage half of V1.0 and the packaging half of D-084.
+
+**Decision:**
+
+1. **`backend/app/storage.py`** defines a `Storage` protocol (`prepare`, `read`, `write`, `delete`, `exists`) with two implementations: `LocalStorage` (the `UPLOAD_DIR` tree, V0's behaviour) and `S3Storage` (one private bucket, `ServerSideEncryption="AES256"` on every object). `build_storage(settings)` picks S3 when `S3_BUCKET` is set and the local tree otherwise, so the suite, `scripts/demo.sh` and the `LLM_PROFILE=off` path still need no AWS account or credentials.
+2. **Call sites name a key, never a path.** Uploads (`api/routes/documents.py`), the ingestion read and its privacy-discard (`ingestion/pipeline.py`), and research-page storage (`research/service.py`) all go through `app.state.storage`. `app.state.upload_dir` is still set for the tests that assert the local tree, but no business logic builds a path from it.
+3. **Both backends share two rules**, because both are AT-018 properties rather than S3 trivia: a key must be relative and may not traverse (`..`, a leading `/`, a backslash or a drive letter is refused before any backend sees it), and a missing object is `FileNotFoundError` from either backend, so ingestion has one "storage read error" branch.
+4. **`handler.py`** (repository root) exposes `api_handler` (Mangum) and `ingest_handler` (S3 `ObjectCreated` → resolve key → `enqueue_ingest` → drain). Both build the app **once per container at import time** and enter the lifespan explicitly, with `Mangum(app, lifespan="off")`: the lifespan does the schema check, the BM25 rebuild from Postgres and the per-tenant index construction, which Mangum's per-request lifespan handling would pay for on every request. The in-process consumer is off in both (`Settings(jobs_consumer=False)`) because a Lambda must not own a polling thread.
+5. **`ingest_handler` treats the notification as a hint.** A key with no `document_versions` row is logged and dropped (S3 can deliver before the upload's transaction commits), and a redelivered event cannot start a second run because `enqueue_ingest` is keyed `ingest:version:<id>` (AT-019).
+
+**Limits recorded rather than discovered later.** The boot-time BM25 rebuild must fit inside Lambda's 10 s init budget at 50,000 evidence units — unmeasured, and the reason the API function's cold start is a V1.3 item. Zip packaging must be measured against the 250 MB unzipped limit with `chromadb`/`onnxruntime` and `pymupdf` in the set; a container image would need ECR and a fresh policy-10 approval. `POST /api/products/{id}/process` still enqueues without invoking the ingest function — the S3 event covers uploads, and the asynchronous `lambda:InvokeFunction` call is not written.
+
+**Evidence:** `uv run ruff check .` → clean; `uv run pytest -q` → 353 passed, 1 skipped. The first full run after `uv sync` hit one transient `chromadb.errors.InternalError: error communicating with database: Resource temporarily unavailable (os error 35)` in `test_zero_provider_boot.py::test_upload_pipeline_runs_without_any_network_client`; the test passed 3/3 in isolation and the full suite passed on re-runs. The cause was found the same day and fixed in D-086 (the Chroma client was never closed), so the flake is closed rather than tolerated.
+
+## D-086 — The Chroma client is closed at lifespan exit, which is why the suite stopped running out of threads
+
+**Date:** 2026-11-29. **V0 defect fix.** **Supersedes:** nothing.
+
+**Symptom.** Full suite runs failed intermittently on `test_zero_provider_boot.py::test_upload_pipeline_runs_without_any_network_client`, with two different errors across runs: `RuntimeError: can't start new thread` and `chromadb.errors.InternalError: error communicating with database: Resource temporarily unavailable (os error 35)`. The test passed 3/3 in isolation, which is what made it look like flakiness rather than a defect.
+
+**Cause.** Every `create_app()` builds a `VectorIndex`, which opens a `chromadb.PersistentClient`. Chroma registers each client's *system* in a process-wide cache keyed by the persist path and releases it only when the last client using that path closes; `lifespan` disposed the SQLAlchemy engine and the research provider but never the Chroma client. Each test gets a fresh `tmp_path`, so each boot registered a new system — hundreds over a full run, each holding SQLite connections and the Rust bindings' OS threads. Python's `threading.active_count()` does not see those threads, so nothing looked wrong until the process hit the OS limit and thread creation started failing.
+
+**Fix.** `VectorIndex.close()` calls `Client.close()`, which decrements the shared refcount and stops the system when this was its last user. Tenant views (`for_tenant`) share the root's client and carry `_owns_client = False`, so they are no-ops here and closing twice is safe. `main.py`'s lifespan calls it in `finally`, before `engine.dispose()`. `handler.py` is unaffected by design: a Lambda container boots once and never exits its lifespan.
+
+**Evidence.** Measured with fresh persist directories in two separate processes, 12 boots each, counting `SharedSystemClient._identifier_to_system`:
+
+```
+without close() boots=12 cached_chroma_systems=12
+with close()    boots=12 cached_chroma_systems=0
+```
+
+Three consecutive full runs after the change: `uv run pytest -q` → 353 passed, 1 skipped (74.1 s, 77.2 s, 70.8 s), and `uv run ruff check .` clean. No retrieval behaviour changed, and no acceptance test was edited, skipped or weakened: the fix is a resource release in the teardown.

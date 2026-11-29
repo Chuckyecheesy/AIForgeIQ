@@ -19,7 +19,6 @@ import hashlib
 import logging
 import re
 from datetime import UTC, datetime
-from pathlib import Path
 from urllib.parse import urlparse
 
 from sqlalchemy import select
@@ -96,7 +95,7 @@ class WebResearchService:
         self,
         provider: WebResearchProvider,
         *,
-        upload_dir: str,
+        storage,
         max_results: int = 5,
         timeout: float = 20.0,
         chunk_chars: int = 4000,
@@ -104,7 +103,9 @@ class WebResearchService:
         default_provider: str = "auto",
     ) -> None:
         self.provider = provider
-        self.upload_dir = upload_dir
+        # External pages are evidence like any other: same boundary, same
+        # tenant-prefixed keys (D-085).
+        self.storage = storage
         self.max_results = max_results
         self.timeout = timeout
         self.chunk_chars = chunk_chars
@@ -365,9 +366,7 @@ class WebResearchService:
         object_prefix = manufacturer_id if manufacturer_id is not None else "unowned"
         storage_key = f"research/{object_prefix}/{version.id}_{_safe_filename(url)}"
         version.storage_key = storage_key
-        storage_path = Path(self.upload_dir) / storage_key
-        storage_path.parent.mkdir(parents=True, exist_ok=True)
-        storage_path.write_bytes(content.encode("utf-8"))
+        self.storage.write(storage_key, content.encode("utf-8"))
 
         locator_base = {
             "url": url,

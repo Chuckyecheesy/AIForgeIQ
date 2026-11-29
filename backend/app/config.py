@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"
+    # V1.0 storage (D-085): a bucket name switches document bytes to private S3
+    # and leaves UPLOAD_DIR unused; unset keeps V0's local tree, so the suite and
+    # the LLM_PROFILE=off path still need no AWS account.
+    s3_bucket: str | None = None
+    # Optional: the S3 client's region. Unset uses the function's own region.
+    s3_region: str | None = None
 
     @model_validator(mode="after")
     def _explicit_path_wins(self):

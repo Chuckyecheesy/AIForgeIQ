@@ -22,6 +22,7 @@ from backend.app.ingestion.classification import (
 from backend.app.ingestion.linking import create_claims
 from backend.app.models import Document, DocumentVersion, Evidence
 from backend.app.parsing import parse_document
+from backend.app.storage import StorageError
 
 TERMINAL_STATUSES = {"complete", "failed", "unparseable", "parked"}
 
@@ -35,12 +36,17 @@ def _filename_for_version(storage_key: str, version_id: int) -> str:
     return name
 
 
-def _discard_stored_bytes(upload_dir: str, storage_key: str) -> None:
+def _discard_stored_bytes(storage, storage_key: str) -> None:
     if not storage_key:
         return
     try:
-        (Path(upload_dir) / storage_key).unlink()
+        storage.delete(storage_key)
     except FileNotFoundError:
+        return
+    except StorageError:
+        # The bytes are already unreachable to the product (a parked version is
+        # never served), so a backend hiccup here must not turn a privacy
+        # refusal into an ingestion error.
         return
 
 
@@ -56,7 +62,7 @@ def ingest_version(
     version: DocumentVersion,
     document: Document,
     product,
-    upload_dir: str,
+    storage,
     llm,
     judge,
 ) -> tuple[int, str]:
@@ -64,14 +70,13 @@ def ingest_version(
 
     # Privacy deny-list runs before anything is parsed or indexed.
     if is_privacy_blocked(document.title, filename):
-        _discard_stored_bytes(upload_dir, version.storage_key or "")
+        _discard_stored_bytes(storage, version.storage_key or "")
         _park(session, version, document, "privacy_blocked", "corpus privacy deny-list")
         return 0, "parked"
 
-    storage_path = Path(upload_dir) / (version.storage_key or "")
     try:
-        content = storage_path.read_bytes()
-    except OSError as exc:
+        content = storage.read(version.storage_key or "")
+    except (OSError, StorageError) as exc:
         version.ingest_status = "failed"
         version.ingest_error = f"storage read error: {exc}"
         session.commit()
@@ -121,7 +126,7 @@ def ingest_version(
         return 0, "parked"
 
     if contains_internal_markers(combined_text):
-        _discard_stored_bytes(upload_dir, version.storage_key or "")
+        _discard_stored_bytes(storage, version.storage_key or "")
         _park(
             session,
             version,

@@ -1,0 +1,319 @@
+# Spec — V1.0 deployment: S3 + CloudFront frontend, API Gateway + Lambda API
+
+**Status:** the console values and the code boundary, 2026-11-29. Part of this exists in the repo (`backend/app/storage.py`, `handler.py`, the `S3_BUCKET` settings); the rest is the deployment this document defines. Every value below is what to type or paste, not a preference.
+
+**Shape (D-084, superseding the API-entry half of D-070):**
+
+```
+browser ─┬─ /*      → CloudFront (OAC) → private S3 ______  static export of frontend/out
+         ├─ /api/*  → CloudFront → API Gateway HTTP API → Lambda aiforgeiq-api (Mangum → FastAPI)
+         └─ (upload) → presigned PUT → S3 documents bucket ─→ ObjectCreated → Lambda aiforgeiq-ingest
+                                                                              → processing_jobs → evidence
+```
+
+Postgres and auth are Supabase (D-068/D-072), secrets arrive from GitHub Actions at deploy (D-070/D-005).
+
+**Why not Next.js on Lambda:** every page under `frontend/app` is a `"use client"` component, with no route handlers, middleware, `next/image` or ISR. A Node Lambda would serve static files with no CDN cache, no custom domain (Function URLs have neither) and one invocation per `/_next/static` chunk. Static export removes the Node runtime entirely; Python 3.13 is the only runtime in the system.
+
+**Why API Gateway now, when D4 recorded Function URLs:** the dashboard needs one origin (session, CORS, a stable callback URL) and a domain without hand-rolling routing. HTTP API gives that natively at ≈$1.00 per million requests — ≈$0.10/month at the planning workload. The owner approved it on 2026-11-29 (D-084). CloudFront was already approved (D-070).
+
+---
+
+## 1. Resources
+
+| # | Resource | Name | Purpose |
+| --- | --- | --- | --- |
+| 1 | S3 bucket | `aiforgeiq-web-<account-id>-us-east-2` | static `out/` of the dashboard, **private**, CloudFront-only |
+| 2 | S3 bucket | `aiforgeiq-docs-<account-id>-us-east-2` | uploaded documents + research pages + generated artifacts |
+| 3 | CloudFront distribution | one distribution, two origins | S3 origin (OAC) default; API Gateway origin on `/api/*` |
+| 4 | API Gateway HTTP API | `aiforgeiq-api` | `ANY /{proxy+}` → `aiforgeiq-api` Lambda |
+| 5 | Lambda | `aiforgeiq-api` | FastAPI via Mangum (`handler.api_handler`) |
+| 6 | Lambda | `aiforgeiq-ingest` | S3 event → enqueue + drain (`handler.ingest_handler`) |
+| 7 | CloudFront Function | `passport-rewrite` | `/passport/<id>` → `/passport/index.html?public_id=<id>` |
+
+**Two buckets, not one.** The web bucket is world-readable through CloudFront and holds build output; the documents bucket is private and holds tenant data. Mixing them would put a CDN behaviour in front of client documents. If one bucket is preferred, keep the documents prefix out of every cache behaviour and give the web assets their own prefix — but two buckets is the version that cannot go wrong.
+
+**Region:** one region for both functions and both buckets, `us-east-2`. An S3 notification cannot cross regions, and neither can an OAC-signed origin.
+
+---
+
+## 2. S3 bucket — documents
+
+Create bucket → **Block all public access: ON (all four)** → ACLs disabled (`BucketOwnerEnforced`) → **Bucket Versioning: Enable**.
+
+| Setting | Value |
+| --- | --- |
+| Default encryption | SSE-S3 (`AES256`); the storage adapter also sets it per object |
+| Object Ownership | Bucket owner enforced (ACLs disabled) |
+| Public access | blocked, all four |
+| Versioning | enabled — versions are immutable by design |
+| Static website hosting | **off** |
+
+**Bucket policy** — TLS only, no anonymous principal:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "DenyInsecureTransport",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:*",
+    "Resource": ["arn:aws:s3:::aiforgeiq-docs-<account-id>-us-east-2",
+                 "arn:aws:s3:::aiforgeiq-docs-<account-id>-us-east-2/*"],
+    "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+  }]
+}
+```
+
+**CORS** (the browser `PUT`s a presigned upload straight here):
+
+```json
+[{"AllowedOrigins": ["https://<distribution-domain>"],
+  "AllowedMethods": ["PUT"],
+  "AllowedHeaders": ["*"],
+  "ExposeHeaders": ["ETag"],
+  "MaxAgeSeconds": 3000}]
+```
+
+**Lifecycle:** abort incomplete multipart uploads after 1 day; delete noncurrent versions after the retention period chosen in V1.4 (nothing is deleted by default in V1.0 — the app never deletes published evidence).
+
+**Event notification:** `s3:ObjectCreated:*`, suffix `.pdf` and `.xlsx` (two notifications), destination `aiforgeiq-ingest`. S3 filters support one prefix and one suffix, so per-tenant prefix filtering is not possible; the handler resolves the key to its row instead.
+
+**Object keys** are written by the application, not the client: `{manufacturer_id}/{version_id}_{filename}` and `research/{manufacturer_id}/…` (D-076). A guessed key stays inside its own prefix, and `storage._checked_key` refuses `..`, a leading `/`, a backslash or a drive letter before any backend sees it.
+
+---
+
+## 3. S3 bucket — web assets
+
+| Setting | Value |
+| --- | --- |
+| Block public access | **ON** — CloudFront reaches it through OAC, never publicly |
+| Versioning | enabled (cheap rollback of a bad deploy) |
+| Encryption | SSE-S3 |
+
+**Bucket policy** — CloudFront OAC only:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "AllowCloudFrontOAC",
+    "Effect": "Allow",
+    "Principal": {"Service": "cloudfront.amazonaws.com"},
+    "Action": "s3:GetObject",
+    "Resource": "arn:aws:s3:::aiforgeiq-web-<account-id>-us-east-2/*",
+    "Condition": {"StringEquals": {"AWS:SourceArn": "arn:aws:cloudfront::<account-id>:distribution/<DIST_ID>"}}
+  }]
+}
+```
+
+Deploy is `aws s3 sync frontend/out/ s3://aiforgeiq-web-…/ --delete` followed by an invalidation of `/*` — from GitHub Actions with OIDC, never from a laptop.
+
+---
+
+## 4. CloudFront distribution
+
+| Console field | Value |
+| --- | --- |
+| Origin 1 (default) | S3 REST endpoint of the web bucket, **Origin access control (OAC)**, sign requests |
+| Origin 2 | `https://<api-id>.execute-api.us-east-2.amazonaws.com`, **HTTPS only** |
+| Default behavior `*` | Origin 1; cache policy **CachingOptimized**; no cookies/headers forwarded |
+| Behavior `/api/*` | Origin 2; cache policy **CachingDisabled**; origin request policy **AllViewer** (forwards `Authorization`, query, cookies, body); allowed methods GET/HEAD/OPTIONS/PUT/POST/PATCH/DELETE |
+| Compress objects | on |
+| Viewer protocol policy | Redirect HTTP → HTTPS |
+| Custom error responses | 403 and 404 → `/index.html`, response code **200**, TTL 0 |
+| Alternate domain name | optional; needs an ACM certificate in **us-east-1** |
+| Function | `passport-rewrite` on default behavior, **viewer request** |
+
+**AllViewer on `/api/*` is not optional:** without it CloudFront strips `Authorization` and every request is a 401.
+
+**`passport-rewrite`** (CloudFront Functions, runtime `cloudfront-js-2.0`):
+
+```js
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  var passport = uri.match(/^\/passport\/([^\/]+)\/?$/);
+  if (passport) {
+    request.uri = "/passport/index.html";
+    request.querystring.public_id = { value: passport[1] };
+  } else if (!uri.includes(".")) {
+    request.uri = uri.endsWith("/") ? uri + "index.html" : uri + "/index.html";
+  }
+  return request;
+}
+```
+
+This is what keeps printed passports, QR codes and `qr_target` working: they all address `/passport/<public_id>`, which stays the public URL. Only the internal route moves to the query form (D-070 item 4).
+
+---
+
+## 5. Lambda — `aiforgeiq-api`
+
+Create function → **Author from scratch**.
+
+| Console field | Value |
+| --- | --- |
+| Function name | `aiforgeiq-api` |
+| Runtime | **Python 3.13** |
+| Architecture | x86_64 |
+| Permissions | create a new role, then attach the scoped policy in §7 |
+| Advanced: VPC | **none** (Supabase is reachable over the public internet) |
+| Advanced: Durable execution | **off** |
+| Advanced: EC2 capacity provider | **off** |
+| Memory | 1024 MB |
+| Timeout | **29 s** |
+| Reserved concurrency | **5–10** — this caps database connections and is the only throttle |
+| Ephemeral storage | 512 MB default (nothing durable lives there) |
+| Handler | `handler.api_handler` |
+| Code | the zip from §8 |
+
+**Environment variables** (4 KB aggregate; no secrets in the repository):
+
+| Name | Value |
+| --- | --- |
+| `DATABASE_URL` | Supabase **transaction pooler**, port 6543 |
+| `SUPABASE_URL` | `https://<project>.supabase.co` |
+| `SUPABASE_JWT_AUDIENCE` | `authenticated` |
+| `TENANCY_MODE` | `enforced` — the app refuses to start with `SUPABASE_URL` set and demo mode (D-077) |
+| `PUBLIC_BASE_URL` | `https://<distribution-domain>` — this string is baked into the published QR code |
+| `S3_BUCKET` | `aiforgeiq-docs-<account-id>-us-east-2` |
+| `S3_REGION` | `us-east-2` |
+| `LLM_PROFILE` | `openrouter`, or `off` for the degraded path |
+| `OPENROUTER_API_KEY` | injected from GitHub Actions secrets at deploy |
+| `UPLOAD_DIR` | `/tmp/uploads` — scratch only; `S3_BUCKET` is what stores documents |
+
+**Do not set `DATABASE_PATH`.** `Settings._explicit_path_wins` nulls `database_url` whenever it is exported: one stray variable and the function silently serves a local SQLite file.
+
+**Do not set `JOBS_CONSUMER`.** `handler.py` builds its Settings with `jobs_consumer=False`; a Lambda must not own a polling thread.
+
+**No Function URL.** The API is reachable only through API Gateway, which is what the dashboard calls.
+
+---
+
+## 6. Lambda — `aiforgeiq-ingest`
+
+| Console field | Value |
+| --- | --- |
+| Function name | `aiforgeiq-ingest` |
+| Runtime | Python 3.13, x86_64 |
+| Handler | `handler.ingest_handler` |
+| Memory | 2048 MB (PyMuPDF on page-rendering PDFs) |
+| Timeout | 900 s |
+| Ephemeral storage | 1024 MB |
+| Reserved concurrency | 2–5 (each invocation drains the queue; too many is wasted) |
+| Trigger | S3 `aiforgeiq-docs-…`, `ObjectCreated:*`, suffixes `.pdf`, `.xlsx` |
+| Environment | identical to §5 |
+
+The handler treats the notification as a hint: it resolves the key to its `document_versions` row, calls `enqueue_ingest` (idempotency key `ingest:version:<id>`, so a redelivered event cannot start a second run), then drains. A key with no row is logged and dropped — S3 can deliver before the upload transaction commits, and the redelivery finds the row once it has.
+
+---
+
+## 7. IAM
+
+`aiforgeiq-api` role:
+
+```json
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+  "Resource":"arn:aws:s3:::aiforgeiq-docs-<account-id>-us-east-2/*"},
+ {"Effect":"Allow","Action":["lambda:InvokeFunction"],
+  "Resource":"arn:aws:lambda:us-east-2:<account-id>:function:aiforgeiq-ingest"},
+ {"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"*"}
+]}
+```
+
+`aiforgeiq-ingest` role: `s3:GetObject` + `s3:DeleteObject` on the documents bucket, the same log permissions, and nothing else. Neither role gets `s3:*`, `s3:ListBucket`, or any `lambda:*` beyond the one named function.
+
+---
+
+## 8. Packaging
+
+Both functions share one zip. From the repository root:
+
+```bash
+cd backend
+uv export --frozen --no-dev --no-emit-project -o /tmp/req.txt
+uv pip install --python-platform x86_64-manylinux_2_28 --target /tmp/lambda \
+  -r /tmp/req.txt
+cd .. && cp -r backend handler.py /tmp/lambda/ && cd /tmp/lambda && zip -qr ../aiforgeiq.zip .
+```
+
+`--python-platform` is what makes the wheel set correct: a macOS build produces `pymupdf`/`onnxruntime`/`psycopg` wheels the Lambda cannot load. Verify the size against the **250 MB unzipped / 50 MB zipped** limit before uploading; `chromadb` (which pulls `onnxruntime`) plus `pymupdf` is the pair that can breach it. Two things to measure rather than assume: the unzipped size, and whether the PyMuPDF wheel imports under AL2023 at all — its own docs warn that its manylinux builds break on systems with older glibc than they were built against.
+
+If the zip does not fit, the fallback is a container image (10 GB limit), which needs **ECR** — a policy-10 service that has not been approved, so measure first.
+
+---
+
+## 9. API Gateway HTTP API
+
+| Console field | Value |
+| --- | --- |
+| Type | **HTTP API** (not REST — 3.5× the price for request validation we do not use) |
+| Name | `aiforgeiq-api` |
+| Integration | Lambda, `aiforgeiq-api`, payload format 2.0 |
+| Route | `ANY /{proxy+}` |
+| Stage | `$default`, **auto-deploy on** |
+| CORS | left off — the browser is same-origin through CloudFront; the app's own `CORSMiddleware` covers `localhost:3000` in development |
+| Throttling | default stage limits are fine; reserved concurrency on the Lambda is the real ceiling |
+
+**Limits that shape the design:** 30 s integration timeout (the Lambda's 29 s fits), 10 MB request payload. **Uploads therefore never traverse API Gateway** — a 25 MB document goes `presign → S3 → event`, which is also why the SPA needs the CORS rule in §2.
+
+---
+
+## 10. The upload flow this implies
+
+1. `POST /api/documents/presign` (not written yet) — resolves the principal, checks the product is theirs, allocates the `document_versions` row, returns a presigned `PUT` and the tenant-prefixed key.
+2. Browser `PUT`s the bytes to S3 with `Content-Type` only. The ETag is not the sha256.
+3. `ObjectCreated` → `aiforgeiq-ingest` → downloads the object, **recomputes sha256 server-side** (a client-declared hash is never evidence), compares it with the row, claims the job.
+4. Parsing, extraction, indexing and the review queue are unchanged from V0.
+
+---
+
+## 11. What the repository provides, and what is still missing
+
+Provided on 2026-11-29 (D-085):
+
+- `backend/app/storage.py` — `Storage` protocol, `LocalStorage` (`UPLOAD_DIR`), `S3Storage` (private bucket, SSE-S3 per object), `build_storage(settings)`; key validation on both backends.
+- `handler.py` — `api_handler` (Mangum, boot-once lifespan) and `ingest_handler` (S3 event → enqueue → drain).
+- `S3_BUCKET` / `S3_REGION` settings; `.env.example` names only; `mangum` and `boto3` in `pyproject.toml`.
+- Uploads, research pages and ingestion all read and write bytes through `app.state.storage`; no business logic builds a path.
+
+Missing before this deployment can serve the V0 slice:
+
+1. **`POST /api/documents/presign`** and the dashboard's upload call — `POST /api/documents/upload` still takes multipart bytes, which API Gateway and a 6 MB buffered Lambda both cap below the 25 MB file size.
+2. **The static-export conversion** (D-070): `output: "export"` in `next.config.ts`; move `app/passport/[public_id]/page.tsx` → `app/passport/page.tsx` reading `useSearchParams` inside Suspense; update three internal links and the Playwright passport spec to the query form.
+3. **`POST /api/products/{id}/process` dispatch.** The route enqueues and returns; on Lambda nothing drains unless the ingest function is invoked. The upload path is covered by the S3 event; a manual `/process` needs an asynchronous `lambda:InvokeFunction` from the API role (already scoped in §7) — the call itself is not written.
+4. **The migration runner.** Alembic runs in CI against the session pooler (D-071), never in a Lambda: `_require_schema` fails fast on a cold start that has not been migrated, by design.
+5. **Tenant scoping of reads is unchanged** — `storage.read(key)` trusts the key, and the key comes from an already-scoped row. If a future route ever accepts a client-supplied key, it must resolve it through the row, never straight into storage.
+
+---
+
+## 12. Verification (AT-018)
+
+Each line is a command or a console observation, not an assertion that it was run:
+
+1. `aws s3api get-public-access-block --bucket …` → all four `true`.
+2. Anonymous `GET` of a document URL → `403`; anonymous `GET` of a web asset → `403` (OAC only).
+3. `aws s3api get-bucket-encryption` → `AES256` default.
+4. Upload with a presigned URL, then confirm the object key starts with the uploading tenant's `manufacturer_id/`.
+5. A presigned URL issued for one tenant's key returns `403` after expiry, and a key from another tenant is never issued (the row is scoped).
+6. A file larger than the declared limit is rejected before a presigned URL is issued.
+7. `curl -X PUT http://<bucket>.s3…` (plain HTTP) → `403` from the TLS-deny policy.
+8. `curl https://<distribution>/api/health` → `200`; the same without `Authorization` on an operator route → `401`.
+9. `curl https://<distribution>/passport/<public_id>` → `200` and renders the published projection only.
+
+---
+
+## 13. Limits and cost (planning figures)
+
+| Line | Value |
+| --- | --- |
+| API Gateway HTTP API | $1.00/M requests → **≈$0.10/month** at 100k |
+| CloudFront | inside the free tier at this volume → **$0** |
+| S3 | pennies at demo volume; a few GB and 500 documents/month |
+| Lambda | cents (2 functions, low concurrency) |
+| Supabase | $0 free tier / $25 Pro |
+
+Fixed ceilings worth knowing: Lambda synchronous payload **6 MB** (10 MB at API Gateway) — irrelevant because uploads bypass both; API Gateway integration timeout **30 s**; CloudFront origin response timeout **60 s**; zip deployment **250 MB unzipped**.

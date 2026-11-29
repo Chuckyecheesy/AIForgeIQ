@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import threading
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
@@ -36,6 +35,7 @@ from backend.app.research import (
 )
 from backend.app.retrieval.indexing import BM25Index, VectorIndex
 from backend.app.review import ReviewError
+from backend.app.storage import build_storage
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -102,7 +102,9 @@ async def lifespan(app: FastAPI):
     # or alters it. Migrations run in the deploy step, where one runner and a
     # rollback story exist; a Lambda cold start must not race another on DDL.
     _require_schema(engine)
-    os.makedirs(settings.upload_dir, exist_ok=True)
+    # The backend decides what "prepared" means: create UPLOAD_DIR, or nothing
+    # for a bucket the deployment already provisioned (D-085).
+    app.state.storage.prepare()
 
     bm25_index = BM25Index()
     vector_index = VectorIndex(persist_dir=settings.chroma_persist_dir)
@@ -144,6 +146,10 @@ async def lifespan(app: FastAPI):
     finally:
         if consumer is not None:
             consumer.stop()
+        # Chroma keeps its system in a process-wide cache keyed by path and stops
+        # it only when the last client closes. Without this line a process that
+        # boots the app many times (the suite) exhausts threads.
+        app.state.vector_index.close()
         closer = getattr(app.state.web_research_provider, "close", None)
         if callable(closer):
             closer()
@@ -181,6 +187,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
         )
     app.state.upload_dir = settings.upload_dir
+    # Document bytes go through one boundary: S3_BUCKET set → S3, unset → the
+    # UPLOAD_DIR tree V0 used (D-085).
+    app.state.storage = build_storage(settings)
     app.state.llm_provider = get_llm_provider(settings)
     app.state.judge = get_judge()
     # Web research stays off unless WEB_RESEARCH_PROFILE=webrouter: under the
@@ -189,7 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.web_research_provider = web_research_provider
     app.state.web_research = WebResearchService(
         web_research_provider,
-        upload_dir=settings.upload_dir,
+        storage=app.state.storage,
         max_results=settings.web_research_max_results,
         timeout=settings.web_research_timeout_seconds,
         chunk_chars=settings.web_research_chunk_chars,

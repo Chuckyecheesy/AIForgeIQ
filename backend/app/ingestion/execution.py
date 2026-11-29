@@ -61,7 +61,7 @@ def load_units_for_indexing(engine, version_id: int) -> list[dict]:
 def process_version(app, version_id: int) -> str:
     """Ingest and index one queued version; returns its resulting status."""
     engine = app.state.engine
-    upload_dir = app.state.upload_dir
+    storage = app.state.storage
     lock = app.state.retrieval_lock
     bm25_index = app.state.bm25_index
     vector_index = app.state.vector_index
@@ -88,7 +88,7 @@ def process_version(app, version_id: int) -> str:
         # Exceptions propagate: the consumer counts the attempt and decides
         # whether to retry or to mark the version failed.
         inserted, status = ingest_version(
-            session, current, document, product, upload_dir, llm, judge
+            session, current, document, product, storage, llm, judge
         )
 
     if status != "linking" or inserted <= 0:

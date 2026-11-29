@@ -100,6 +100,8 @@ class VectorIndex:
         # even opens another manufacturer's vectors, so isolation does not rest
         # on a metadata filter that a later code path could forget to apply.
         self._tenant_views: dict[int, VectorIndex] = {}
+        # Tenant views share this client; only the index that created it closes it.
+        self._owns_client = True
 
     def for_tenant(self, tenant_id: int) -> VectorIndex:
         """This index's view of one tenant's own collection (cached per process)."""
@@ -112,11 +114,35 @@ class VectorIndex:
             view._client = self._client
             view._tenant_views = self._tenant_views
             view.collection_name = f"{self.collection_name}_tenant_{tenant_id}"
+            view._owns_client = False
             view._collection = self._client.get_or_create_collection(
                 name=view.collection_name, metadata={"hnsw:space": "cosine"}
             )
             self._tenant_views[tenant_id] = view
         return view
+
+    def close(self) -> None:
+        """Close the Chroma client and stop the system behind it.
+
+        ``PersistentClient`` registers its system in a process-wide cache keyed
+        by path, so dropping the index is not enough: the SQLite connection and
+        its worker thread stay alive for the life of the process. A long-lived
+        process that builds many indexes — the test suite boots the application
+        hundreds of times — exhausts threads and fails with "can't start new
+        thread". ``Client.close()`` decrements the shared refcount and stops the
+        system when this was the last user, which is also the documented cure for
+        the SQLite file-locking errors that come with unclosed clients.
+
+        Tenant views share this client and are no-ops here; closing twice is safe.
+        """
+        if not getattr(self, "_owns_client", True):
+            return
+        client, self._client = self._client, None
+        self._collection = None
+        self._tenant_views.clear()
+        if client is None:
+            return
+        client.close()
 
     def count(self) -> int:
         return int(self._collection.count())

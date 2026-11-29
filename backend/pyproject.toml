@@ -21,6 +21,10 @@ dependencies = [
     # V1.1b: Postgres driver + local JWKS verification of Supabase tokens.
     "psycopg[binary]>=3.2",
     "pyjwt[crypto]>=2.9",
+    # V1.0 deployment (D-084/D-085): Lambda entry point and the S3 storage
+    # backend. Neither is imported by the local path until it is used.
+    "mangum>=0.19",
+    "boto3>=1.35",
 ]
 
 [dependency-groups]

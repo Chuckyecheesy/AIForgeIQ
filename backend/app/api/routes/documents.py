@@ -118,9 +118,9 @@ def _store_version(
     object_prefix = manufacturer_id if manufacturer_id is not None else "unowned"
     storage_key = f"{object_prefix}/{version.id}_{filename}"
     version.storage_key = storage_key
-    storage_path = Path(request.app.state.upload_dir) / storage_key
-    storage_path.parent.mkdir(parents=True, exist_ok=True)
-    storage_path.write_bytes(payload)
+    # The key, not a filesystem path: local UPLOAD_DIR or the private bucket,
+    # chosen by configuration (D-085).
+    request.app.state.storage.write(storage_key, payload)
     return version
 
 

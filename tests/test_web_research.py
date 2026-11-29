@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 from backend.app.config import Settings
 from backend.app.main import create_app
+from backend.app.storage import LocalStorage
 from backend.app.research import (
     ExtractOutcome,
     OffWebResearchProvider,
@@ -94,7 +95,7 @@ def _app_with(provider, backends=(), **overrides):
     app = create_app(settings)
     app.state.web_research = WebResearchService(
         provider,
-        upload_dir=settings.upload_dir,
+        storage=LocalStorage(settings.upload_dir),
         max_results=settings.web_research_max_results,
         timeout=settings.web_research_timeout_seconds,
         chunk_chars=settings.web_research_chunk_chars,
