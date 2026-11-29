@@ -354,6 +354,8 @@ Missing before this deployment can serve the V0 slice:
 | Environment encryption | Lambda-managed `aws/lambda`; no customer key, no KMS grant (D-084) |
 | Bucket | `aiforgeiq-docs-029678959482-us-east-2-b`, four public-access blocks, versioned, SSE-S3 (D-089) |
 | First cold start that served | `INIT_REPORT Init Duration: 4040.27 ms`, `Max Memory Used: 155 MB`, `GET /api/health` → **200** |
+| HTTP API | `aiforgeiq-api`, id `8gq1w623ba`, endpoint `https://8gq1w623ba.execute-api.us-east-2.amazonaws.com`, route `ANY /{proxy+}` → Lambda 2.0, stage `$default` with auto-deploy |
+| Reachable over HTTPS | `curl $URL/api/health` → `200 {"status":"ok"}`; `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` → **401** (no bearer) |
 
 That retires the packaging unknown in D-088: the manylinux wheel set imports under AL2023, `chromadb` is genuinely absent from the artifact, and psycopg's version gate passes on the retained metadata (D-090). Boot costs **4.0 s of the 10 s init budget** and **155 MB of 1024 MB**, so the BM25-only index carries no cold-start problem at demo scale — the number the spec had been carrying as unmeasured.
 
@@ -376,6 +378,17 @@ Each line is a command or a console observation, not an assertion that it was ru
 7. `curl -X PUT http://<bucket>.s3…` (plain HTTP) → `403` from the TLS-deny policy.
 8. `curl https://<distribution>/api/health` → `200`; the same without `Authorization` on an operator route → `401`.
 9. `curl https://<distribution>/passport/<public_id>` → `200` and renders the published projection only.
+
+**Evidenced 2026-11-29** against `029678959482`, by command rather than by intention:
+
+| Item | Command | Output |
+| --- | --- | --- |
+| 1 | `aws s3api get-public-access-block --bucket aiforgeiq-docs-029678959482-us-east-2-b` | all four `true` |
+| 3 | `aws s3api get-bucket-encryption --bucket …` | `SSEAlgorithm: AES256`, SSE-C blocked |
+| 8 (first half) | `curl $URL/api/health` | `200 {"status":"ok"}` |
+| 8 (second half) | `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` | `401` |
+
+Items 2, 4, 5, 6, 7 and 9 still need the CloudFront distribution and the ingest function, so they are listed as checks, not results.
 
 ---
 
