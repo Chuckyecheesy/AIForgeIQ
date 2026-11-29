@@ -29,6 +29,23 @@ API_FUNCTION="${API_FUNCTION:-aiforgeiq-api}"
 INGEST_FUNCTION="${INGEST_FUNCTION:-aiforgeiq-ingest}"
 EXPECTED_ACCOUNT="${EXPECTED_AWS_ACCOUNT:-029678959482}"
 OIDC_HOST="token.actions.githubusercontent.com"
+# GitHub appends immutable numeric ids to the `sub` claim —
+# `repo:owner@1234/repo@5678:ref:refs/heads/main` — so a trust policy that
+# matches only the name form can never match, which reads as "Not authorized to
+# perform sts:AssumeRoleWithWebIdentity" with a trust policy that looks perfect.
+# Set these to pin the exact ids; without them the policy trusts any id under
+# this repository's name, which no other owner can hold.
+OWNER_ID="${OWNER_ID:-}"
+REPO_ID="${REPO_ID:-}"
+OWNER_NAME="${REPO%%/*}"
+REPO_NAME="${REPO##*/}"
+if [[ -n "$OWNER_ID" && -n "$REPO_ID" ]]; then
+  SUBJECTS="\"repo:$REPO:ref:refs/heads/$BRANCH\", \"repo:${OWNER_NAME}@${OWNER_ID}/${REPO_NAME}@${REPO_ID}:ref:refs/heads/${BRANCH}\""
+else
+  SUBJECTS="\"repo:$REPO:ref:refs/heads/$BRANCH\", \"repo:${OWNER_NAME}@*/${REPO_NAME}@*:ref:refs/heads/${BRANCH}\""
+  printf 'note: OWNER_ID/REPO_ID unset, so the trust accepts any id under %s/%s.\n' "$OWNER_NAME" "$REPO_NAME"
+  printf '      pin them with: gh api repos/%s --jq %s\n' "$REPO" "'.id, .owner.id'"
+fi
 
 die() {
   printf '%s\n' "$*" >&2
@@ -66,7 +83,7 @@ aws iam create-role --role-name "$ROLE" \
   "Condition":{
     "StringEquals":{
       "token.actions.githubusercontent.com:aud":"sts.amazonaws.com",
-      "token.actions.githubusercontent.com:sub":"repo:$REPO:ref:refs/heads/$BRANCH"
+      "token.actions.githubusercontent.com:sub":[$SUBJECTS]
     }
   }
 }]}
@@ -75,6 +92,10 @@ JSON
   || aws iam get-role --role-name "$ROLE" --query 'Role.Arn' --output text
 
 # 3. Permissions: exactly what the three scripts call, nothing more.
+#    `s3:GetObject` on the deploy prefix is not for the workflow's own upload:
+#    `lambda update-function-code --s3-bucket` validates the *caller's* read
+#    access to the object it is told to load, and denies with an S3 AccessDenied
+#    that names the zip rather than the missing permission.
 aws iam put-role-policy --role-name "$ROLE" --policy-name "${ROLE}-access" \
   --policy-document "$(cat <<JSON
 {"Version":"2012-10-17","Statement":[
@@ -85,7 +106,7 @@ aws iam put-role-policy --role-name "$ROLE" --policy-name "${ROLE}-access" \
   "Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],
   "Resource":"arn:aws:s3:::$WEB_BUCKET/*"},
  {"Sid":"UploadPackages","Effect":"Allow",
-  "Action":["s3:PutObject"],
+  "Action":["s3:PutObject","s3:GetObject"],
   "Resource":"arn:aws:s3:::$DOCS_BUCKET/deploy/*"},
  {"Sid":"InvalidateDistribution","Effect":"Allow",
   "Action":["cloudfront:CreateInvalidation","cloudfront:GetInvalidation","cloudfront:GetDistribution"],

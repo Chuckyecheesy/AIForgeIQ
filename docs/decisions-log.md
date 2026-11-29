@@ -1462,3 +1462,38 @@ The request had done nothing wrong: it queued the investigation, and something e
 **Decision.** A new `jobs.claim_agent_job` queues **and** leases in a single commit: the row is inserted already `running`, with the request's owner and lease, so no consumer can ever observe it as work to take. A consumer can then only find *abandoned* work, which is exactly what lease recovery is for. The previous semantics are preserved deliberately: an attempt already `running` returns `None` (genuine concurrent request → 409), a row left `queued` by a retryable failure or `recover_expired` **is** leased (that work is waiting for an owner), a `failed` row is re-leased with a fresh budget (a human asking again is new intent), and a `succeeded` row returns `None` (an event with a report is not investigated twice).
 
 **Evidence.** Two new tests in `tests/test_v12_durable_jobs.py` pin the property that removes the race: the row is `running` with `attempts == 1` immediately after the claim, `claim_next` from a **separate session** finds nothing to take, a second claim of the same event returns `None`, and a retry queued by `fail_job` is claimable while a completed run is not. Targeted run: 17 passed. Full suite: see the commit's accompanying run. `uv run ruff check .` clean.
+
+## D-098 — The OIDC `sub` claim carries numeric ids, and Lambda reads the zip as the caller
+
+**Date:** 2026-11-29. **Fixes:** the two reasons the first CD deploy could not run. **Supersedes:** the trust policy and `deploy/` permissions written by `scripts/create_github_oidc_role.sh`.
+
+**Symptom 1 — a perfect trust policy that never matched.** The role existed in `029678959482`, the provider existed with `sts.amazonaws.com` in its client-ID list, the ref guard passed (`ref:refs/heads/main`), and the trust document read exactly as intended — yet every run ended at:
+
+```
+Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity
+```
+
+**Cause.** GitHub now stamps immutable numeric ids into the subject. A temporary probe job printed the token's own claims from a `workflow_dispatch` run:
+
+```json
+"iss": "https://token.actions.githubusercontent.com",
+"aud": "sts.amazonaws.com",
+"sub": "repo:Chuckyecheesy@80786646/AIForgeIQ@1475106649:ref:refs/heads/v1.0-oidc-claims"
+```
+
+The subject is `owner@ownerId/repo@repoId`, not `owner/repo`. A `StringEquals` on the name-only form therefore cannot match, and AWS reports it as an authorization denial rather than a mismatch — which is why four earlier runs were spent on the wrong suspects (the provider, the audience, the role ARN, even the possibility of an SCP).
+
+**Fix.** The script writes **both** subjects into one `StringEquals` array — the name form for forward compatibility, the id form because that is what GitHub sends today — and takes `OWNER_ID`/`REPO_ID` to pin the ids exactly; without them it trusts `owner@*/repo@*` for this repository name, which no other owner can hold. The lesson is general: a name-only OIDC trust is a policy that looks right and can never match.
+
+**Symptom 2 — the zip uploaded, then Lambda refused to read it.** With the assume fixed, the frontend job went green and the Lambda job failed inside `update-function-code`:
+
+```
+AccessDeniedException … not authorized to perform: s3:GetObject on resource:
+"arn:aws:s3:::aiforgeiq-docs-…/deploy/aiforgeiq-api.zip" because no identity-based policy allows the s3:GetObject action
+```
+
+**Cause.** `s3:PutObject` was enough for the workflow's own `aws s3 cp`, but `lambda update-function-code --s3-bucket … --s3-key …` validates **the caller's** read access to the object it is told to load. The policy granted only writes, so the upload succeeded and the deployment was denied — with an error that names the zip rather than the missing permission.
+
+**Fix.** The `deploy/*` statement grants `s3:PutObject` **and** `s3:GetObject`. Nothing else widened: the web bucket, the invalidation scope and the two function ARNs are unchanged.
+
+**Evidence.** Run 46274053175: `preconditions: success`, **`frontend → S3 + CloudFront: success`** (the export with the same-origin API base and the inlined Supabase values is live), `packages → Lambda: failure` on the `s3:GetObject` denial above. The claims probe (`v1.0-oidc-claims`) is a temporary branch and gets deleted once the Lambda job is green.
