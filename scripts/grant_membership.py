@@ -30,12 +30,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
 from backend.app.models import Manufacturer, Membership
 from backend.app.tenancy import MANUFACTURER_ADMIN, ROLES
-from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
 
 CREATED = "created"
 UPDATED = "updated"
@@ -48,6 +49,24 @@ def normalize_subject(value: str) -> str:
         return str(uuid.UUID(value.strip()))
     except (ValueError, AttributeError) as exc:
         raise SystemExit(f"--user must be the Auth user's UUID (sub), got {value!r}") from exc
+
+
+def auth_user_exists(session, subject: str) -> bool | None:
+    """Whether Supabase Auth knows this subject; ``None`` when it cannot be read.
+
+    A typo'd UUID would write a membership nobody can ever sign in with — the row
+    looks fine and fails only at sign-in, or worse, sits there as an admin of the
+    tenant. Checking costs one indexed read. The auth schema is not ours, so a
+    missing schema or an unprivileged role means "cannot check", not "refuse".
+    """
+    try:
+        row = session.execute(
+            text("select 1 from auth.users where id::text = :subject"),
+            {"subject": subject},
+        ).first()
+    except SQLAlchemyError:
+        return None
+    return row is not None
 
 
 def normalize_email(value: str) -> str:
@@ -127,6 +146,14 @@ def main(argv: list[str] | None = None) -> int:
     engine = make_engine(settings.database_path, settings.database_url)
     try:
         with make_session_factory(engine)() as session:
+            exists = auth_user_exists(session, subject)
+            if exists is False:
+                raise SystemExit(
+                    f"Supabase Auth has no user {subject}; copy the UUID from "
+                    "Authentication → Users, and nothing was written"
+                )
+            if exists is None:
+                print("note: auth.users is not readable here, so the subject was not verified")
             outcome = grant(
                 session,
                 subject=subject,
