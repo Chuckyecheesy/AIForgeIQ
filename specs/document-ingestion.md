@@ -41,4 +41,4 @@ Unparseable outputs (0 extractable chars) still create `document_versions` + evi
 
 ## Background processing
 
-Upload → `queued`. `POST /api/products/{id}/process` starts the in-process worker thread parsing → extracting → linking for all queued versions of that product's documents; `ingest_status` machine: `parsing|extracting|linking|complete|failed|unparseable|parked`. Errors captured to `ingest_error`; no partial overwrites (insert-only model).
+Upload → `queued`. `POST /api/products/{id}/process` writes one durable `processing_jobs` row per queued version; a lease-holding consumer (in-app by default, or `backend.app.worker`) runs parse → extract → link for each, so a restart resumes instead of losing the run (D-057); `ingest_status` machine: `parsing|extracting|linking|complete|failed|unparseable|parked`. Errors captured to `ingest_error`; no partial overwrites (insert-only model).

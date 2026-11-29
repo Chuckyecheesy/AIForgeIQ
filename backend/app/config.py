@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     web_research_max_results: int = 5
     web_research_timeout_seconds: float = 20.0
     web_research_chunk_chars: int = 4000
+    # Durable processing jobs (V1.2, D-057). The in-app consumer keeps V0's
+    # POST /process -> poll contract; JOBS_CONSUMER=false leaves the queue to
+    # `python -m backend.worker`. The lease is generous because ingestion of a
+    # large document can outlive a short one; expired leases are reclaimed.
+    jobs_consumer: bool = True
+    jobs_poll_seconds: float = 0.1
+    jobs_max_attempts: int = 3
+    jobs_lease_seconds: int = 1800
     public_base_url: str = "http://localhost:3000"
     database_path: str = "data/db.sqlite"
     upload_dir: str = "data/uploads"

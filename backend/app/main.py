@@ -24,6 +24,7 @@ from backend.app.api.routes.review import router as review_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
+from backend.app.ingestion.consumer import JobConsumer
 from backend.app.models import Base, Evidence
 from backend.app.providers import get_judge, get_llm_provider
 from backend.app.research import (
@@ -117,11 +118,29 @@ async def lifespan(app: FastAPI):
     app.state.bm25_index = bm25_index
     app.state.vector_index = vector_index
     app.state.retrieval_lock = threading.Lock()
-    yield
-    closer = getattr(app.state.web_research_provider, "close", None)
-    if callable(closer):
-        closer()
-    engine.dispose()
+
+    # V1.2: jobs drain from `processing_jobs`, not from a request thread. One
+    # consumer per process keeps the POST /process -> poll contract; a deploy
+    # that runs `backend.worker` instead sets JOBS_CONSUMER=false so the two do
+    # not compete for the same rows (the conditional claim makes it safe either
+    # way, just wasteful).
+    consumer: JobConsumer | None = None
+    if settings.jobs_consumer:
+        consumer = JobConsumer(
+            app,
+            poll_seconds=settings.jobs_poll_seconds,
+            lease_seconds=settings.jobs_lease_seconds,
+        )
+        consumer.start()
+    try:
+        yield
+    finally:
+        if consumer is not None:
+            consumer.stop()
+        closer = getattr(app.state.web_research_provider, "close", None)
+        if callable(closer):
+            closer()
+        engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

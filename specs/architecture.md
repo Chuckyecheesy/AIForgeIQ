@@ -35,7 +35,7 @@ different documents disagree on one field (deterministic recency, D-048) → cha
 
 ## Processing model
 
-`POST /api/products/{id}/process` enqueues an **in-process background worker thread**; status on `document_versions.ingest_status` ∈ `queued|parsing|extracting|linking|complete|failed` (+error); clients poll. Single operator, no external queue (V1 replaces with durable jobs — `specs/v1/`).
+`POST /api/products/{id}/process` enqueues a **durable job per queued version** (`processing_jobs`, idempotency key `ingest:version:<id>`); a lease-holding consumer runs it — inside the API process by default (`JOBS_CONSUMER=true`), or out of process via `python -m backend.app.worker` (`JOBS_CONSUMER=false`). Status stays on `document_versions.ingest_status` ∈ `queued|parsing|extracting|linking|complete|failed` (+error) and clients poll; a restart resumes from the row instead of losing the work (V1.2, D-057).
 
 ## Port map & repo layout
 
