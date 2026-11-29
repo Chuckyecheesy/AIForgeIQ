@@ -23,14 +23,40 @@ if ! grep -q '^DATABASE_URL=' .env; then
   exit 1
 fi
 
-read -rsp "Database password (input hidden): " PASSWORD
-echo
+# Two input modes. A prompt is only private when stdin is a TTY: `read -s` in a
+# piped or embedded panel can echo the value onto the screen, which is exactly
+# what happened once. Prefer --file when there is any doubt.
+PASSWORD_FILE=""
+if [ "${1:-}" = "--file" ]; then
+  PASSWORD_FILE="${2:?usage: set_db_password.sh --file /path/to/password-file}"
+fi
+
+if [ -n "$PASSWORD_FILE" ]; then
+  PASSWORD="$(cat "$PASSWORD_FILE")"
+  PASSWORD="${PASSWORD%$'\n'}"
+  echo "read password from $PASSWORD_FILE"
+else
+  if [ ! -t 0 ]; then
+    echo "stdin is not a terminal: input would be echoed. Use --file instead." >&2
+    exit 1
+  fi
+  read -rsp "Database password (input hidden): " PASSWORD
+  echo
+fi
 if [ -z "${PASSWORD}" ]; then
   echo "empty password; nothing changed" >&2
   exit 1
 fi
 
-ENCODED="$(PASSWORD="$PASSWORD" python3 - <<'PY'
+# Prefer uv's own interpreter: a pyenv shim can fail to rehash ("cannot
+# overwrite existing file") and that must not abort a credential update.
+if command -v uv >/dev/null 2>&1 && [ -d backend ]; then
+  PY=(uv run --project backend python)
+else
+  PY=(python3)
+fi
+
+ENCODED="$(PASSWORD="$PASSWORD" "${PY[@]}" - <<'PY'
 import os
 import urllib.parse
 
@@ -38,7 +64,7 @@ print(urllib.parse.quote(os.environ["PASSWORD"], safe=""))
 PY
 )"
 
-ENCODED="$ENCODED" python3 - <<'PY'
+ENCODED="$ENCODED" "${PY[@]}" - <<'PY'
 import os
 import re
 from pathlib import Path

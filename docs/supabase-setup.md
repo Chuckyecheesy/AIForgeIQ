@@ -275,3 +275,20 @@ connections are dropped and must reconnect.
 **If the password was exposed:** rotation is sufficient. The credential grants database access only;
 it does not grant the Supabase account, the project's API keys, or AWS. Confirm `.env` was never
 committed (`git log --all -- .env` returns nothing), and do not reuse the exposed value anywhere.
+
+### If the prompt echoes, stop
+
+`read -s` only hides input when stdin is a real terminal. In an embedded or piped panel it can
+echo the password to the screen — which puts it in that panel's scrollback and in any transcript
+that captured it. If that happens, treat the value as exposed and rotate again. Two safe paths:
+
+- **Edit `.env` yourself** in an editor: replace the password in both pooler lines.
+- **Use a file** so nothing is typed at a prompt:
+
+  ```bash
+  # save the value with an editor, then
+  bash scripts/set_db_password.sh --file /path/to/password-file
+  rm /path/to/password-file
+  ```
+
+The script now refuses to prompt when stdin is not a TTY, rather than risk echoing.
