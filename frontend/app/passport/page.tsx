@@ -9,8 +9,8 @@
  * internal documents are never fetched or shown here (AT-015).
  */
 
-import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 
 import { passportQrUrl, type PassportField, type PassportSource, type PublicPassport } from "@/lib/api";
 import { downloadPassportQr } from "@/lib/qr";
@@ -261,15 +261,27 @@ function FieldRow({ field, entry, disclosure }: { field: string; entry: Passport
   );
 }
 
-export default function BuyerPassportPage() {
+function LoadingState() {
+  return (
+    <main className="min-h-screen bg-slate-950 px-6 py-12 text-slate-300">
+      <p className="mx-auto max-w-3xl text-sm">Loading the published passport…</p>
+    </main>
+  );
+}
+
+function BuyerPassport() {
   const [passport, setPassport] = useState<PublicPassport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [xray, setXray] = useState(false);
 
   // Static shell plus one public fetch — never a server-side internal call.
-  const params = useParams<{ public_id: string }>();
-  const publicId = Array.isArray(params?.public_id) ? params.public_id[0] : params?.public_id;
+  //
+  // The id arrives as `?public_id=<id>`: a static export cannot emit one page
+  // per id, so `/passport/<id>` is rewritten to this query form by a CloudFront
+  // Function and printed QR codes keep their path form (D-070).
+  const searchParams = useSearchParams();
+  const publicId = searchParams.get("public_id") ?? undefined;
 
   useEffect(() => {
     if (!publicId) return;
@@ -302,11 +314,7 @@ export default function BuyerPassportPage() {
   }, [publicId]);
 
   if (loading) {
-    return (
-      <main className="min-h-screen bg-slate-950 px-6 py-12 text-slate-300">
-        <p className="mx-auto max-w-3xl text-sm">Loading the published passport…</p>
-      </main>
-    );
+    return <LoadingState />;
   }
 
   if (error || !passport) {
@@ -531,5 +539,17 @@ export default function BuyerPassportPage() {
         </footer>
       </div>
     </main>
+  );
+}
+
+/**
+ * `useSearchParams` needs a Suspense boundary above it, otherwise the export
+ * has nothing to render while the query string is unavailable at build time.
+ */
+export default function BuyerPassportPage() {
+  return (
+    <Suspense fallback={<LoadingState />}>
+      <BuyerPassport />
+    </Suspense>
   );
 }

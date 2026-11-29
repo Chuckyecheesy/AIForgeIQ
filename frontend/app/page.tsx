@@ -137,7 +137,7 @@ function PassportQrCard({ publicId }: { publicId: string }) {
           width={160}
         />
         <div className="space-y-2 text-sm">
-          <Link className="block text-emerald-300" href={`/passport/${publicId}`}>
+          <Link className="block text-emerald-300" href={`/passport?public_id=${publicId}`}>
             Open the buyer passport
           </Link>
           <button

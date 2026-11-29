@@ -338,7 +338,7 @@ Provided on 2026-11-29 (D-085):
 Missing before this deployment can serve the V0 slice:
 
 1. ~~`POST /api/documents/presign` and the dashboard's upload call~~ — **done (D-087).** The dashboard computes sha256 in the browser, asks for the PUT, sends the bytes straight to the bucket, and falls back to multipart on the `503` that a bucket-less deployment returns.
-2. **The static-export conversion** (D-070): `output: "export"` in `next.config.ts`; move `app/passport/[public_id]/page.tsx` → `app/passport/page.tsx` reading `useSearchParams` inside Suspense; update three internal links and the Playwright passport spec to the query form.
+2. ~~**The static-export conversion** (D-070)~~ — **done 2026-11-29.** `output: "export"` plus `trailingSlash: true` in `next.config.ts`; `app/passport/[public_id]/page.tsx` is now `app/passport/page.tsx`, reading `useSearchParams` inside a Suspense boundary; the three internal links (dashboard, evidence, navigation) and `e2e/passport.spec.ts` use the query form. Evidence: `npm run build` exports `out/` with `passport/index.html`, `npm run lint` clean, `npx playwright test e2e/passport.spec.ts` → **3 passed**. `trailingSlash` is what makes the §7 function's `/passport/index.html` target exist at all — the backend keeps emitting `/passport/<id>` for QR codes (D-070 item 4), so nothing server-side changed.
 3. ~~`POST /api/products/{id}/process` dispatch~~ — **done (D-087).** `backend/app/dispatch.py` invokes `INGEST_FUNCTION_NAME` asynchronously from the API role (already scoped in §7) and reports `dispatch: in_app | invoked | failed`; a dispatch failure leaves the durable rows queued rather than failing the request.
 4. **The migration runner.** Alembic runs in CI against the session pooler (D-071), never in a Lambda: `_require_schema` fails fast on a cold start that has not been migrated, by design.
 5. **Tenant scoping of reads is unchanged** — `storage.read(key)` trusts the key, and the key comes from an already-scoped row. If a future route ever accepts a client-supplied key, it must resolve it through the row, never straight into storage.
@@ -361,7 +361,7 @@ That retires the packaging unknown in D-088: the manylinux wheel set imports und
 
 Two of those findings are cheaper to learn here than in production: a `FileNotFoundError`/`Read-only file system` on `data/` means `DATABASE_URL` is unset and the SQLite default is being reached for (Lambda's `/var/task` is read-only, only `/tmp` writes); and a `KeyError: 'sourceIp'` from `mangum/adapter.py` means the test event is not a real API Gateway v2 event — the handler is correct, the payload was trimmed too far.
 
-**Still missing before the V1.0 gate:** the API Gateway HTTP API in front (§9), the `aiforgeiq-ingest` function (§6), the CloudFront distribution and the static export (item 2 above), and the §12 evidence lines that depend on them.
+**Still missing before the V1.0 gate:** the CloudFront distribution and its `passport-rewrite` function (§7) serving the now-built export (item 2 is done), the `aiforgeiq-ingest` function (§6), and the §12 evidence lines that depend on those two. The API Gateway endpoint exists (§9), so the "API in front" item above is complete.
 
 ---
 
