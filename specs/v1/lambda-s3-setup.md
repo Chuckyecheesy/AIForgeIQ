@@ -121,14 +121,14 @@ Deploy is `aws s3 sync frontend/out/ s3://aiforgeiq-web-…/ --delete` followed 
 | Origin 1 (default) | S3 REST endpoint of the web bucket, **Origin access control (OAC)**, sign requests |
 | Origin 2 | `https://<api-id>.execute-api.us-east-2.amazonaws.com`, **HTTPS only** |
 | Default behavior `*` | Origin 1; cache policy **CachingOptimized**; no cookies/headers forwarded |
-| Behavior `/api/*` | Origin 2; cache policy **CachingDisabled**; origin request policy **AllViewer** (forwards `Authorization`, query, cookies, body); allowed methods GET/HEAD/OPTIONS/PUT/POST/PATCH/DELETE |
+| Behavior `/api/*` | Origin 2; cache policy **CachingDisabled**; origin request policy **AllViewerExceptHostHeader** (forwards `Authorization`, query, cookies, body — and leaves `Host` to CloudFront); allowed methods GET/HEAD/OPTIONS/PUT/POST/PATCH/DELETE |
 | Compress objects | on |
 | Viewer protocol policy | Redirect HTTP → HTTPS |
 | Custom error responses | 403 and 404 → `/index.html`, response code **200**, TTL 0 |
 | Alternate domain name | optional; needs an ACM certificate in **us-east-1** |
 | Function | `passport-rewrite` on default behavior, **viewer request** |
 
-**AllViewer on `/api/*` is not optional:** without it CloudFront strips `Authorization` and every request is a 401.
+**`AllViewerExceptHostHeader` on `/api/*` is not optional, and `AllViewer` is the wrong choice.** `AllViewer` forwards the viewer's `Host` header too, and API Gateway answers `403 {"message":"Forbidden"}` for a Host it does not own — observed on 2026-11-29, recorded in D-092. It reads like an auth failure and is a header failure. With no origin request policy at all, CloudFront strips `Authorization` and every operator call is a `401` instead.
 
 **`passport-rewrite`** (CloudFront Functions, runtime `cloudfront-js-2.0`):
 
@@ -361,6 +361,8 @@ Missing before this deployment can serve the V0 slice:
 | First cold start that served | `INIT_REPORT Init Duration: 4040.27 ms`, `Max Memory Used: 155 MB`, `GET /api/health` → **200** |
 | HTTP API | `aiforgeiq-api`, id `8gq1w623ba`, endpoint `https://8gq1w623ba.execute-api.us-east-2.amazonaws.com`, route `ANY /{proxy+}` → Lambda 2.0, stage `$default` with auto-deploy |
 | Reachable over HTTPS | `curl $URL/api/health` → `200 {"status":"ok"}`; `curl -o /dev/null -w '%{http_code}' $URL/api/dashboard` → **401** (no bearer) |
+| Edge | CloudFront `E3ABP4O0N5AJYH` → `d3shv1r8etvbar.cloudfront.net`; S3 origin with OAC, `/api/*` → the HTTP API on `AllViewerExceptHostHeader`, `passport-rewrite` on the default behavior's viewer request, `index.html` root object, 403/404 → `/index.html` 200 |
+| Serving through the edge | `curl https://d3shv1r8etvbar.cloudfront.net/` → `200`; `…/api/health` → `200 {"status":"ok"}`; `…/evidence/` → `200` (SPA fallback); `…/passport/not-a-real-id` → `200` (rewrite serves the shell) |
 
 That retires the packaging unknown in D-088: the manylinux wheel set imports under AL2023, `chromadb` is genuinely absent from the artifact, and psycopg's version gate passes on the retained metadata (D-090). Boot costs **4.0 s of the 10 s init budget** and **155 MB of 1024 MB**, so the BM25-only index carries no cold-start problem at demo scale — the number the spec had been carrying as unmeasured.
 

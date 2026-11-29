@@ -1352,3 +1352,17 @@ Both fit. Both exceed the 50 MB `--zip-file` limit, so deployment uploads each t
 **Deploy mechanics.** `scripts/deploy_frontend.sh` syncs `frontend/out` twice: everything with `--delete` under `public,max-age=31536000,immutable` (`_next/static` is content-hashed), then HTML and the route `.txt` payloads with `public,max-age=0,must-revalidate`. `--delete` runs only on the first pass, so a deploy never leaves the site without its HTML; invalidation is a single `/*`. It refuses an account other than `EXPECTED_AWS_ACCOUNT` (D-089's rule), and `DRY_RUN=1` prints the plan without touching S3.
 
 **Evidence.** A Node harness over `scripts/cloudfront_passport_rewrite.js` runs 12 cases — `/passport/<id>`, `/passport/<id>/`, bare `/passport`, `/evidence`, `/evidence/`, `/`, `/change`, a hashed `_next/static` asset, `/404.html`, `/api/health`, `/api/passport/<id>/qr.png` — all pass. `bash -n` is clean on both scripts. `npm run e2e` with **no** environment overrides: **10 passed, 1 skipped** (exit 0). One assertion had to accept the trailing slash `trailingSlash: true` produces (`knowledge.spec.ts` → `toHaveURL(/\/evidence\/?$/)`); it still asserts the same route, so nothing was weakened to make it pass.
+
+## D-092 — `AllViewer` forwards the viewer's `Host`, so an API Gateway origin answers 403
+
+**Date:** 2026-11-29. **Corrects:** §7 of `specs/v1/lambda-s3-setup.md` (which said `AllViewer`). **Supersedes:** nothing.
+
+**What happened.** The first end-to-end call through the distribution, `https://d3shv1r8etvbar.cloudfront.net/api/health`, returned `403 {"message":"Forbidden"}` while `/`, `/evidence/` and `/passport/not-a-real-id` all answered `200`. The body identified the author: that JSON is API Gateway's, not S3's XML, so the request had reached the API and the API had refused it.
+
+**Cause.** The `/api/*` origin request policy was `AllViewer`, which forwards *every* viewer header including `Host`. API Gateway HTTP API rejects a request whose `Host` is not its own domain, answering `403 Forbidden`. The static paths were unaffected because the S3 origin does not care about `Host`. The failure mode is misleading: a 403 at the edge reads like an auth problem, and the fix is nowhere near the tokens.
+
+**Decision.** `/api/*` uses **`AllViewerExceptHostHeader`** — the managed policy that forwards `Authorization`, query string, headers, cookies and body but leaves `Host` to CloudFront. §7 is corrected in place, with the reason, rather than silently changed.
+
+**Why not "no origin request policy".** That is the other failure: CloudFront strips `Authorization`, so every operator route answers `401` instead of `403`. Both wrong policies fail, and they fail in different subsystems' voices — which is why §7 now states both.
+
+**Evidence.** After the change: `/api/health` → `200 {"status":"ok"}` through the distribution; `/` → `200`; `/evidence/` → `200` (the 403→`/index.html` custom error response doing its job); `/passport/not-a-real-id` → `200` (the CloudFront Function rewriting to `/passport/index.html?public_id=…`). The bucket is private and reached only through OAC, so these 200s also confirm the OAC policy is what authorises CloudFront, not a public bucket.
