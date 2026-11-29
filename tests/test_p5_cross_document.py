@@ -18,8 +18,13 @@ until the implementation lands. They pin the contract in
 
 from __future__ import annotations
 
+from backend.app.change_detection import (
+    auto_open_cross_document_events,
+    compute_recency,
+)
 from tests.change_helpers import (
     FLIP_ACTION,
+    build_version_change,
     evidence_ids_for_version,
     wait_for_claim,
 )
@@ -126,11 +131,22 @@ def _set_document_date(version_id: int, value: str | None) -> None:
     )
 
 
-def _equalize_ingest_timestamps(first: int, second: int) -> None:
-    """No stated date and no ingest tie-break: the deterministic ladder has no ordering."""
+def _set_same_ingest_day(first: int, second: int) -> None:
+    """Same calendar day, different clocks: arrival order must not decide."""
     _sql(
-        "UPDATE document_versions SET uploaded_at = ? WHERE id IN (?, ?)",
-        ("2026-06-01T09:00:00", first, second),
+        "UPDATE document_versions SET uploaded_at = ? WHERE id = ?",
+        ("2026-06-01T08:15:00", first),
+    )
+    _sql(
+        "UPDATE document_versions SET uploaded_at = ? WHERE id = ?",
+        ("2026-06-01T17:45:00", second),
+    )
+
+
+def _bind_claim_to_version(claim_id: int, version_id: int) -> None:
+    _sql(
+        "UPDATE claims SET source_document_version_id = ? WHERE id = ?",
+        (version_id, claim_id),
     )
 
 
@@ -305,12 +321,129 @@ def test_ingestion_opens_a_cross_document_event_for_a_verified_claim(isolated_en
         )
 
 
+def test_recency_compares_calendar_days_not_timestamps(isolated_env):
+    """Same-day ingest is not an ordering; the next day is (upload_date)."""
+    with make_client() as client:
+        scenario = _pair(client, isolated_env / "fixtures")
+        _set_document_date(scenario["older_version_id"], None)
+        _set_document_date(scenario["newer_version_id"], None)
+        _force_same_document_type(scenario)
+        _set_same_ingest_day(
+            scenario["older_version_id"], scenario["newer_version_id"]
+        )
+
+        session = client.app.state.session_factory()
+        try:
+            same_day = compute_recency(
+                session,
+                scenario["older_version_id"],
+                scenario["newer_version_id"],
+            )
+        finally:
+            session.close()
+        assert same_day == {
+            "basis": "none",
+            "newer_version_id": None,
+            "older_version_id": None,
+        }, same_day
+
+        _sql(
+            "UPDATE document_versions SET uploaded_at = ? WHERE id = ?",
+            ("2026-06-02T09:00:00", scenario["newer_version_id"]),
+        )
+        session = client.app.state.session_factory()
+        try:
+            next_day = compute_recency(
+                session,
+                scenario["older_version_id"],
+                scenario["newer_version_id"],
+            )
+        finally:
+            session.close()
+        assert next_day["basis"] == "upload_date", next_day
+        assert next_day["newer_version_id"] == scenario["newer_version_id"]
+
+
+def test_resolve_refuses_a_revision_event(isolated_env):
+    """Acknowledgement is only for an unordered cross-document contradiction."""
+    with make_client() as client:
+        scenario = build_version_change(client, isolated_env / "fixtures")
+        investigated = client.post(
+            f"/api/change-events/{scenario['change_event_id']}/investigate"
+        )
+        assert investigated.status_code == 200, investigated.text
+
+        refused = client.post(
+            f"/api/change-events/{scenario['change_event_id']}/resolve",
+            json={"reason": "closing the revision", "actor": "operator"},
+        )
+        assert refused.status_code == 409, refused.text
+        assert "cross-document" in refused.json()["detail"]
+        detail = client.get(f"/api/change-events/{scenario['change_event_id']}").json()
+        assert detail["status"] == "report_ready"
+        assert detail["resolution"] is None
+
+
+def test_automatic_opening_dedupes_per_field(isolated_env):
+    """Two disagreements between two documents are two events, not one."""
+    with make_client() as client:
+        scenario = _pair(client, isolated_env / "fixtures")
+        _set_document_date(scenario["older_version_id"], "2026-03-01")
+        _set_document_date(scenario["newer_version_id"], "2026-05-24")
+        _force_same_document_type(scenario)
+        approve(client, scenario["older_claim_id"])
+
+        older_carbon = wait_for_claim(
+            client,
+            scenario["product_id"],
+            field_key="carbon_footprint_per_kg",
+            version_id=scenario["older_version_id"],
+            token="2.1",
+        )
+        approve(client, older_carbon["id"])
+        newer_carbon = manual_claim(
+            client, scenario["product_id"], "carbon_footprint_per_kg", "3.4"
+        )
+        _bind_claim_to_version(newer_carbon["id"], scenario["newer_version_id"])
+
+        session = client.app.state.session_factory()
+        try:
+            opened = auto_open_cross_document_events(
+                session,
+                product_id=scenario["product_id"],
+                version_id=scenario["newer_version_id"],
+            )
+            fields = sorted(event.field_key for event in opened)
+        finally:
+            session.close()
+        assert fields == ["carbon_footprint_per_kg", "recycled_content"], fields
+
+        session = client.app.state.session_factory()
+        try:
+            again = auto_open_cross_document_events(
+                session,
+                product_id=scenario["product_id"],
+                version_id=scenario["newer_version_id"],
+            )
+        finally:
+            session.close()
+        assert again == [], "re-processing must not duplicate a per-field event"
+
+        events = client.get(
+            f"/api/change-events?product_id={scenario['product_id']}"
+        ).json()["change_events"]
+        assert sorted(event["field_key"] for event in events) == [
+            "carbon_footprint_per_kg",
+            "recycled_content",
+        ], events
+
+
 def test_at034_cross_document_no_ordering_is_a_contradiction(isolated_env):
     with make_client() as client:
         scenario = _pair(client, isolated_env / "fixtures")
         _set_document_date(scenario["older_version_id"], None)
         _set_document_date(scenario["newer_version_id"], None)
-        _equalize_ingest_timestamps(
+        _set_same_ingest_day(
             scenario["older_version_id"], scenario["newer_version_id"]
         )
         _force_same_document_type(scenario)

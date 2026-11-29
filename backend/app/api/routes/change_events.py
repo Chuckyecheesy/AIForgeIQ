@@ -96,6 +96,7 @@ def _event_payload(session: Session, event: ChangeEvent) -> dict:
     return {
         "id": event.id,
         "kind": event.kind or "revision",
+        "field_key": event.field_key,
         "recency": event.recency,
         "resolution": event.resolution,
         "document_id": event.document_id,
@@ -224,6 +225,27 @@ def resolve_change_event(
                     "detail": (
                         f"change event is {event.status}; only a report_ready event "
                         "can be acknowledged"
+                    )
+                },
+                status_code=409,
+            )
+        if (event.kind or "revision") != "cross_document":
+            return JSONResponse(
+                {
+                    "detail": (
+                        "only a cross-document event can be acknowledged; a revision "
+                        "is resolved by deciding its claims"
+                    )
+                },
+                status_code=409,
+            )
+        basis = (event.recency or {}).get("basis")
+        if basis != "none":
+            return JSONResponse(
+                {
+                    "detail": (
+                        f"the event has a deterministic ordering (basis={basis!r}); only an "
+                        "unordered contradiction can be acknowledged"
                     )
                 },
                 status_code=409,

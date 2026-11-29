@@ -157,6 +157,7 @@ def open_cross_document_event(
     event = ChangeEvent(
         document_id=int(newer_version.document_id),
         kind="cross_document",
+        field_key=field_key,
         recency=recency,
         old_version_id=int(older_version_id),
         new_version_id=int(newer_version_id),
@@ -212,7 +213,7 @@ def auto_open_cross_document_events(
             if key in handled:
                 continue
             handled.add(key)
-            if _event_exists(session, rival_version.id, version.id):
+            if _event_exists(session, claim.field_key, rival_version.id, version.id):
                 continue
             opened.append(
                 open_cross_document_event(
@@ -226,15 +227,24 @@ def auto_open_cross_document_events(
 
 
 def _event_exists(
-    session: Session, first_version_id: int, second_version_id: int
+    session: Session,
+    field_key: str,
+    first_version_id: int,
+    second_version_id: int,
 ) -> bool:
-    """One open event per version pair: re-ingestion must not double-open."""
+    """One open event per (field, version pair).
+
+    Two documents that disagree about two fields are two disagreements and open
+    two events; re-ingesting one document must open neither again.
+    """
     rows = session.scalars(
         select(ChangeEvent).where(ChangeEvent.kind == "cross_document")
     ).all()
     wanted = {int(first_version_id), int(second_version_id)}
     for event in rows:
         if event.status == "resolved":
+            continue
+        if event.field_key != field_key:
             continue
         if {int(event.old_version_id or 0), int(event.new_version_id or 0)} == wanted:
             return True

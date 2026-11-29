@@ -203,6 +203,7 @@ class ChangeEvent(Base):
     )
     status: Mapped[str | None] = mapped_column(String, nullable=True)
     kind: Mapped[str | None] = mapped_column(String, nullable=True, default="revision")
+    field_key: Mapped[str | None] = mapped_column(String, nullable=True)
     recency: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     agent_run_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("agent_runs.id"), nullable=True

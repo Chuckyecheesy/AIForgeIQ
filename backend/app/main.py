@@ -82,6 +82,7 @@ def _ensure_change_event_columns(engine) -> None:
     existing = {column["name"] for column in inspector.get_columns("change_events")}
     additions = {
         "kind": "VARCHAR",
+        "field_key": "VARCHAR",
         "recency": "JSON",
         "resolution": "JSON",
     }

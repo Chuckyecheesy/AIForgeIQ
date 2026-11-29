@@ -133,6 +133,7 @@ EXPECTED_COLUMNS = {
         "detected_at",
         "status",
         "kind",
+        "field_key",
         "recency",
         "agent_run_id",
         "impact_report",
