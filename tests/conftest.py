@@ -40,6 +40,34 @@ def _handler_init_patched(self, request, client_address, server, directory=None)
 _http_server.SimpleHTTPRequestHandler.__init__ = _handler_init_patched
 
 
+def _truncate_postgres(url: str) -> None:
+    """Empty a shared Postgres database between tests.
+
+    SQLite gets a fresh file per test; a Postgres run reuses one database, so
+    the rows have to go. ``alembic_version`` is kept, which makes the next
+    ``upgrade_to_head`` a version read rather than a rebuild.
+    """
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            names = [
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "select tablename from pg_tables "
+                        "where schemaname = 'public' and tablename <> 'alembic_version'"
+                    )
+                )
+            ]
+            if names:
+                quoted = ", ".join(f'"{name}"' for name in names)
+                connection.execute(text(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE"))
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture(autouse=True)
 def _default_database_and_upload_dirs(tmp_path, monkeypatch):
     if "DATABASE_PATH" not in os.environ:
@@ -50,7 +78,20 @@ def _default_database_and_upload_dirs(tmp_path, monkeypatch):
     # deploy: startup checks the schema and no longer creates tables (D-059).
     from backend.app.schema import upgrade_to_head
 
-    upgrade_to_head(os.environ["DATABASE_PATH"])
+    postgres_url = os.environ.get("TEST_POSTGRES_URL")
+    if postgres_url:
+        # Opt-in Postgres run: the same suite and the same migration chain, over
+        # one shared database emptied between tests. Unset means SQLite, which is
+        # what every default run and credential-free CI uses.
+        monkeypatch.setenv("DATABASE_URL", postgres_url)
+        upgrade_to_head(database_url=postgres_url)
+    else:
+        upgrade_to_head(os.environ["DATABASE_PATH"])
+
+    yield
+
+    if postgres_url:
+        _truncate_postgres(postgres_url)
 
 
 @pytest.fixture

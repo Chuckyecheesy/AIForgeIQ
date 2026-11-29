@@ -15,15 +15,19 @@ from alembic.config import Config
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
-def upgrade_to_head(database_path: str | None = None) -> None:
-    """Bring ``database_path`` (or the configured database) to the latest revision.
+def upgrade_to_head(
+    database_path: str | None = None, database_url: str | None = None
+) -> None:
+    """Bring ``database_path``/``database_url`` (or configuration) to head.
 
-    The path is passed to ``migrations/env.py`` through the Alembic config rather
-    than an environment variable, so callers never have to mutate the process
-    environment to point a migration at a test database.
+    The target is passed to ``migrations/env.py`` through the Alembic config
+    rather than an environment variable, so callers never have to mutate the
+    process environment to point a migration at a test database.
     """
     config = Config(str(BACKEND_DIR / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
-    if database_path is not None:
+    if database_url is not None:
+        config.attributes["database_url"] = database_url
+    elif database_path is not None:
         config.attributes["database_path"] = database_path
     command.upgrade(config, "head")

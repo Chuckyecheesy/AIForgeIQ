@@ -48,7 +48,8 @@ TABLES = [
         sa.Column("outcome", sa.String()),
         sa.Column("error", sa.Text()),
         sa.PrimaryKeyConstraint("id"),
-        sa.ForeignKeyConstraint(["change_event_id"], ["change_events.id"]),
+        # Deferred: change_events is created after this table, and Postgres
+        # enforces the reference at create time (see DEFERRED_FOREIGN_KEYS).
     ),
 
     sa.Table(
@@ -72,7 +73,8 @@ TABLES = [
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["claim_id"], ["claims.id"]),
         sa.ForeignKeyConstraint(["product_id"], ["products.id"]),
-        sa.ForeignKeyConstraint(["reconciliation_assessment_id"], ["reconciliation_assessments.id"]),
+        # Deferred for the same reason: reconciliation_assessments is created
+        # later and references this table back (D-065 cycle).
     ),
 
     sa.Table(
@@ -349,15 +351,41 @@ TABLES = [
 ]
 
 
+# Cycles the baseline creates in a forward-referencing order: the constraint
+# points at a table that does not exist yet, so it is emitted after the loop.
+# Names match the models where they are named (D-065).
+DEFERRED_FOREIGN_KEYS = (
+    (
+        "fk_agent_runs_change_event_id",
+        "agent_runs",
+        "change_events",
+        ["change_event_id"],
+        ["id"],
+    ),
+    (
+        "fk_approval_records_reconciliation_assessment_id",
+        "approval_records",
+        "reconciliation_assessments",
+        ["reconciliation_assessment_id"],
+        ["id"],
+    ),
+)
+
+
 def upgrade() -> None:
     bind = op.get_bind()
-    existing = set(sa.inspect(bind).get_table_names())
-    for table in TABLES:
-        if table.name in existing:
-            # A pre-Alembic database already has this table: the baseline records
-            # it in history rather than rebuilding it over live rows.
-            continue
-        table.create(bind)
+    # Order matters on Postgres: it enforces references at create time, unlike
+    # SQLite. create_all sorts by dependency, and checkfirst keeps the
+    # pre-Alembic guard — an existing table is recorded, not rebuilt over live
+    # rows.
+    METADATA.create_all(bind, checkfirst=True)
+
+    if bind.dialect.name == "postgresql":
+        # The two remaining cycle edges are added once every table exists. On
+        # SQLite they are simply absent: the pragma is off there, and models
+        # still declare them, so a create_all-built schema keeps them.
+        for name, table, referred, local_columns, remote_columns in DEFERRED_FOREIGN_KEYS:
+            op.create_foreign_key(name, table, referred, local_columns, remote_columns)
 
 
 def downgrade() -> None:

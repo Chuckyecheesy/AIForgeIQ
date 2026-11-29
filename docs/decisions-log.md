@@ -1046,3 +1046,30 @@ The card labels use the same humanised field names as the value rows, with acron
 **Still open for the V1.1b gate:** run the suite against a real Postgres database; make `document_versions.sha256` tenant-scoped; tenant-prefixed S3 object keys and per-tenant vector namespaces; flip the deployed default to `TENANCY_MODE=enforced`; frontend sign-in with the publishable key and bearer transport.
 
 **Docs/specs:** `specs/database-schema.md` (§memberships), `docs/supabase-setup.md` §6, `AGENTS.md` V1.1 row.
+
+## D-073 — The schema runs on Postgres: baseline FK ordering, opt-in harness, gate evidence
+
+**Date:** 2026-11-29. **The first real migration of the project against Supabase Postgres** (D-066/D-071), and the fix it forced.
+
+**What broke, and why:** `0002_baseline_v0_schema` created its tables in list order with inline foreign keys. SQLite accepts a reference to a table that does not exist yet — it does not enforce references — so the order never mattered. Postgres rejects it, and the first `alembic upgrade head` failed twice: `agent_runs → change_events`, then `approval_records → claims`.
+
+**Fix (D-065's cycle work extended to the migration):**
+1. The baseline now creates tables through `METADATA.create_all(bind, checkfirst=True)`, which sorts by dependency and keeps the pre-Alembic guard (an existing table is recorded, not rebuilt over live rows).
+2. The two genuine cycle edges — `agent_runs.change_event_id` and `approval_records.reconciliation_assessment_id` — are emitted as `ALTER TABLE … ADD CONSTRAINT` **after** every table exists, on Postgres only, with the names the models already use. SQLite omits them (the pragma is off there; `create_all` from the models still declares them).
+3. `upgrade_to_head()` accepts a URL as well as a path; `MIGRATION_DATABASE_URL` (session pooler) takes precedence over `DATABASE_URL` (transaction pooler) inside `migrations/env.py`.
+
+**Harness:** `TEST_POSTGRES_URL` is an opt-in for the suite. When set, the autouse fixture migrates that URL, points `DATABASE_URL` at it, and truncates the public schema between tests (`alembic_version` kept). Unset, nothing changes: SQLite, credential-free, as every default run and CI uses.
+
+**Evidence (real project, `us-east-1`, Postgres 17.12):**
+- `select 1` through both poolers (6543 and 5432).
+- `alembic upgrade head` → 21 tables including `memberships`, `alembic_version = 0003_memberships`.
+- `alembic check` → "No new upgrade operations detected".
+- `TEST_POSTGRES_URL=… pytest tests/test_postgres_smoke.py tests/test_v11b_membership_auth.py` → **15 passed**; the smoke test asserts `engine.dialect.name == "postgresql"` first, then drives manual claim → approve → publish → public passport → republish over HTTP.
+- Default `uv run pytest -q` → **305 passed, 1 skipped** (the Postgres smoke test skips without the URL).
+- A sentinel row inserted before a Postgres run was gone afterwards, proving the run used that database rather than silently falling back to SQLite.
+
+**Known limitation, recorded rather than hidden:** the V0 and V1.1 acceptance suites seed through raw `sqlite3` helpers (`tests/extraction_helpers.connect()`), so they cannot run against Postgres without a fixture rewrite. They stay on SQLite; Postgres coverage is the smoke test plus the V1.1b identity suite, which use the ORM and HTTP only.
+
+**Still open for the V1.1b gate:** tenant-scoped `document_versions.sha256`, tenant-prefixed S3 object keys, per-tenant vector namespaces, `TENANCY_MODE=enforced` as the deployed default, and frontend sign-in.
+
+**Docs/specs:** `docs/supabase-setup.md` §6, `AGENTS.md` V1.1 row, `specs/database-schema.md`.
