@@ -48,9 +48,9 @@ AT-019 is demonstrated locally ahead of the cloud phases it belongs to (D-057, D
 - **Commands of record:** `uv run pytest` → 264 passed; `uv run ruff check .` → clean; `scripts/demo.sh` → DEMO: PASS.
 - **Still open for V1.0:** the lease is a SQLite-friendly conditional update rather than a Postgres row lock, and a retried agent attempt replans from the start instead of resuming a half-finished loop. A lost lease can duplicate a claim set on ingestion; neither is a correctness problem for evidence, but both are revisit items once the database moves.
 
-## V1.1a progress (2026-11-29) — scoping spine, not yet the gate
+## V1.1a progress (2026-11-29) — the scoping spine
 
-AT-017 is **not** satisfied yet. This records what the first increment proved locally, with SQLite, no provider and no AWS (D-060).
+This records the increments that built the isolation boundary: the first with SQLite, no provider and no AWS (D-060), later ones on the real Postgres project behind Supabase Auth. The gate itself is demonstrated in **§V1.1 gate evidence** below.
 
 - **Principal:** `backend/app/tenancy.py` resolves the caller from `request.app.state.principal_resolver` (the seam a provider session plugs into) or, with `TENANCY_MODE=demo` and no provider, from the single seeded manufacturer. No client-supplied value participates. `TENANCY_MODE=enforced` answers `401` without a resolved principal.
 - **404, not 403:** a not-yours product, claim, claim-evidence unit, document, evidence unit or conflict is indistinguishable from a missing one.
@@ -65,11 +65,44 @@ AT-017 is **not** satisfied yet. This records what the first increment proved lo
 - **Closed since:** the real identity provider (D-072), `TENANCY_MODE=enforced` as the only mode allowed with a configured provider (D-077), tenant-prefixed object keys (D-076) and per-tenant vector collections (D-077).
 - **Audit identity (D-082):** every mutating decision records the resolved principal's name — the verified email, or the subject when the provider sent none — instead of the literal `operator`, and a body-supplied `actor` is ignored once a session resolved the caller. Manual claim entry, all seven claim decisions, evidence assessment, conflict resolution, calculation approval, research-sourced claim creation, change-event acknowledgement and publication take the identity from the principal. The demo principal keeps V0's behaviour, so the agent-actor refusal (AT-016) still applies where there is no session. The **role** is not yet stored on the audit row; that needs a column and is an open decision.
 - **Second seeded manufacturer:** `scripts/seed_demo_data.py` now also seeds manufacturer 2 ("Northline Instruments (Example) Ltd.", `NLI-410`) through the same API path, with a public supplier datasheet that is byte-identical to one of tenant 1's documents — legal because version uniqueness is per tenant (D-075). Tenant 2 also holds a published passport version and a change event (a second immutable version of its datasheet), so every family the gate names has real rows on both sides. The run asserts twelve isolation properties: cross-tenant product/claims/search, passport preview and change-event reads answer 404 in both directions; each document list holds only its own versions; tenant 2's own passport version resolves publicly and its own event is visible to it; and every stored key carries the tenant prefix.
-- **Still open before AT-017 can be called met:** frontend sign-in has not been exercised against the live project, and the gate itself has not been demonstrated with two real accounts and real tokens. `GET /api/passport/{public_id}` stays token-only by design.
-
-The gate probe is `scripts/at017_probe.py` (added 2026-11-29). It takes `AT017_TOKEN_A` / `AT017_TOKEN_B` from the environment — never arguments, never printed, never written to disk — resolves each session's tenant from `GET /api/dashboard` in enforced mode, refuses to run when both tokens land in one tenant, and prints one `PASS|FAIL|SKIP` row per request: cross-tenant product, claims, evidence units, scoped retrieval, the unscoped retrieval answer, document lists and object-key prefixes, passport previews, change events, both public buyer URLs (public by design, recorded so the row is not read as a leak), and — when `AT017_ROLE_A/B` declares a non-admin role — the refusal that role must get (`reviewer` publish `403`, `read-only` recalculate `403`). Exit 0 means every row passed; the printed `--- gate evidence ---` block is what goes in the gate record. It defaults to loopback and needs `--allow-remote` for anything else. Two real accounts, one per tenant, are still the prerequisite: tenant 2 has no Auth user yet, and tenant 1's admin and reviewer have not signed in.
+- **Left open:** the audit row still does not record the role (needs a column); `read-only` has no real account, so its refusals are covered by the test suite rather than a live session; and the demo accounts share the password `example` on a live project, which must be rotated before the project is shared. `GET /api/passport/{public_id}` stays public by design.
 - **Demo unchanged:** with no resolver the principal is unscoped and every surface behaves as V0; the dashboard test asserts it still sees both seeded tenants.
 - **Evidence:** `tests/test_v11_tenancy.py` (8), `tests/test_v11_retrieval_change_scope.py` (7) and `tests/test_v11_remaining_scope.py` (6) — 21 tests over two seeded tenants with resolver-injected principals — plus the unchanged V0 suite and `scripts/demo.sh`.
+
+## V1.1 gate evidence (2026-11-29) — AT-017 met
+
+AT-017 is demonstrated with real Supabase sessions against the enforced backend (`:8011`, Postgres on the live project, `TENANCY_MODE=enforced`) — not with resolver-injected principals. Three accounts exist in `auth.users`, each with a `memberships` row: `admin@avonbrook.example` (tenant 1, `manufacturer-admin`), `reviewer@avonbrook.example` (tenant 1, `reviewer`) and `admin@northline.example` (tenant 2, `manufacturer-admin`). Sign-in is the frontend's own path — password grant against `https://roxswlnlhqftvgwcjfdx.supabase.co`, access token as the bearer on every call — and `last_sign_in_at` is populated for all three.
+
+**Probe:** `scripts/at017_probe.py` takes `AT017_TOKEN_A` / `AT017_TOKEN_B` from the environment (never arguments, never printed, never written to disk), resolves each session's tenant from `GET /api/dashboard`, refuses to run when both tokens land in one tenant, and prints one `PASS|FAIL|SKIP` row per request. It defaults to loopback and needs `--allow-remote` otherwise; rows gate on isolation, never on retrieval ranking.
+
+**Run 1 — two admins** (`admin@avonbrook.example` vs `admin@northline.example`):
+
+```
+--- gate evidence ---
+AT-017 probe · http://127.0.0.1:8011 · 25 PASS · 0 FAIL · 2 SKIP
+tenant A products [1] · tenant B products [2]
+```
+
+**Run 2 — reviewer vs tenant 2** (`reviewer@avonbrook.example` vs `admin@northline.example`, `AT017_ROLE_A=reviewer`):
+
+```
+--- gate evidence ---
+AT-017 probe · http://127.0.0.1:8011 · 26 PASS · 0 FAIL · 1 SKIP
+tenant A products [1] · tenant B products [2]
+```
+
+What the rows establish, in both directions wherever an id is involved:
+
+- **products, claims, evidence units:** `GET /api/products/{other}`, `/claims`, `/api/evidence?product_id={other}` answer 404; each tenant's own answers 200 (88 claims for tenant 1, 18 for tenant 2).
+- **retrieval:** `GET /api/search?q=aluminium&product_id={other}` answers 404. An unscoped query for the other tenant's exact document title returns none of it (`no B title in A's results`); the same query on one's own title answers 200 and only notes whether the document ranked, which is not an isolation property.
+- **documents and objects:** version-id sets are disjoint (14 vs 2), every `storage_key` carries one tenant prefix and the prefixes differ (`A ['1'] · B ['2']`).
+- **passport versions:** cross-tenant preview answers 404; each tenant's own preview answers 200 with `public_id`s `3c3886b2…` (tenant 1) and `3995c81b…` (tenant 2); both buyer URLs answer 200, marked *public contract, by design*.
+- **change events:** cross-tenant detail answers 404 (event #3 vs #1); each tenant lists its own (2 vs 1).
+- **roles:** `POST /api/products/1/passport/publish` as the reviewer answers 403. The run never publishes.
+
+`SKIP` rows are the role assertions that do not apply to an admin side. No row failed and both runs exited 0.
+
+**Frontend:** the built dashboard (`http://127.0.0.1:3000`, client-side Supabase session, bearer on every call) signs in against the live project — the D-078 path, previously unexercised. Signed in as `reviewer@avonbrook.example` and then as `admin@avonbrook.example`, the workspace carries one heading, "Avonbrook Precision Works (Example) Inc. — AMB-230" (`PRODUCT · AMB-230 / LH-SB-0230`), and the page contains no `NLI-410` anywhere; the same dashboard through the tenant-2 token lists only `NLI-410`. Neither session offers a product switch, because there is no client-side product choice to switch.
 
 ## V0→V1 migration note
 

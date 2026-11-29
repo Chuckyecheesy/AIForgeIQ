@@ -85,7 +85,8 @@ R22 **Cross-document change events (D-048):** a change event may be opened when 
 | AT-014 | QR opens current public passport | `test_at014_qr_png_encodes_the_public_passport_url` + manual scan in rehearsal |
 | AT-015 | Public endpoints expose no internal docs/reports | `test_at015_public_isolation` (+ PII-marker scan) |
 | AT-016 | Agent cannot approve/publish | `test_agent_actor_cannot_approve_a_claim`, `test_agent_actor_cannot_publish_a_passport` (`tests/test_at016_agent_privileges.py`) |
-| AT-017–019 | V1 (tenant isolation, S3, retry/idempotency) | `specs/v1/` documentation only — out of window |
+| AT-017 | V1 tenant isolation — **met 2026-11-29**: two real Supabase sessions driven by `scripts/at017_probe.py` (26 PASS · 0 FAIL · 1 SKIP) across products, claims, evidence units, retrieval, documents, object keys, passport versions and change events, plus the reviewer's publish refusal; `specs/v1/production-architecture.md` §V1.1 gate evidence |
+| AT-018–019 | V1 (private S3 storage; retry/idempotency) | AT-019 evidenced in `specs/v1/production-architecture.md` §V1.2 (`tests/test_v12_durable_jobs.py`, `tests/test_v12_agent_durability.py`); AT-018 open with V1.0 |
 | AT-020 | Correction/superseding proposed, previous preserved | `test_at020_correction_superseding_proposes_new_value_keeps_previous` |
 | AT-021 | Contradiction flagged, no silent overwrite | `test_at021_contradiction_flagged_for_review_no_silent_overwrite` |
 | AT-022 | Typo detected on transposed digits | `test_at022_typo_detected_on_transposed_digits` |
