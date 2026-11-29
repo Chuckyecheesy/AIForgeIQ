@@ -1366,3 +1366,17 @@ Both fit. Both exceed the 50 MB `--zip-file` limit, so deployment uploads each t
 **Why not "no origin request policy".** That is the other failure: CloudFront strips `Authorization`, so every operator route answers `401` instead of `403`. Both wrong policies fail, and they fail in different subsystems' voices — which is why §7 now states both.
 
 **Evidence.** After the change: `/api/health` → `200 {"status":"ok"}` through the distribution; `/` → `200`; `/evidence/` → `200` (the 403→`/index.html` custom error response doing its job); `/passport/not-a-real-id` → `200` (the CloudFront Function rewriting to `/passport/index.html?public_id=…`). The bucket is private and reached only through OAC, so these 200s also confirm the OAC policy is what authorises CloudFront, not a public bucket.
+
+## D-093 — A deployment build must not inherit `.env.local`, so the export is built by a script
+
+**Date:** 2026-11-29. **Supplements:** §7 of `specs/v1/lambda-s3-setup.md`, `scripts/build_frontend.sh`. **Supersedes:** nothing.
+
+**What happened.** The deployed dashboard loaded, signed in as `admin@avonbrook.example` — the token verified and the tenant resolved — and every panel then said **`Failed to fetch`**: the product summary, the upload, the corpus question. `/api/health` answered `200` through the same distribution at the same moment, so the edge, the API and the database were all fine.
+
+**Cause.** The bundle called `http://localhost:8000`. Three chunks in `frontend/out` contained that string. Next gives **`.env.local` precedence over `.env.production`**, and a developer's `.env.local` carries `NEXT_PUBLIC_API_BASE=http://localhost:8000` for local runs — so the build intended for the distribution baked the workstation's address into the page. Served over `https://<distribution>/`, that is a mixed-content request to the viewer's own machine, which is blocked before it can fail for any reason the browser would explain. "Failed to fetch" is what a blocked or refused `fetch` looks like when there is no response at all.
+
+**Decision.** Deployable builds come from **`scripts/build_frontend.sh`**, which builds with `NEXT_PUBLIC_API_BASE=/` — `lib/api.ts` strips the trailing slash, so the SPA calls `/api/...` on its own origin (D-070 item 5) — and then **fails the build** if `localhost:8000` survives anywhere in `frontend/out`. The same script writes the zip the CloudShell sync consumes, so the packaging step is also no longer hand-made.
+
+**Why the guard rather than documentation alone.** The wrong build is silent: it compiles, passes lint, exports 35 files, deploys, and serves a page that looks completely healthy — the failure only appears in a browser, as a network error with no server-side trace, which is the most expensive kind to debug. A grep after the build costs a millisecond and turns that into a build failure.
+
+**Evidence.** `bash scripts/build_frontend.sh` → `35 files, 392K`, and `grep -rIl "localhost:8000" frontend/out` → nothing; the chunks now contain `"/api/documents"`, `"/api/products"`, `"/api/passport"`. `bash -n` clean. The redeploy of `frontend/out` through the bucket is what a signed-in browser needs to clear the error.

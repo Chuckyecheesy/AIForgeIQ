@@ -154,6 +154,8 @@ The repository carries both halves of the frontend deploy:
 - `scripts/cloudfront_passport_rewrite.js` — this function, as source. `aws cloudfront create-function … --function-code fileb://scripts/cloudfront_passport_rewrite.js`, then `publish-function`.
 - `scripts/deploy_frontend.sh` — `FRONTEND_BUCKET=… DISTRIBUTION_ID=… scripts/deploy_frontend.sh` syncs `frontend/out` and issues a `/*` invalidation. It refuses an account other than `EXPECTED_AWS_ACCOUNT` (D-089) and honours `DRY_RUN=1`. HTML and route `.txt` payloads are uploaded with `max-age=0,must-revalidate` while `_next/static` is immutable, so a redeploy is visible without waiting out a TTL (D-091).
 
+**The export is built by `scripts/build_frontend.sh`, not by a bare `npm run build`.** Next gives `.env.local` precedence over `.env.production`, so a workstation build baked `NEXT_PUBLIC_API_BASE=http://localhost:8000` into the bundle; served from `https://<distribution>/` that is a mixed-content request to the viewer's own machine, and every panel renders **`Failed to fetch`** with a `200` health endpoint behind it (D-093). The script builds with a same-origin base (`"/"`, stripped to `""` by `lib/api.ts` so fetches hit `/api/...` on the page's own origin) and fails if `localhost:8000` survives into `out/`.
+
 ---
 
 ## 5. Lambda — `aiforgeiq-api`
