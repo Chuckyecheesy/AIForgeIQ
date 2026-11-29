@@ -9,9 +9,12 @@ What is pinned here:
 
 * ``/change`` (Change Impact Center) exists, reads ``GET /api/change-events`` and
   renders the investigation trace plus the impact report — the differentiator beat;
-* ``/passport/[public_id]`` (Buyer Passport) exists and calls **only** the public
+* the Buyer Passport (``/passport/<id>``) exists and calls **only** the public
   projection ``/api/passport/{public_id}``: no internal claims, products, research
-  or change-event call path from the public page (AT-015 at the client edge);
+  or change-event call path from the public page (AT-015 at the client edge).
+  The route is ``app/passport/page.tsx`` keyed by ``?public_id=``: a static export
+  cannot produce a dynamic segment, so the CloudFront Function rewrites
+  ``/passport/<id>`` onto it and the printed URL never changes (D-070);
 * ``/`` (Knowledge Workspace) renders the processing-activity strip
   (``ingest_status``) and the R16 Ask box through the shared API client, including
   the search-parity view when the provider is off (``provider_off``).
@@ -43,7 +46,10 @@ def test_change_impact_center_route_renders_trace_and_report():
 
 
 def test_buyer_passport_route_consumes_only_the_public_projection():
-    text = _read("app/passport/[public_id]/page.tsx")
+    # The file that serves /passport/<id> after the static-export change (D-070).
+    # Inspecting the deleted dynamic route is how this suite went red while CI
+    # reported "missing frontend route" rather than a broken page.
+    text = _read("app/passport/page.tsx")
     assert "/api/passport/" in text
     for internal in ("/api/claims", "/api/products", "/api/search", "/api/change-events"):
         assert internal not in text, f"public passport page must not call {internal}"

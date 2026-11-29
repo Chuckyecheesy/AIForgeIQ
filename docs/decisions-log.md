@@ -1421,3 +1421,25 @@ Also fixed by running it rather than reading it: macOS still ships `python3` 3.9
 **Still open (policy 10).** A real secret store is an owner decision and a new AWS service: SSM Parameter Store `SecureString` (standard parameters carry no charge, but it adds a service and an IAM path) or Secrets Manager (~$0.40/secret/month plus API calls) versus today's Lambda environment variables, which are encrypted at rest by the service's own key and readable by anyone holding `lambda:GetFunctionConfiguration`. Nothing is adopted here; the console value is the pilot's documented position, recorded so it is a choice rather than an omission.
 
 **Consequence for cost and for the corpus.** Extraction becomes model-driven: the measured figure for the six-document AMB-230 corpus was **$0.0166** with reasoning off, and the per-request completion measured at **$0.0016** (D-021 addendum). Uploads during a rehearsal therefore spend credits, and the review queue starts showing model-extracted claims (`extracted`/`needs_review`) instead of rule-extracted ones — approval and publication stay human (policy 7).
+
+## D-096 — The passport page's tests now inspect the file that actually serves /passport/<id>
+
+**Date:** 2026-11-29. **Fixes:** a regression landed by `10e01bc` (D-070). **Supersedes:** nothing.
+
+**What happened.** Both backend CI jobs failed on the pull request — Postgres after 1m42s, SQLite after 2m12s — with the same five tests:
+
+```
+FAILED test_p6_frontend_integration.py::test_buyer_passport_route_consumes_only_the_public_projection
+FAILED test_p7_buyer_source_line.py::test_buyer_passport_shows_each_source_under_its_value_without_the_toggle
+FAILED test_p7_buyer_source_line.py::test_under_review_fields_are_grouped_by_block_card
+FAILED test_p7_buyer_source_line.py::test_under_review_card_keeps_acronyms_capitalised
+FAILED test_p7_value_scope_integrity.py::test_the_buyer_page_names_a_supplier_typical_value_in_its_own_words
+```
+
+Every one of them was a `FileNotFoundError` on `frontend/app/passport/[public_id]/page.tsx`. That file was **deleted on purpose** by `10e01bc`, the static-export change: an export cannot emit a dynamic segment, so the page became `app/passport/page.tsx` reading `?public_id=`, with the CloudFront Function rewriting the published `/passport/<id>` onto it (D-070 item 4). The five content tests were left pointing at the deleted path, so the suite went red at the moment the route moved — and it reports as "missing frontend route", which reads like CI trouble rather than a stale target.
+
+**Decision.** The five tests now read `app/passport/page.tsx`. That is the same contract applied to the file that serves the URL: the page must call only `/api/passport/`, must carry the source line under each value (`fieldSources.length ? <SourceList`), must group under-review fields (`underReviewGroups`, `gap_disclosures`), must print `HS` not `Hs` (`hs: "HS"`), and must name a supplier-typical value in the buyer's own words (`scope === "supplier_typical"`, `Supplier-declared · typical`). Nothing was relaxed: the assertions, the forbidden endpoint list and the no-`verbatim_text` rule are unchanged, and the new target satisfies every one of them — checked string by string before editing.
+
+**Why not restore the dynamic route.** It cannot exist in a static export, and the printed QR target must stay `/passport/<id>` (D-070). Moving the tests to the query-keyed page keeps the check where the behaviour is instead of resurrecting a route the deployment cannot serve.
+
+**Evidence.** From `backend/`: `uv run pytest -q` → **364 passed, 1 skipped** (was 5 failed, 359 passed); `uv run ruff check .` → clean. No application code changed — tests only.
