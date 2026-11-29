@@ -27,7 +27,8 @@ upload → sha256 → document_versions (immutable; bytes in UPLOAD_DIR)
       parse → classify/PII-gate → extract → Standard RAG retrieve → evidence link → validate
   → claims (+evidence units, conflicts/gaps) → Review Center (human approve/reject/edit)
   → publish (human) → passport_versions (immutable snapshot, public_id stable) → QR
-new version of existing doc (human confirm) → change_event → agent_graph investigation
+new version of existing doc (human confirm) → change_event(kind=revision) → agent_graph investigation
+different documents disagree on one field (deterministic recency, D-048) → change_event(kind=cross_document)
   → impact_report (recommend only) → deterministic service flips claims → needs_review
   → re-approval → republish v2 (public_id/QR unchanged)
 ```
