@@ -999,3 +999,18 @@ The card labels use the same humanised field names as the value rows, with acron
 **Order of work:** V1.1b (Supabase JWT resolver + `memberships` migration behind the existing seam) → Lambda packaging and Function URL → S3 presigned upload/download → the V0 vertical slice on that stack. `TENANCY_MODE=demo` stays the local default and `scripts/demo.sh` must keep passing at every step.
 
 **Docs/specs:** `specs/v1/v1.0-decision-brief.md` (§Solo-hackathon profile).
+
+## D-070 — CloudFront approved; the frontend is a static export, so no DynamoDB
+
+**Date:** 2026-11-29. **Hackathon deployment decision (owner request).** The owner asked for CloudFront on the frontend without DynamoDB. Both are satisfied, because the app has no server-side rendering to run: every page under `frontend/app` is a `"use client"` component, there are no route handlers, no middleware, no `next/image` optimisation and no ISR.
+
+**Decision:**
+1. **CloudFront is approved** under policy 10 for the frontend distribution, with S3 as the private origin (OAC) and `/api/*` routed to the Lambda Function URL. At demo volume it is within the free tier, so it adds nothing to the budget.
+2. **No DynamoDB and no SQS.** Those exist in the Next-on-Lambda pattern only to hold the ISR/revalidation and tag caches. A static export has neither, so the services are not needed and are not approved.
+3. **No Next server runtime.** `next build` emits `out/`, deployed with `aws s3 sync` plus an invalidation; CloudFront answers SPA routes with `index.html` on 403/404.
+4. **The public passport URL survives.** `/passport/<public_id>` cannot be a static page per id, so the route becomes a static shell that reads the id from the query string, and a **CloudFront Function rewrites `/passport/<id>` to `/passport/?public_id=<id>`**. Printed passports, QR codes and backend-generated `qr_target` keep pointing at `/passport/<id>`; only the internal dashboard links and the local dev URL move to the query form.
+5. **Same-origin API.** With `/api/*` behind the same distribution, `NEXT_PUBLIC_API_BASE` becomes empty and the browser calls `/api/...` on its own origin — no cross-site CORS and no SameSite cookie work.
+
+**Work this implies (not yet done):** `output: "export"` in `next.config.ts`; move `app/passport/[public_id]/page.tsx` to `app/passport/page.tsx` reading `useSearchParams` inside a Suspense boundary; update the three internal links and the Playwright passport spec to the query form; write the CloudFront Function and deployment notes. Estimated as a small slice, and reversible to Vercel Hobby if it proves fiddly.
+
+**Docs/specs:** `specs/v1/v1.0-decision-brief.md` (§Solo-hackathon profile, compute note).
