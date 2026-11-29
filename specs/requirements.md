@@ -81,10 +81,10 @@ R22 **Cross-document change events (D-048):** a change event may be opened when 
 | AT-010 | Evidence-backed impact report (old+new) | `test_at010_impact_report_cites_evidence_ids` |
 | AT-011 | Uncertainty: supplier data ≠ finished-product composition | `test_at011_applicability_uncertainty` |
 | AT-012 | Affected claim out of public output while under review | `test_at012_public_projection_drops_needs_review` |
-| AT-013 | Passport updated only after human approval | `test_at013_publish_gate_and_snapshot` |
-| AT-014 | QR opens current public passport | `test_at014_qr_link_targets_public_id` + manual scan in rehearsal |
+| AT-013 | Passport updated only after human approval | `test_at013_publish_creates_v1_snapshot_with_only_verified_fields` |
+| AT-014 | QR opens current public passport | `test_at014_qr_png_encodes_the_public_passport_url` + manual scan in rehearsal |
 | AT-015 | Public endpoints expose no internal docs/reports | `test_at015_public_isolation` (+ PII-marker scan) |
-| AT-016 | Agent cannot approve/publish | `test_at016_agent_privileges_absent` |
+| AT-016 | Agent cannot approve/publish | `test_agent_actor_cannot_approve_a_claim`, `test_agent_actor_cannot_publish_a_passport` (`tests/test_at016_agent_privileges.py`) |
 | AT-017–019 | V1 (tenant isolation, S3, retry/idempotency) | `specs/v1/` documentation only — out of window |
 | AT-020 | Correction/superseding proposed, previous preserved | `test_at020_correction_superseding_proposes_new_value_keeps_previous` |
 | AT-021 | Contradiction flagged, no silent overwrite | `test_at021_contradiction_flagged_for_review_no_silent_overwrite` |
