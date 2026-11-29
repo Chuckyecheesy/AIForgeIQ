@@ -1,0 +1,58 @@
+# Story — the V0 vertical slice, end to end, in both LLM profiles.
+#
+# scripts/demo.sh drives the real API through upload -> process -> claims ->
+# review -> publish -> public passport on a throwaway SQLite database under
+# mktemp, so it needs no server, no provider and no credentials. That makes it
+# the cheapest honest check that the story still works after a change.
+#
+# The matrix is the point: `mock` exercises extraction and linking, `off`
+# exercises the degraded path the product must never lose (manual claim entry ->
+# approve -> publish). A green mock run beside a broken off run is exactly the
+# regression this workflow exists to catch.
+
+name: Story
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: story-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    name: demo (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # Report both profiles even when one fails: they cover different paths.
+      fail-fast: false
+      matrix:
+        profile: [mock, off]
+
+    env:
+      LLM_PROFILE: ${{ matrix.profile }}
+      # The QR/image helpers render a public URL; nothing is fetched from it.
+      PUBLIC_BASE_URL: http://localhost:3000
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install from the frozen lockfile
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Run the story (LLM_PROFILE=${{ matrix.profile }})
+        run: scripts/demo.sh

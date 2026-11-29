@@ -1,0 +1,147 @@
+# CI — the commands of record from AGENTS.md, on every pull request.
+#
+# Three jobs, each mirroring a command a developer runs locally:
+#   * backend-sqlite   — uv run pytest / uv run ruff check . (V0's default database)
+#   * backend-postgres — the same suite against a throwaway Postgres, after
+#                        `alembic upgrade head`, because the Postgres path is
+#                        opt-in locally and would otherwise go untested in CI
+#   * frontend         — npm ci && npm run lint && npm run build
+#
+# No AWS credentials and no deploy job: deployment is V1.0's, and nothing here
+# reaches the network beyond GitHub's own actions and the public registries.
+#
+# The Postgres database is named `aiforgeiq_test` on purpose. D-081 makes the
+# test harness refuse to empty a database that is not marked disposable, and a
+# name containing "test" is one of the two deliberate ways to mark it. Do not
+# add TEST_POSTGRES_ALLOW_TRUNCATE here — the refusal is the guard working.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend-sqlite:
+    name: backend (SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install from the frozen lockfile
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Lint
+        working-directory: backend
+        run: uv run ruff check .
+
+      - name: Tests
+        working-directory: backend
+        run: uv run pytest -q
+
+  backend-postgres:
+    name: backend (Postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aiforgeiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d aiforgeiq_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      TEST_POSTGRES_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/aiforgeiq_test
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install from the frozen lockfile
+        working-directory: backend
+        run: uv sync --frozen
+
+      # The migration chain must run cleanly from an empty database. This is a
+      # separate step from pytest on purpose: the suite migrates its own
+      # database, so only this step proves `upgrade head` works on its own.
+      # DATABASE_URL (not DATABASE_PATH) is what migrations/env.py reads; no
+      # .env exists on a runner.
+      - name: Alembic upgrade head
+        env:
+          DATABASE_URL: ${{ env.TEST_POSTGRES_URL }}
+        run: uv run --project backend alembic -c backend/alembic.ini upgrade head
+
+      # Postgres-capable subset, and the exclusions are deliberate. Eleven test
+      # modules seed or assert through `sqlite3.connect(os.environ["DATABASE_PATH"])`;
+      # the opt-in Postgres run has to delete DATABASE_PATH, because an exported
+      # SQLite path outranks DATABASE_URL (D-074). Those modules still run in the
+      # SQLite job above — this is not a skip, it is a boundary. Porting their
+      # fixtures to the database under test is a separate change and must not be
+      # faked by marking tests skipped.
+      - name: Tests (Postgres)
+        working-directory: backend
+        run: >-
+          uv run pytest -q
+          --ignore=../tests/test_evidence_ingest.py
+          --ignore=../tests/test_search_api.py
+          --ignore=../tests/test_v11_retrieval_change_scope.py
+          --ignore=../tests/test_v11_remaining_scope.py
+          --ignore=../tests/test_v11_tenancy.py
+          --ignore=../tests/test_v12_durable_jobs.py
+          --ignore=../tests/test_web_research.py
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install from the lockfile
+        working-directory: frontend
+        run: npm ci
+
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
