@@ -88,6 +88,14 @@ def ingest_version(
         session.commit()
         return 0, "failed"
 
+    # Bytes that are not text at all: nothing to extract, and writing them would
+    # fail on Postgres (NUL is not a legal text character). Parked, not failed —
+    # the upload is a fact the operator should see, with the reason.
+    unsupported_reason = parsed.get("unsupported_reason")
+    if unsupported_reason:
+        _park(session, version, document, "unsupported", unsupported_reason)
+        return 0, "parked"
+
     units = parsed.get("units") or []
     page_count = parsed.get("page_count")
     if page_count is not None:
@@ -98,6 +106,20 @@ def ingest_version(
         return 0, "unparseable"
 
     combined_text = "\n".join(str(unit.get("text") or "") for unit in units)
+
+    # Second layer: a parser can still hand back a passage with a NUL in it (a
+    # PDF text stream, a spreadsheet cell). No text column accepts one, so the
+    # invariant is enforced here, before any evidence row is built.
+    if "\x00" in combined_text:
+        _park(
+            session,
+            version,
+            document,
+            "unsupported",
+            "binary content (NUL bytes in extracted text)",
+        )
+        return 0, "parked"
+
     if contains_internal_markers(combined_text):
         _discard_stored_bytes(upload_dir, version.storage_key or "")
         _park(

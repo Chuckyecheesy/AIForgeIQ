@@ -982,7 +982,7 @@ def _disclosure_class(claim: Claim) -> str:
 
 
 #: Document relevance values whose titles must never reach the public payload.
-_UNPUBLISHABLE_RELEVANCE = {"internal", "noise", "privacy_blocked"}
+_UNPUBLISHABLE_RELEVANCE = {"internal", "noise", "privacy_blocked", "unsupported"}
 _INTERNAL_MARKERS = ("DO NOT SHARE", "INTERNAL", "DO NOT DISTRIBUTE")
 
 
