@@ -4,20 +4,23 @@ BM25Index — lexical (rank-bm25) over evidence unit text; supports incremental
 adds (each add rebuilds the BM25 statistics over the accumulated corpus).
 
 VectorIndex — dense embeddings in persistent Chroma with metadata filters.
+NullVectorIndex — the same surface with no candidates behind it, for a
+deployment that ships without Chroma at all (V1.0 Lambda, D-088).
 
-Both expose add(units) / search(query, top_k=..., filters=...) -> list[str]
+All of them expose add(units) / search(query, top_k=..., filters=...) -> list[str]
 of unit ids. The embedder is injectable (defaults to a deterministic hash
 embedding) so retrieval works fully offline without sentence-transformers.
+``chromadb`` is imported inside ``VectorIndex.__init__`` rather than at module
+scope, so a BM25-only deployment does not need the package installed.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import re
 from typing import Any
 
-import chromadb
-from chromadb.config import Settings as ChromaSettings
 from rank_bm25 import BM25Okapi
 
 _TOKEN_RE = re.compile(r"[^a-z0-9]+")
@@ -85,7 +88,11 @@ class VectorIndex:
     ) -> None:
         self.persist_dir = persist_dir
         self.embedder = embedder or _hash_embed
-        import os
+        # Imported here rather than at module scope: a BM25-only deployment
+        # (VECTOR_INDEX=off, D-088) runs without the package installed at all,
+        # which is what keeps the Lambda zip under its size limit.
+        import chromadb
+        from chromadb.config import Settings as ChromaSettings
 
         os.makedirs(persist_dir, exist_ok=True)
         self._client = chromadb.PersistentClient(
@@ -197,3 +204,50 @@ class VectorIndex:
         )
         ids = results.get("ids", [[]])[0] if results else []
         return [str(uid) for uid in ids]
+
+
+class NullVectorIndex:
+    """The dense leg of Standard RAG when a deployment ships without one (D-088).
+
+    It answers "no candidates" for every query and accepts every write, so
+    ``pipeline.search`` fuses one ranking instead of two and nothing downstream
+    needs to know which kind of index it holds: ingestion still records evidence
+    units, BM25 still ranks them, and only the dense leg is absent. Every method
+    mirrors :class:`VectorIndex` so ``app.state.vector_index`` has one surface.
+    """
+
+    persist_dir = ""
+
+    def for_tenant(self, tenant_id: int) -> NullVectorIndex:
+        return self
+
+    def add(self, units: list[dict]) -> None:
+        return None
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 10,
+        filters: dict | None = None,
+    ) -> list[str]:
+        return []
+
+    def count(self) -> int:
+        return 0
+
+    def close(self) -> None:
+        return None
+
+
+def build_vector_index(mode: str, persist_dir: str) -> VectorIndex | NullVectorIndex:
+    """Chroma when the deployment has a durable disk, nothing when it does not.
+
+    A Lambda container's ``/tmp`` dies with the container, so a persistent
+    Chroma directory there is a per-container index that silently disagrees
+    with its neighbours. ``VECTOR_INDEX=off`` makes that explicit: the deployed
+    package carries BM25 only and the dense leg returns when V1.3 stores vectors
+    in Postgres.
+    """
+    if mode == "off":
+        return NullVectorIndex()
+    return VectorIndex(persist_dir=persist_dir)

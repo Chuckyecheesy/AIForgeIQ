@@ -180,6 +180,7 @@ Create function → **Author from scratch**.
 | `PUBLIC_BASE_URL` | `https://<distribution-domain>` — this string is baked into the published QR code |
 | `S3_BUCKET` | `aiforgeiq-docs-<account-id>-us-east-2` |
 | `S3_REGION` | `us-east-2` |
+| `VECTOR_INDEX` | `off` — the package carries no Chroma, so search is BM25-only (D-088) |
 | `LLM_PROFILE` | `openrouter`, or `off` for the degraded path |
 | `OPENROUTER_API_KEY` | injected from GitHub Actions secrets at deploy |
 | `UPLOAD_DIR` | `/tmp/uploads` — scratch only; `S3_BUCKET` is what stores documents |
@@ -230,19 +231,58 @@ The handler treats the notification as a hint: it resolves the key to its `docum
 
 ## 8. Packaging
 
-Both functions share one zip. From the repository root:
+**Two packages, neither containing Chroma** (D-088). The full dependency set measures **610 MB** unzipped against Lambda's 250 MB limit, so each function gets a pinned set instead of the lock-wide graph: the API omits `pymupdf` and `chromadb`; ingest omits `chromadb`, omits `webrouter`/`qrcode` and adds `pymupdf` installed with `--no-deps` (its 2.x metadata pulls `onnxruntime` for a layout feature this parser never loads — verified with the module blocked and a real PDF/XLSX parsed).
 
 ```bash
 cd backend
-uv export --frozen --no-dev --no-emit-project -o /tmp/req.txt
-uv pip install --python-platform x86_64-manylinux_2_28 --target /tmp/lambda \
-  -r /tmp/req.txt
-cd .. && cp -r backend handler.py /tmp/lambda/ && cd /tmp/lambda && zip -qr ../aiforgeiq.zip .
+# 1. Pinned sets, versions taken from the frozen lock (uv export --frozen
+#    --no-dev --no-emit-project | grep -E '^(name)==').
+#    Common: fastapi sqlalchemy pydantic pydantic-settings httpx python-multipart
+#            rank-bm25 psycopg[binary] pyjwt[crypto] mangum boto3 openpyxl alembic
+#    API:    common + qrcode[pil] + webrouter
+#    Ingest: common only
+uv pip install --python-platform x86_64-manylinux_2_28 --python-version 3.13 \
+  --target /tmp/pkg_api --no-cache -r /tmp/req_api.txt
+uv pip install --python-platform x86_64-manylinux_2_28 --python-version 3.13 \
+  --target /tmp/pkg_ingest --no-cache -r /tmp/req_ingest.txt
+uv pip install --python-platform x86_64-manylinux_2_28 --python-version 3.13 \
+  --target /tmp/pkg_ingest --no-cache --no-deps "pymupdf==2.2"
+
+# 2. Code by name. NEVER `cp -r backend`: backend/.venv is 631 MB and would be
+#    zipped with it, and migrations/, seed.py and the caches are not runtime.
+cd ..
+for d in /tmp/pkg_api /tmp/pkg_ingest; do
+  tar -cf - --exclude='__pycache__' handler.py backend/__init__.py backend/app \
+    | tar -xf - -C "$d"
+done
+
+# 3. Strip package metadata (43 MB) and the ONNX layout engine (50 MB).
+find /tmp/pkg_api /tmp/pkg_ingest -name '*.dist-info' -prune -exec rm -rf {} +
+rm -rf /tmp/pkg_ingest/pymupdf/layout
+
+# 4. Zip.
+(cd /tmp/pkg_api && zip -qr ../aiforgeiq-api.zip .)
+(cd /tmp/pkg_ingest && zip -qr ../aiforgeiq-ingest.zip .)
 ```
 
-`--python-platform` is what makes the wheel set correct: a macOS build produces `pymupdf`/`onnxruntime`/`psycopg` wheels the Lambda cannot load. Verify the size against the **250 MB unzipped / 50 MB zipped** limit before uploading; `chromadb` (which pulls `onnxruntime`) plus `pymupdf` is the pair that can breach it. Two things to measure rather than assume: the unzipped size, and whether the PyMuPDF wheel imports under AL2023 at all — its own docs warn that its manylinux builds break on systems with older glibc than they were built against.
+**Measured 2026-11-29** (D-088):
 
-If the zip does not fit, the fallback is a container image (10 GB limit), which needs **ECR** — a policy-10 service that has not been approved, so measure first.
+| Package | Unzipped | Zipped | Files |
+| --- | --- | --- | --- |
+| `aiforgeiq-api.zip` | **179 MB** | 61 MiB | 5,834 |
+| `aiforgeiq-ingest.zip` | **202 MB** | 75 MiB | 4,654 |
+
+Both clear the **250 MB unzipped** ceiling. Both exceed the **50 MB** `--zip-file` upload limit, so neither is uploaded directly — copy each to the documents bucket and deploy from there:
+
+```bash
+aws s3 cp aiforgeiq-api.zip s3://aiforgeiq-docs-<account-id>-us-east-2/deploy/aiforgeiq-api.zip
+aws lambda update-function-code --function-name aiforgeiq-api --region us-east-2 \
+  --s3-bucket aiforgeiq-docs-<account-id>-us-east-2 --s3-key deploy/aiforgeiq-api.zip
+```
+
+`--python-platform` is what makes the wheel set correct: a macOS build produces `pymupdf`/`psycopg` wheels the Lambda cannot load. The `deploy/` prefix is not a tenant prefix and the bucket is private, so no client-facing path reaches it, and the lifecycle rule on noncurrent versions applies to it as it does to documents.
+
+If a future dependency pushes either package past 250 MB, the fallback is a container image (10 GB limit), which needs **ECR** — a policy-10 service that has not been approved.
 
 ---
 
@@ -279,6 +319,7 @@ Provided on 2026-11-29 (D-085):
 - `handler.py` — `api_handler` (Mangum, boot-once lifespan) and `ingest_handler` (S3 event → enqueue → drain).
 - `S3_BUCKET` / `S3_REGION` settings; `.env.example` names only; `mangum` and `boto3` in `pyproject.toml`.
 - Uploads, research pages and ingestion all read and write bytes through `app.state.storage`; no business logic builds a path.
+- **D-088** — `VECTOR_INDEX=off` and `NullVectorIndex`, with `chromadb` imported lazily so a package need not contain it; §8's two packages measure **179 MB** (API) and **202 MB** (ingest) unzipped.
 
 Missing before this deployment can serve the V0 slice:
 

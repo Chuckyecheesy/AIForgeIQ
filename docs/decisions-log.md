@@ -1285,3 +1285,32 @@ Three consecutive full runs after the change: `uv run pytest -q` → 353 passed,
 **Limits accepted.** A presigned `PUT` cannot pin `Content-Length`, so the size check is advisory at presign time and binding at ingest (sha256 mismatch or a parse failure). The signature omits `ContentType` and `ServerSideEncryption` to avoid `SignatureDoesNotMatch` 403s from a header the client must echo; the bucket's default SSE-S3 still encrypts presigned writes. A row whose browser never completes the `PUT` stays `queued` and visible in the dashboard — the honest state, not a phantom success. URL lifetime is `PRESIGN_EXPIRES_SECONDS` (900 s).
 
 **Evidence:** `tests/test_v10_presign.py` — 8 tests: the `503` without a bucket creates no row; a presigned allocation returns a PUT URL, a tenant-prefixed key that matches the row, `queued` status and **no bytes on disk**; identical bytes dedupe; a known title asks for confirmation and stores nothing; a file over `MAX_UPLOAD_BYTES` is refused `413`; a malformed digest is refused `400`; tampered bytes fail ingestion, are deleted, and record a sha256 error; and dispatch is a no-op without a function name. `test_v11_enforced_mode.py`'s route table now includes the new route, so it is covered by the 401 sweep. Full suite: `uv run pytest -q` → 362 passed, 1 skipped; `uv run ruff check .` clean; `npm run lint` and `npm run build` clean (the dashboard's `uploadDocument` is now async with the multipart fallback).
+
+## D-088 — The Lambda package ships BM25-only, because the full dependency set measures 610 MB against a 250 MB ceiling
+
+**Date:** 2026-11-29. **Owner-approved** (option 2 of the packaging decision he was given: remove the weight rather than add a service). **Supersedes:** the "one shared zip" assumption in `specs/v1/lambda-s3-setup.md` §8. **Records** a temporary retrieval degradation in `specs/rag-pipeline.md`.
+
+**Why.** D-084/D-085 named the zip as the plan and left the size unmeasured. Measured, it fails: `backend/.venv/lib/python3.13/site-packages` is **610 MB** against Lambda's **250 MB** unzipped limit. `chromadb` is 4.1 MB of code but drags in `onnxruntime` (80 MB), `kubernetes` (74 MB — a package this service never uses), the Rust bindings (49 MB), `grpc` (40 MB) and `numpy` (24 MB), ≈295 MB in all. `pymupdf` 2.x adds 110 MB and, since 2.x, `onnxruntime` as a declared dependency. The sanctioned fallback, a container image, needs **ECR** — a policy-10 service that has not been approved. The owner chose the alternative that adds no service.
+
+**Decision.**
+
+1. **`VECTOR_INDEX`** (`chroma` default, `off`): `backend/app/retrieval/indexing.py::build_vector_index` returns a `NullVectorIndex` when off. `NullVectorIndex` mirrors `VectorIndex`'s `add`/`search`/`for_tenant`/`count`/`close` surface, accepts writes and answers every query with no candidates, so `pipeline.search` fuses one ranking instead of two and no read path branches on which index it holds. `main.py` and the agent's lazy `_vector()` both build through the same function.
+2. **`chromadb` moved inside `VectorIndex.__init__`.** A module-level import would have made the flag useless: the package is only absent from the deployment if nothing imports it at boot.
+3. **Two packages, one requirement set each.** Both exclude Chroma. The API excludes `pymupdf` (parsing happens in the ingest function); ingest adds `pymupdf` installed **`--no-deps`** because its 2.x metadata pulls `onnxruntime` for a layout feature this parser never loads, and drops `qrcode[pil]`/`webrouter` (passport QR and research are API concerns). Package metadata (`*.dist-info`, 43 MB) and `pymupdf/layout` (50 MB) are stripped from the archive.
+4. **The §8 recipe is corrected.** It said `cp -r backend handler.py /tmp/lambda/`, which copies `backend/.venv` (631 MB) plus caches and `data/`; the package is now `handler.py`, `backend/__init__.py` and `backend/app` copied by name.
+5. **Both deployed functions set `VECTOR_INDEX=off`.** `.env.example` carries the name with the local default.
+
+**Measured sizes (2026-11-29, `--python-platform x86_64-manylinux_2_28 --python-version 3.13`):**
+
+| Package | Unzipped | Zipped | Files |
+| --- | --- | --- | --- |
+| `aiforgeiq-api.zip` | **179 MB** | 61 MiB | 5,834 |
+| `aiforgeiq-ingest.zip` | **202 MB** | 75 MiB | 4,654 |
+
+Both fit. Both exceed the 50 MB `--zip-file` limit, so deployment uploads each to the documents bucket's `deploy/` prefix and calls `update-function-code` with `--s3-bucket`/`--s3-key`.
+
+**What it costs.** The deployed search is lexical only: paraphrase and synonym queries that share no tokens with a passage fall outside BM25's reach, so recall is lower than the hybrid V0 serves locally. Everything else is intact — RRF still runs, `StandardReranker` still scores, citations are still checked against the selected set, provenance is untouched, and `/api/ask` still answers. This is the cut documented as cut #1 in `specs/rag-pipeline.md` §Cut order, taken deliberately and with an exit criterion rather than discovered in production.
+
+**Exit criteria.** V1.3 puts vectors in Postgres (pgvector) behind the same index surface; the dense leg returns there and `off` retires. If the hybrid must return sooner, a container image on ECR is the alternative, and that is a fresh policy-10 decision.
+
+**Evidence.** `tests/test_v10_bm25_only.py` — 2 tests: with `VECTOR_INDEX=off` an ingested corpus answers `GET /api/search?q=recycled content` from BM25 alone and `app.state.vector_index` is a `NullVectorIndex`; and, in a subprocess whose meta-path finder refuses `chromadb`, the API's whole import graph loads and `build_vector_index("off", …)` answers with nothing created on disk. The `--no-deps` and layout-strip choices were measured, not assumed: `import pymupdf` and `parse_document` on a fixture PDF (1 unit) and XLSX (9 units) succeed with `onnxruntime` blocked, and again from a copy of the 110 MB package with `layout/` deleted (60 MB). Full suite: `uv run pytest -q` → **364 passed, 1 skipped**; `uv run ruff check .` → clean. Not verified: the Linux wheel set was measured and listed but not executed — the manylinux `pymupdf` still has to import under AL2023 on the first real invocation, which §8 flags as the remaining unknown.
