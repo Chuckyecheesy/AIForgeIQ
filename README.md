@@ -36,7 +36,7 @@ Open <http://localhost:3000>. `/` is the Knowledge Workspace (document library, 
 
 ## Schema migrations
 
-Schema changes are versioned with Alembic (`backend/migrations/`), resolved from `DATABASE_PATH`. Existing databases are upgraded explicitly before the app starts; startup only bootstraps an empty database (`create_all`) and never migrates (D-056).
+Schema changes are versioned with Alembic (`backend/migrations/`), resolved from `DATABASE_PATH`. The app never creates its schema: it checks it at startup and fails with the command to run if tables are missing. `scripts/dev.sh` and `scripts/demo.sh` migrate first; if you start uvicorn by hand, run the command below (D-059).
 
 ```bash
 cd backend && uv run alembic upgrade head

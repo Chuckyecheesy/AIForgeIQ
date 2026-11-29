@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
 from backend.app.db import make_engine
-from backend.app.models import Base, Manufacturer, Product
+from backend.app.models import Manufacturer, Product
+from backend.app.schema import upgrade_to_head
 
 MANUFACTURER_NAME = "Avonbrook Precision Works (Example) Inc."
 MANUFACTURER_ADDRESS = "77 Millrace Industrial Road, Stratford, ON N5A 9Z9, Canada"
@@ -25,8 +26,8 @@ PRODUCT_NAME = "TIG-welded aluminium sensor bracket"
 
 def run_seed(settings=None):
     settings = settings or Settings()
+    upgrade_to_head(settings.database_path)
     engine = make_engine(settings.database_path)
-    Base.metadata.create_all(bind=engine)
 
     with Session(engine) as session:
         manufacturer = session.scalars(select(Manufacturer)).first()

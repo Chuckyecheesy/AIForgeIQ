@@ -821,3 +821,20 @@ The card labels use the same humanised field names as the value rows, with acron
 **Verification:** `tests/test_v12_agent_durability.py` (4 tests) — the endpoint leaves one `agent` job `succeeded` with a readable trace; a crash simulation (claimed job, expired lease, checkpointed partial run, event `investigating`) is recovered to `queued`, re-run, and serves both runs with the partial trace intact; `backend.app.worker --once` finishes an investigation queued by a stopped server; a failing attempt keeps its trace, returns the event to `pending_confirmation`, and ends `failed` after the budget. Full suite 264 passed, `uv run ruff check .` clean, `scripts/demo.sh` PASS.
 
 **Docs/specs:** `specs/api-specification.md` (investigate row + `GET …/agent-runs`), `specs/autonomous-change-impact-agent.md`, `specs/architecture.md`, `specs/database-schema.md` (`agent_runs.outcome`), `specs/v1/production-architecture.md` (V1.2 gate evidence), `AGENTS.md` (V1.2 row), `backend/app/agent/{graph,execution}.py`, `backend/app/jobs.py`, `backend/app/ingestion/consumer.py`, `backend/app/api/routes/change_events.py`.
+
+## D-059 — The baseline migration replaces `create_all`; startup checks the schema
+
+**Date:** 2026-11-29. **V1.0 prerequisite; executes D-056's exit condition.**
+
+**Decision:**
+1. **`0002_baseline_v0_schema` is the frozen baseline.** It writes out the 18 tables that predate Alembic as literal DDL, not as `create_all` at run time, so the revision keeps building the V0 shape after the models move on. `0001_processing_jobs` owns the nineteenth: from an empty database `upgrade head` builds all 19 tables plus `alembic_version`, and `alembic check` on the result reports no pending operations.
+2. **Every create is guarded.** A pre-Alembic database (the rehearsed snapshot, any local `data/db.sqlite`) already carries these tables; the baseline records history and rebuilds nothing, so no row is touched.
+3. **Startup no longer creates or alters anything.** `create_all`, `_ensure_change_event_columns` and the bootstrap are deleted; `lifespan` calls `_require_schema`, which raises one clear error naming the missing tables and the command to run. That is also what keeps a Lambda cold start from racing another on DDL.
+4. **Tests build their database with the chain.** `backend/app/schema.py:upgrade_to_head` is called by the conftest fixtures, so the migration is exercised by every test rather than trusted. `scripts/dev.sh`, `scripts/demo.sh` and `backend/seed.py` run it before starting.
+5. **Cost accepted:** the suite went from 81s to about 91s because each test database is migrated. Cheaper than shipping a baseline nothing runs.
+
+**Proof:** a fresh database has 20 tables (19 + `alembic_version`) and `alembic check` is clean; `downgrade base` leaves 0 tables and `upgrade head` returns 20; upgrading a copy of `data/demo-snapshot.sqlite` preserved all 18 pre-existing tables' row counts, added only `alembic_version` and an empty `processing_jobs`, and stamped `0002_baseline_v0_schema` with `alembic check` clean on that database too; `uv run pytest -q` → 264 passed; `uv run ruff check .` clean; `scripts/demo.sh` → DEMO: PASS.
+
+**Known issues recorded, not fixed here:** the baseline reproduces V0's foreign-key cycle (`agent_runs` ↔ `change_events` ↔ `reconciliation_assessments`), which makes SQLAlchemy warn on every upgrade and must be broken before Postgres; and `alembic_version` is now part of every database, which `tests/test_models_schema.py` excludes explicitly rather than pretending it is domain schema.
+
+**Supersedes:** D-056 items 2 and 4 — the `create_all` bootstrap and the exit condition it named are now executed.

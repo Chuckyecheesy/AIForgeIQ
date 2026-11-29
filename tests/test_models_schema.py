@@ -297,7 +297,10 @@ def test_create_all_builds_full_spec_schema(schema_engine):
     from sqlalchemy import inspect
 
     inspector = inspect(schema_engine)
-    assert set(inspector.get_table_names()) == EXPECTED_TABLES
+    # alembic_version is the migration chain's bookkeeping, not spec schema; the
+    # test database is built by the chain (D-059) before create_all runs here.
+    tables = set(inspector.get_table_names()) - {"alembic_version"}
+    assert tables == EXPECTED_TABLES
 
 
 def test_core_columns_match_schema_spec(schema_engine):

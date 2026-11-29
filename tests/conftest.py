@@ -46,6 +46,11 @@ def _default_database_and_upload_dirs(tmp_path, monkeypatch):
         monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "db.sqlite"))
     if "UPLOAD_DIR" not in os.environ:
         monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    # The suite builds every database with the migration chain, exactly like a
+    # deploy: startup checks the schema and no longer creates tables (D-059).
+    from backend.app.schema import upgrade_to_head
+
+    upgrade_to_head(os.environ["DATABASE_PATH"])
 
 
 @pytest.fixture
@@ -58,4 +63,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:3000")
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "db.sqlite"))
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    from backend.app.schema import upgrade_to_head
+
+    upgrade_to_head(os.environ["DATABASE_PATH"])
     return tmp_path

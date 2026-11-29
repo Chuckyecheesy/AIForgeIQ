@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect, select, text
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from backend.app.api.routes.ask import router as ask_router
@@ -25,7 +25,7 @@ from backend.app.api.routes.search import router as search_router
 from backend.app.config import Settings
 from backend.app.db import make_engine, make_session_factory
 from backend.app.ingestion.consumer import JobConsumer
-from backend.app.models import Base, Evidence
+from backend.app.models import Evidence
 from backend.app.providers import get_judge, get_llm_provider
 from backend.app.research import (
     WebResearchService,
@@ -71,40 +71,34 @@ def _rebuild_bm25(db: Session) -> BM25Index:
     return index
 
 
-def _ensure_change_event_columns(engine) -> None:
-    """Additive migration for databases created before D-048.
+REQUIRED_TABLES = {"documents", "document_versions", "claims", "processing_jobs"}
 
-    ``create_all`` never alters an existing table, so a local ``data/`` database
-    from an earlier run would otherwise be missing the new columns.
+
+def _require_schema(engine) -> None:
+    """Fail fast when the database has not been migrated (D-059).
+
+    Startup checks the schema; it does not build it. A developer or container
+    database that skipped ``alembic upgrade head`` gets one clear error here
+    instead of a half-working request path that fails later on a missing column.
     """
-    inspector = inspect(engine)
-    if "change_events" not in inspector.get_table_names():
-        return
-    existing = {column["name"] for column in inspector.get_columns("change_events")}
-    additions = {
-        "kind": "VARCHAR",
-        "field_key": "VARCHAR",
-        "recency": "JSON",
-        "resolution": "JSON",
-    }
-    with engine.begin() as connection:
-        for name, column_type in additions.items():
-            if name not in existing:
-                connection.execute(
-                    text(f"ALTER TABLE change_events ADD COLUMN {name} {column_type}")
-                )
+    present = set(inspect(engine).get_table_names())
+    missing = sorted(REQUIRED_TABLES - present)
+    if missing:
+        raise RuntimeError(
+            "database schema is not migrated (missing: "
+            + ", ".join(missing)
+            + "); run `cd backend && uv run alembic upgrade head` first"
+        )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings: Settings = app.state.settings
     engine = app.state.engine
-    # Bootstrap only (D-056): create_all builds the schema for a database that
-    # has none; it is not the upgrade path. Existing databases are migrated with
-    # `uv run alembic upgrade head` before startup, and migrations never run here
-    # (a cold start must not race another cold start on DDL).
-    Base.metadata.create_all(bind=engine)
-    _ensure_change_event_columns(engine)
+    # The schema is Alembic's (D-056/D-059): startup checks it and never creates
+    # or alters it. Migrations run in the deploy step, where one runner and a
+    # rollback story exist; a Lambda cold start must not race another on DDL.
+    _require_schema(engine)
     os.makedirs(settings.upload_dir, exist_ok=True)
 
     bm25_index = BM25Index()

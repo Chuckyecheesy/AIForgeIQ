@@ -70,7 +70,7 @@ One row per external research run. It records what was asked and what came back;
 One row per unit of background work. The row is the durable record; the in-request thread that V0 started is gone. A claim is a conditional update on `id` and the expected state, so two workers cannot both win, and an expired lease returns the row to `queued` while `attempts < max_attempts`. A job never approves, verifies or publishes: it runs ingestion and writes the same rows the pipeline always wrote.
 
 ### Migrations
-Schema changes are versioned with Alembic under `backend/migrations/`, resolved from `DATABASE_PATH` the same way the app resolves it. The first revision, `0001_processing_jobs`, is guarded so a database already carrying the table (created by `create_all`) upgrades without error. Startup keeps `create_all` as a bootstrap for a database with no schema and does **not** run migrations; applying revisions is an explicit step (`uv run alembic upgrade head`) before the app starts (D-056).
+Schema changes are versioned with Alembic under `backend/migrations/`, resolved from `DATABASE_PATH` the same way the app resolves it. `0001_processing_jobs` added the durable queue; `0002_baseline_v0_schema` is the frozen baseline of the V0 schema, guarded per table so a pre-Alembic database records history without rebuilding. From empty, `upgrade head` builds the whole schema and `alembic check` is clean. Startup **checks** the schema and never creates or alters it; applying revisions is an explicit step (`uv run alembic upgrade head`) before the app starts, run by `scripts/dev.sh`, `scripts/demo.sh` and the test fixtures (D-056, D-059).
 
 ### Column additions (D-026)
 - `claims`: `currency`, `country`, `verification_status` (mirror of `status`).

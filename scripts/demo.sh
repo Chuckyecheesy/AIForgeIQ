@@ -33,6 +33,9 @@ export UPLOAD_DIR="$WORKDIR/uploads"
 export PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://localhost:3000}"
 export LLM_PROFILE="${LLM_PROFILE:-mock}"
 
+# The throwaway database is built by the migration chain, as a deploy is (D-059).
+uv run --project backend alembic -c backend/alembic.ini upgrade head
+
 echo "== AIForgeIQ demo rehearsal =="
 echo "   LLM_PROFILE=$LLM_PROFILE  DB=$DATABASE_PATH"
 echo

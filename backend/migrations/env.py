@@ -34,8 +34,8 @@ target_metadata = Base.metadata
 
 def database_url() -> str:
     """The same resolution order the app uses: env var, then .env, then default."""
-    settings = Settings()
-    path = Path(settings.database_path)
+    explicit = config.attributes.get("database_path")
+    path = Path(explicit) if explicit else Path(Settings().database_path)
     if not path.is_absolute():
         # A relative DATABASE_PATH means "relative to the repository root", which
         # is where the app runs; resolving it here keeps `alembic` from creating

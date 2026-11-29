@@ -100,6 +100,7 @@ V1 changes the same codebase; it does not fork it. Keep business logic behind th
 - V1 variables are added to `.env.example` as name-only entries when their phase lands — never a value, never a real credential.
 - Retrieval is **Standard RAG** only and the judge is the deterministic RuleGrader; the app must run with no remote provider configured. Local development keeps SQLite and Chroma until the database phase replaces them behind the existing boundary.
 - Commands of record stay mandatory for every change, V0 or V1 (from `backend/`): `uv sync`, `uv run pytest`, `uv run ruff check .`; from `frontend/`: `npm run lint`, `npm run build`. `scripts/demo.sh` must keep passing while the V0 story has to work end to end.
+- **Schema is Alembic's.** The app never creates tables: run `uv run --project backend alembic -c backend/alembic.ini upgrade head` (or `scripts/dev.sh`) before starting the API, and add a revision for every model change (D-056, D-059). Startup fails fast if the schema is missing.
 - Ports: FastAPI `:8000`, Next.js `:3000`.
 - Never commit secrets. `.env` is gitignored; `.env.example` carries only key names.
 
