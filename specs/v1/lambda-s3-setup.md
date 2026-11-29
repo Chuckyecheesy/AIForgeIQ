@@ -333,7 +333,7 @@ Provided on 2026-11-29 (D-085):
 - `handler.py` — `api_handler` (Mangum, boot-once lifespan) and `ingest_handler` (S3 event → enqueue → drain).
 - `S3_BUCKET` / `S3_REGION` settings; `.env.example` names only; `mangum` and `boto3` in `pyproject.toml`.
 - Uploads, research pages and ingestion all read and write bytes through `app.state.storage`; no business logic builds a path.
-- **D-088** — `VECTOR_INDEX=off` and `NullVectorIndex`, with `chromadb` imported lazily so a package need not contain it; §8's two packages measure **179 MB** (API) and **202 MB** (ingest) unzipped.
+- **D-088** — `VECTOR_INDEX=off` and `NullVectorIndex`, with `chromadb` imported lazily so a package need not contain it; §8's two packages measure **179.1 MB** (API) and **201.2 MB** (ingest) unzipped after D-090 restored psycopg's metadata.
 
 Missing before this deployment can serve the V0 slice:
 
@@ -342,6 +342,24 @@ Missing before this deployment can serve the V0 slice:
 3. ~~`POST /api/products/{id}/process` dispatch~~ — **done (D-087).** `backend/app/dispatch.py` invokes `INGEST_FUNCTION_NAME` asynchronously from the API role (already scoped in §7) and reports `dispatch: in_app | invoked | failed`; a dispatch failure leaves the durable rows queued rather than failing the request.
 4. **The migration runner.** Alembic runs in CI against the session pooler (D-071), never in a Lambda: `_require_schema` fails fast on a cold start that has not been migrated, by design.
 5. **Tenant scoping of reads is unchanged** — `storage.read(key)` trusts the key, and the key comes from an already-scoped row. If a future route ever accepts a client-supplied key, it must resolve it through the row, never straight into storage.
+
+### Deployed 2026-11-29 (`029678959482`, `us-east-2`)
+
+`aiforgeiq-api` is live and serving. This is the observation, not a plan:
+
+| Fact | Value |
+| --- | --- |
+| Code | `deploy/aiforgeiq-api.zip`, 63,613,855 B, handler `handler.api_handler`, 1024 MB, 29 s |
+| Environment (names only) | `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_JWT_AUDIENCE`, `TENANCY_MODE=enforced`, `PUBLIC_BASE_URL` (still `http://localhost:3000`, see §5), `S3_BUCKET`, `S3_REGION`, `UPLOAD_DIR=/tmp/uploads`, `LLM_PROFILE=off`, `VECTOR_INDEX=off` |
+| Environment encryption | Lambda-managed `aws/lambda`; no customer key, no KMS grant (D-084) |
+| Bucket | `aiforgeiq-docs-029678959482-us-east-2-b`, four public-access blocks, versioned, SSE-S3 (D-089) |
+| First cold start that served | `INIT_REPORT Init Duration: 4040.27 ms`, `Max Memory Used: 155 MB`, `GET /api/health` → **200** |
+
+That retires the packaging unknown in D-088: the manylinux wheel set imports under AL2023, `chromadb` is genuinely absent from the artifact, and psycopg's version gate passes on the retained metadata (D-090). Boot costs **4.0 s of the 10 s init budget** and **155 MB of 1024 MB**, so the BM25-only index carries no cold-start problem at demo scale — the number the spec had been carrying as unmeasured.
+
+Two of those findings are cheaper to learn here than in production: a `FileNotFoundError`/`Read-only file system` on `data/` means `DATABASE_URL` is unset and the SQLite default is being reached for (Lambda's `/var/task` is read-only, only `/tmp` writes); and a `KeyError: 'sourceIp'` from `mangum/adapter.py` means the test event is not a real API Gateway v2 event — the handler is correct, the payload was trimmed too far.
+
+**Still missing before the V1.0 gate:** the API Gateway HTTP API in front (§9), the `aiforgeiq-ingest` function (§6), the CloudFront distribution and the static export (item 2 above), and the §12 evidence lines that depend on them.
 
 ---
 
