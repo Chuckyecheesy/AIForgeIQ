@@ -30,7 +30,12 @@ def _upload(client, filename="AMB-230_Demo_Spec.pdf", content=PDF_BYTES, **form)
 def test_health_reports_status(client):
     response = client.get("/api/health")
     assert response.status_code == 200
-    assert response.json().get("status") == "ok"
+    body = response.json()
+    assert body.get("status") == "ok"
+    # The deploy gate reads these two: which build is answering, and whether a
+    # signed-in call can work at all (D-100).
+    assert body.get("build")
+    assert body.get("auth") == {"tenancy": "demo", "provider": "demo"}
 
 
 def test_upload_creates_immutable_version(client, isolated_env):

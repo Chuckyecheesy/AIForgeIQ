@@ -161,6 +161,21 @@ async def lifespan(app: FastAPI):
         engine.dispose()
 
 
+def _build_sha() -> str:
+    """The commit a Lambda package was built from, or ``"local"`` off a package.
+
+    ``scripts/build_lambda_packages.sh`` writes ``aiforgeiq_build.py`` at the zip
+    root, so a deployed function reports exactly which build is answering. That
+    is what lets a deploy fail when the edge is still serving the previous build
+    instead of going green on ``/api/health`` alone.
+    """
+    try:
+        from aiforgeiq_build import BUILD_SHA  # baked into the Lambda package
+    except ImportError:
+        return "local"
+    return str(BUILD_SHA)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings.database_path, database_url=settings.database_url)
@@ -173,6 +188,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raise RuntimeError(
             "TENANCY_MODE=enforced is required when SUPABASE_URL is set: "
             "a configured provider must not fall back to the demo principal"
+        )
+
+    # The mirror of the check above. Enforced mode with no provider cannot
+    # resolve anyone, so every operator route would answer 401 while
+    # /api/health stayed green — a deployment that looks healthy and cannot
+    # sign anyone in (observed on the live function, 2026-11-29). Refusing to
+    # boot turns that into a failed smoke test instead.
+    if settings.tenancy_mode == "enforced" and not settings.supabase_url:
+        raise RuntimeError(
+            "SUPABASE_URL is required when TENANCY_MODE=enforced: without a "
+            "provider every operator route answers 401 while health stays green"
         )
 
     app = FastAPI(title="AIForgeIQ API", lifespan=lifespan)
@@ -242,7 +268,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok"}
+        # Read by the deploy gate (`.github/workflows/deploy.yml`): which build
+        # is answering, and whether identity is configured. A green health with
+        # provider="demo" is a site nobody can sign in to.
+        return {
+            "status": "ok",
+            "build": _build_sha(),
+            "auth": {
+                "tenancy": settings.tenancy_mode,
+                "provider": "configured" if settings.supabase_url else "demo",
+            },
+        }
 
     return app
 

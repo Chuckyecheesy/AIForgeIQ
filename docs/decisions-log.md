@@ -1513,3 +1513,49 @@ It also *weakens* the boundary: an environment subject has no ref, so any branch
 **Decision.** No `environment:` on the deploy jobs. The three jobs write the site, passport and health URLs into `$GITHUB_STEP_SUMMARY` (and `tee` them to the log so the content is verifiable), which puts clickable links at the top of every run with no AWS trust change and no widening. The button form stays available later as an owner decision: it needs the environment subject added to the trust **and** a deployment branch policy pinning that environment to `main`.
 
 **Evidence.** Run 46275353359 (rejected, environment present) → `##[error]Could not assume role with OIDC`; the correction is verified by the run recorded in this entry's follow-up, where the summary step prints the URLs and the job is green.
+
+## D-100 — The agent loop is a LangGraph `StateGraph`, and a deploy fails unless the new build is serving
+
+**Date:** 2026-11-29. **Implements:** the LangGraph durable-execution direction in `specs/v1/production-architecture.md` §Agent workflows. **Supersedes:** D-045's closing note that "LangGraph remains a V1 wiring detail". **Extends:** `specs/autonomous-change-impact-agent.md`, `specs/architecture.md`, `specs/v1/lambda-s3-setup.md` §14.
+
+**Context 1 — the loop.** `backend/app/agent/graph.py` ran the investigation as a hand-written `while` that was deliberately "LangGraph-shaped" (D-045): the behaviour was right, the framework was absent. The requirement to adopt LangGraph is satisfied without moving any authority: the graph is `plan → act → … → report`, the planner still chooses only read-only tools, `report` is still a node the planner cannot name, and applying the report is still `change_impact.apply_impact_report` outside the package (policy 7, AT-016).
+
+**Decision 1 — the loop is a compiled graph, and its nodes are the old steps.** `langgraph>=1.0` (1.2.24 resolved, with `langchain-core` 1.8.5). `AgentGraphState` carries `trace` with an append reducer, so each iteration returns the entry it added; `act` still commits after every iteration (AT-019); `write_report` is the single write and the fixed final node. The budget is the graph's edge: `plan` routes to `report` when the affordable reads are spent or the planner returns `None`. `build_graph` is exported so the topology can be asserted without running it. The `langgraph.graph` import is function-local: the ingest function imports `backend.app.main` on every cold start and must not pay for a graph it only runs when it drains an agent job.
+
+**Decision 2 — enforced mode cannot boot without a provider.** The live dashboard answered `authentication required` on every operator call while `/api/health` answered `200`; a real Supabase session token (`sub 0d085e6a-…`, `admin@avonbrook.example`) resolved to tenant 1 `manufacturer-admin` against the same database locally, and the `Authorization` header demonstrably reached API Gateway (an oversized bearer header is refused `431`, exactly like a control header). `create_app` now refuses `TENANCY_MODE=enforced` with no `SUPABASE_URL` — the mirror of D-077's provider-with-demo refusal — because that combination can never resolve a principal and only produces 401s behind a green health check.
+
+**Decision 3 — `/api/health` names the build and the auth posture, and the deploy waits for it.** `scripts/build_lambda_packages.sh` stamps `aiforgeiq_build.py` (`BUILD_SHA`, default `git rev-parse HEAD`) into both packages; `/api/health` returns `{status, build, auth: {tenancy, provider}}`; `deploy.yml` polls the distribution until `build == $GITHUB_SHA` (24 × 10 s), then refuses `provider != configured` and an operator route that is not `401` without a token. `update-function-code` returns before warm containers turn over, which is how a deploy reported success while the site was unusable; the run now ends only when the edge serves the build that was published, and fails with the last health body when it does not.
+
+**Cost, measured not assumed.** LangGraph's closure is +50 MB unzipped per function and ingest reached **252,212 KB** — inside the 250 MiB ceiling by under 4 MB. `zstandard` (23 MB, langsmith's trace-compression codec) is pruned in the build, and `langgraph.graph` was first shown to compile and run with it uninstalled; the build asserts the removal and, on Linux, imports the graph. Rebuilt: **api 206,212 KB / 68,786,174 B zipped, ingest 228,896 KB / 83,827,353 B zipped**, about 27 MB of headroom restored, and the workflow uploads through S3 so the 50 MB direct-upload limit does not apply.
+
+**Evidence.** `cd backend && uv run pytest -q` → **370 passed, 1 skipped**; `uv run ruff check .` → clean; `cd frontend && npm run lint && npm run build` → clean. The new `tests/test_p5_langgraph_loop.py` asserts `CompiledStateGraph` with `plan/act/report` and the `plan→act, act→plan, plan→report` edges; `test_v11b_enforced_default.py` pins the new refusal; `test_upload_api.py` pins the health payload; the enforced-mode route table now pairs with a provider URL, as production must. `bash scripts/build_lambda_packages.sh` → both packages under the ceiling with the build stamp.
+
+**Not verified here:** no deployment was run in this session, and the alias-based atomic switch (publish → verify → shift `live`) remains the recommendation rather than an implemented workflow. The convergence gate covers the observable failure without changing AWS resources; the alias would additionally make a rollback a single `update-alias` call.
+
+## D-101 — A stale tab reloads itself, a stale edge fails the deploy, and a release can move an alias
+
+**Date:** 2026-11-29. **Supplements:** D-100 (build identity in `/api/health`). **Extends:** `specs/v1/lambda-s3-setup.md` §14, `frontend/.env.example`, `scripts/create_github_oidc_role.sh`.
+
+**Problem 1 — the page, not the API.** D-100 makes the *API* report which build it is, but the browser is a separately deployed artifact: an open tab keeps the JavaScript it loaded even after the export it came from has been replaced, and Next's content-hashed chunks are deleted with it. The tab then requests chunks that no longer exist, or calls a newer API with older code — indistinguishable, on screen, from the site being broken. The reverse case matters too: CloudFront invalidation is asynchronous, so for a short window after a deploy the URL can still serve the previous HTML.
+
+**Decision 1 — one build id, compared on both sides.** `scripts/build_frontend.sh` now resolves `BUILD_SHA` (default `git rev-parse HEAD`) and does two things with it: inlines it as `NEXT_PUBLIC_BUILD_SHA`, and writes `frontend/out/version.json` (`{"build", "built_at"}`) after the build. `frontend/lib/version.ts` compares the inlined value with `/version.json` (`cache: "no-store"`); `frontend/components/BuildWatcher.tsx` checks on mount, every 60 s and whenever the tab becomes visible, and reloads once per *deployed* build (a `sessionStorage` key stops an invalidation lag from becoming a reload loop). It fails closed: no `version.json`, `next dev`, or an unreadable response means no action. `deploy_frontend.sh` re-uploads `version.json` with `max-age=0,must-revalidate` alongside the HTML and, when `BUILD_SHA` is set, polls the distribution for up to 60 s until the edge reports that build — the deploy fails rather than reporting success for an export the URL never picked up.
+
+**Problem 2 — the release still moves `$LATEST`.** D-100's convergence gate catches a stale build, but a failed release leaves `$LATEST` broken and there is nothing to roll back to. That is the remaining half of "no downtime".
+
+**Decision 2 — publish a version, move an alias, fail before the shift if the build cannot serve.** When the repository variable `API_ALIAS` is set (e.g. `live`), the deploy publishes the updated `$LATEST` as an immutable version and moves the alias to it — one atomic pointer change, no rebuild to roll back. Without the variable it keeps `$LATEST` and the D-100 gate still waits for the new build to answer. `scripts/create_github_oidc_role.sh` gains exactly the permissions that path needs (`PublishVersion`, `GetAlias`, `CreateAlias`, `UpdateAlias`, on the two functions and their `:*` sub-resources) and prints the new variable. The role's trust policy is unchanged.
+
+**One-time steps the owner must take (not performed here).** Repointing the API Gateway integration at the alias is an infrastructure change, not a code change, so it stays in CloudShell:
+
+```
+aws lambda add-permission --function-name aiforgeiq-api --qualifier live \
+  --statement-id apigw-live --action lambda:InvokeFunction \
+  --principal apigateway.amazonaws.com
+# then: API Gateway → the HTTP API → Integrations → the Lambda integration →
+# URI becomes .../functions/arn:aws:lambda:us-east-2:<account>:function:aiforgeiq-api:live/invocations
+```
+
+Until that repoint, setting `API_ALIAS` publishes versions and moves an alias nothing calls — harmless, but the build still comes from `$LATEST`, which the convergence gate verifies either way.
+
+**Evidence.** `ZIP=/tmp/frontend-out.zip BUILD_SHA=deadbeefcafe bash scripts/build_frontend.sh` → 36 files, `no localhost API base in the export`, `/version.json` = `{"build": "deadbeefcafe", "built_at": "2026-11-29T15:40:41Z"}`, and `grep -rl deadbeefcafe frontend/out` finds the layout chunk (the inlined id) plus `version.json`; `npm run lint` clean; `next build` clean; `bash -n` clean on the three scripts; `deploy.yml` parses with jobs `guard/frontend/lambdas`.
+
+**Not verified here:** the alias path and the edge-convergence loop were not exercised against AWS in this session — they run on the next `Deploy`. The live URL is currently healthy and the export it serves predates `version.json`, so the watcher is inert until that deploy lands.

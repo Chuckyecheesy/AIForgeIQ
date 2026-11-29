@@ -110,7 +110,15 @@ def _verify(token: str) -> TokenClaims:
 def scoped_client():
     from fastapi.testclient import TestClient
 
-    app = create_app(Settings(_env_file=None, tenancy_mode="enforced"))
+    # Enforced mode pairs with a provider (D-100); this fixture replaces the
+    # resolver with a local verifier, so no network is involved.
+    app = create_app(
+        Settings(
+            _env_file=None,
+            tenancy_mode="enforced",
+            supabase_url="https://example.supabase.co",
+        )
+    )
     app.state.principal_resolver = build_resolver(app.state.session_factory, _verify)
     with TestClient(app) as client:
         yield client

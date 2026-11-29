@@ -25,6 +25,7 @@ dependencies = [
     # backend. Neither is imported by the local path until it is used.
     "mangum>=0.19",
     "boto3>=1.35",
+    "langgraph>=1.0",
 ]
 
 [dependency-groups]

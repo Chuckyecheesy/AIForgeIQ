@@ -21,6 +21,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The commit stamped into the package. `/api/health` reports it, and the deploy
+# waits for the edge to serve exactly this build before it calls itself green
+# (D-100) — `update-function-code` returns before every warm container has
+# turned over.
+BUILD_SHA="${BUILD_SHA:-$(git rev-parse HEAD 2>/dev/null || printf 'unknown')}"
+
 PLATFORM="${PLATFORM:-x86_64-manylinux_2_28}"
 PYVER="${PYVER:-3.13}"
 OUT_DIR="${OUT_DIR:-$HOME/Downloads}"
@@ -28,7 +34,7 @@ LIMIT_KB=256000 # 250 MiB in KiB, Lambda's unzipped ceiling
 
 # What each function imports. Extras are named exactly as `pyproject.toml` names
 # them, so the closure pulls psycopg's binary driver and pyjwt's cryptography.
-SEEDS="fastapi sqlalchemy pydantic pydantic-settings httpx python-multipart rank-bm25 psycopg[binary] pyjwt[crypto] mangum boto3 openpyxl alembic"
+SEEDS="fastapi sqlalchemy pydantic pydantic-settings httpx python-multipart rank-bm25 psycopg[binary] pyjwt[crypto] mangum boto3 openpyxl alembic langgraph"
 API_SEEDS="$SEEDS qrcode[pil] webrouter"
 INGEST_SEEDS="$SEEDS" # no QR, no web router: the ingest function parses and indexes
 
@@ -85,7 +91,11 @@ uv pip install --python-platform "$PLATFORM" --python-version "$PYVER" \
 for target in api ingest; do
   tar -cf - --exclude='__pycache__' handler.py backend/__init__.py backend/app \
     | tar -xf - -C "$WORK/$target"
+  # Imported by `backend/app/main.py::_build_sha`; absent locally, where the
+  # value is "local" and no deploy gate is reading it.
+  printf 'BUILD_SHA = "%s"\n' "$BUILD_SHA" > "$WORK/$target/aiforgeiq_build.py"
 done
+printf 'build %s stamped into both packages\n' "$BUILD_SHA"
 
 # 4. Strip metadata and the ONNX layout engine, but never psycopg's metadata
 #    (D-090: without it psycopg reports 0.0.0.0 and SQLAlchemy refuses the DBAPI).
@@ -95,6 +105,14 @@ find "$WORK/api" "$WORK/ingest" -name '*.dist-info' ! -name 'psycopg*' \
 # wheel, so they arrive even with `--no-deps`; this parser uses `pymupdf`
 # directly and loads neither (the layout engine wants ONNX runtime).
 rm -rf "$WORK/ingest/pymupdf/layout" "$WORK/ingest/pymupdf4llm" "$WORK/ingest/pymupdf_layout"
+# `zstandard` is langsmith's trace-compression codec. LangGraph's graph runtime
+# imports nothing from it (measured: the plan/act/report graph compiles and runs
+# with it uninstalled), and it costs 23 MB per package against the same 250 MB
+# ceiling LangGraph just spent 50 MB of (D-100). Pruned, then asserted on Linux:
+# `import langgraph.graph` is exactly what an investigation does.
+for target in api ingest; do
+  rm -rf "$WORK/$target/zstandard" "$WORK/$target/zstandard.py"
+done
 
 for target in api ingest; do
   PYTHONPATH="$WORK/$target" "$PYBIN" -S -c \
@@ -106,6 +124,19 @@ for target in api ingest; do
     [[ -e "$WORK/$target/$needed" ]] \
       || { echo "$needed is missing from the $target package" >&2; exit 1; }
   done
+done
+
+# The pruned codec must stay pruned, and the graph must still import without it.
+# Only on Linux: a workstation build has macOS wheels for pydantic-core and
+# friends, so the same import there fails for a reason that has nothing to do
+# with zstandard.
+for target in api ingest; do
+  [[ ! -e "$WORK/$target/zstandard" ]] \
+    || { echo "zstandard is still in the $target package" >&2; exit 1; }
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    PYTHONPATH="$WORK/$target" "$PYBIN" -S -c 'import langgraph.graph' \
+      || { echo "langgraph does not import without zstandard in $target" >&2; exit 1; }
+  fi
 done
 
 # Packages that must never appear: Chroma (D-088), and pymupdf's layout engine

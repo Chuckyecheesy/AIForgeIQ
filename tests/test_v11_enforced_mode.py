@@ -161,7 +161,17 @@ PUBLIC_ROUTES = {
 
 
 def _enforced_client() -> TestClient:
-    return TestClient(create_app(Settings(_env_file=None, tenancy_mode="enforced")))
+    # A provider URL is part of enforced mode by construction (D-100): the
+    # resolver is installed, and a request without a token is still refused.
+    return TestClient(
+        create_app(
+            Settings(
+                _env_file=None,
+                tenancy_mode="enforced",
+                supabase_url="https://example.supabase.co",
+            )
+        )
+    )
 
 
 def _route_pairs(app) -> set[tuple[str, str]]:
