@@ -1,14 +1,21 @@
 """Alembic environment.
 
-The database is resolved from ``DATABASE_PATH`` through ``backend.app.config``,
-so a migration targets exactly the database the application would open: the
-value from the environment, otherwise ``.env``, otherwise the default. There is
-no URL in ``alembic.ini`` and no credential in the repository.
+The database is resolved from configuration, so a migration targets exactly the
+database the application would open. There is no URL in ``alembic.ini`` and no
+credential in the repository.
 
-``batch_alter_table`` support is enabled for every migration because SQLite
-cannot ``ALTER TABLE`` an existing column; Alembic copies and rebuilds the table
-instead, which is what lets the demo database keep its rows across a schema
-change.
+Resolution order (V1.1b):
+1. ``config.attributes["database_path"]`` — what ``upgrade_to_head`` and the test
+   fixtures pass, so a suite run can never be redirected to a remote database by
+   a developer's ``.env``.
+2. ``config.attributes["database_url"]`` or ``DATABASE_URL`` — the citation for
+   a deploy that migrates Postgres.
+3. ``Settings`` — ``DATABASE_URL`` from ``.env`` when set, else ``DATABASE_PATH``.
+
+``batch_alter_table`` support is enabled only for SQLite: SQLite cannot
+``ALTER TABLE`` an existing column, so Alembic copies and rebuilds the table
+instead. Postgres does not need it, and batch mode there would rewrite tables
+rather than alter them.
 """
 
 from __future__ import annotations
@@ -32,10 +39,8 @@ config = context.config
 target_metadata = Base.metadata
 
 
-def database_url() -> str:
-    """The same resolution order the app uses: env var, then .env, then default."""
-    explicit = config.attributes.get("database_path")
-    path = Path(explicit) if explicit else Path(Settings().database_path)
+def _sqlite_url(path_value) -> str:
+    path = Path(path_value)
     if not path.is_absolute():
         # A relative DATABASE_PATH means "relative to the repository root", which
         # is where the app runs; resolving it here keeps `alembic` from creating
@@ -45,26 +50,41 @@ def database_url() -> str:
     return f"sqlite:///{path}"
 
 
+def database_url() -> str:
+    explicit_path = config.attributes.get("database_path")
+    if explicit_path:
+        return _sqlite_url(explicit_path)
+    explicit_url = config.attributes.get("database_url")
+    settings = Settings()
+    if explicit_url:
+        return str(explicit_url)
+    if settings.database_url:
+        return settings.database_url
+    return _sqlite_url(settings.database_path)
+
+
 def run_migrations_offline() -> None:
+    url = database_url()
     context.configure(
-        url=database_url(),
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=True,
+        render_as_batch=url.startswith("sqlite"),
     )
     with context.begin_transaction():
         context.run_migrations()
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(database_url())
+    url = database_url()
+    engine = create_engine(url)
     try:
         with engine.connect() as connection:
             context.configure(
                 connection=connection,
                 target_metadata=target_metadata,
-                render_as_batch=True,
+                render_as_batch=url.startswith("sqlite"),
             )
             with context.begin_transaction():
                 context.run_migrations()

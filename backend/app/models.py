@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Integer,
@@ -41,6 +42,38 @@ class User(Base):
     )
     name: Mapped[str | None] = mapped_column(String, nullable=True)
     role: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class Membership(Base):
+    """An authenticated user's tenant and role (V1.1b, D-068).
+
+    ``user_subject`` is the provider's ``sub`` claim — an opaque identifier, not
+    an email, because emails change. Roles live here rather than in the token so
+    a provider-side group is never an authorization decision (AT-017).
+
+    ``users`` above is the unused V0 placeholder; this table is the V1 source of
+    truth until a later revision retires it.
+    """
+
+    __tablename__ = "memberships"
+    __table_args__ = (
+        UniqueConstraint("user_subject", name="uq_memberships_user_subject"),
+        CheckConstraint(
+            "role in ('manufacturer-admin', 'reviewer', 'read-only')",
+            name="ck_memberships_role",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_subject: Mapped[str] = mapped_column(String(64), nullable=False)
+    manufacturer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("manufacturers.id"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

@@ -6,6 +6,7 @@ import sqlalchemy.exc
 EXPECTED_TABLES = {
     "manufacturers",
     "users",
+    "memberships",
     "products",
     "documents",
     "document_versions",
@@ -26,6 +27,14 @@ EXPECTED_TABLES = {
 }
 
 EXPECTED_COLUMNS = {
+    "memberships": {
+        "id",
+        "user_subject",
+        "manufacturer_id",
+        "role",
+        "email",
+        "created_at",
+    },
     "research_runs": {
         "id",
         "product_id",

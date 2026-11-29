@@ -27,7 +27,7 @@ PRODUCT_NAME = "TIG-welded aluminium sensor bracket"
 def run_seed(settings=None):
     settings = settings or Settings()
     upgrade_to_head(settings.database_path)
-    engine = make_engine(settings.database_path)
+    engine = make_engine(settings.database_path, database_url=settings.database_url)
 
     with Session(engine) as session:
         manufacturer = session.scalars(select(Manufacturer)).first()

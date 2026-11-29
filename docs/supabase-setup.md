@@ -128,8 +128,7 @@ it removes a long-lived secret and gives zero-downtime rotation.
 
 ## 6. What the repository must change before it can use this
 
-Supabase alone is not enough: the app is SQLite-only today. These are V1.1b changes, listed so the
-setup has a visible finish line.
+Supabase alone is not enough while the app defaults to SQLite. These are the V1.1b changes, listed so the setup has a visible finish line. **Status after D-072:** items 1–6 have landed on `v1.1b-supabase-auth`; items 7–8 are open.
 
 1. **`DATABASE_URL` setting.** `backend/app/config.py` gains an optional URL; `backend/app/db.py`
    stops hardcoding `sqlite:///` and builds the engine from whichever is set, keeping
