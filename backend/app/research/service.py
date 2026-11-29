@@ -468,6 +468,13 @@ class WebResearchService:
             "requested_provider": run.requested_provider,
             "retrieved_at": retrieved_at,
             "sources": sources,
+            # The documented envelope, present on every result: a degraded run
+            # says "nothing was fetched/created" with empty lists and zero
+            # counts rather than by omitting the keys (D-047).
+            "failures": [],
+            "skipped": [],
+            "created_documents": int(run.created_documents or 0),
+            "reused_documents": 0,
         }
 
 

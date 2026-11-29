@@ -91,16 +91,21 @@ def run_research(request: Request, payload: ResearchRequest):
         payload.provider or settings.web_research_provider or "auto"
     ).strip().lower()
     allowed = set(service.backends)
-    if allowed and provider not in allowed:
-        return JSONResponse(
-            {
-                "detail": (
-                    f"unsupported research provider '{provider}'; "
-                    f"choose one of {sorted(allowed)}"
-                )
-            },
-            status_code=400,
+    # "auto" is WebRouter's own order, not a pin: it is always a valid request
+    # (and the only route to the keyless tiers). A *named* backend must be one
+    # this deployment can serve on both legs — under the off profile the set is
+    # empty, so every named pin is refused here instead of being written into an
+    # audit row as a provider that cannot exist (D-047).
+    if provider != "auto" and provider not in allowed:
+        detail = (
+            f"unsupported research provider '{provider}'; choose one of {sorted(allowed)}"
+            if allowed
+            else (
+                f"unsupported research provider '{provider}'; web research is off "
+                "(WEB_RESEARCH_PROFILE=off), so no backend can be pinned"
+            )
         )
+        return JSONResponse({"detail": detail}, status_code=400)
     db: Session = request.app.state.session_factory()
     try:
         try:
@@ -167,7 +172,15 @@ def list_research_runs(
             {
                 "runs": [_run_payload(run) for run in runs],
                 "topics": list(TOPICS),
-                "profile": request.app.state.settings.web_research_profile,
+                # The *active* profile, not the configured one: a webrouter
+                # deployment whose package is missing runs on the off provider,
+                # and the panel must not claim a live profile that is not live
+                # (D-047). ``run.profile`` already reports the same value.
+                "profile": getattr(
+                    request.app.state.web_research.provider,
+                    "name",
+                    request.app.state.settings.web_research_profile,
+                ),
                 "provider": request.app.state.settings.web_research_provider,
                 "backends": list(request.app.state.web_research.backends),
                 "fields": sorted(review.FIELD_BLOCKS),

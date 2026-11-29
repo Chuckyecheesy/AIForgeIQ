@@ -604,3 +604,18 @@ The card labels use the same humanised field names as the value rows, with acron
 **Checks (2026-11-29):** `cd frontend && npm run lint` → clean; `npm run build` → clean (7 routes, `/evidence` 8.57 kB). The endpoint the button calls is covered by the existing publish suite (`test_p4_*` / AT-013: gate refusal, v1 snapshot, re-publish v2 behind the same `public_id`). Backend unchanged, so `uv run pytest -q` stays at **227 passed**. Not checked: the button was not clicked in a browser.
 
 **Known limitation:** there is still no screen control for upload or manual claim entry, so the browser-only workflow gate in `specs/testing-and-acceptance.md` (P6) is not yet met end to end; that is the next slice, not part of this one.
+
+## D-047 — The research contract matches the code, pin for pin
+
+**Date:** 2026-11-29. **Fixes:** three deviations found by reviewing the research layer against `specs/web-research.md` and `specs/api-specification.md`. No change to the evidence or approval boundary.
+
+**Found:** (a) D-028's "a pin outside the selectable set is `400` before any call is made" did not hold under `WEB_RESEARCH_PROFILE=off`: the guard was `if allowed and …`, so an empty set skipped validation, and `POST /api/research {"provider": "not-a-backend"}` answered `200 provider_off` while writing `requested_provider: "not-a-backend"` to the audit row — a backend that cannot exist. (b) The API spec promises `failures`, `skipped`, `created_documents` and `reused_documents` on every result, but `provider_off` and `no_results` omitted all four (`provider_error` omitted two), leaving the UI's guards as the only thing between the contract and an `undefined`. (c) `GET /api/research` reported `settings.web_research_profile`, so a `webrouter` deployment whose package is missing said `webrouter` while every run row truthfully said `off`.
+
+**Decision:**
+1. **`auto` is not a pin.** It is WebRouter's own order and the only route to the keyless tiers, so it stays valid everywhere; any *named* provider must be in the selectable set, including when that set is empty. Under `off` the refusal says so — "web research is off (WEB_RESEARCH_PROFILE=off), so no backend can be pinned" — instead of offering an empty list to choose from.
+2. **One envelope.** `WebResearchService._payload` emits `failures`, `skipped`, `created_documents` and `reused_documents` always; the success path overrides them with what the run produced, so a degraded result says "nothing fetched, nothing created" explicitly rather than by omission.
+3. **The listing reports what is running.** `profile` comes from the resolved provider (`request.app.state.web_research.provider.name`), matching `research_runs.profile`; the default `provider` still reports the configured pin, which is what a run will genuinely ask for.
+
+**Checks (2026-11-29):** `cd backend && uv run pytest ../tests/test_web_research.py -q` → **29 passed** (three new: `test_off_profile_rejects_a_named_pin_before_any_call`, `test_degraded_run_keeps_the_documented_envelope`, `test_listing_reports_the_active_profile_when_webrouter_degrades`); `uv run pytest -q` → **233 passed**; `uv run ruff check .` → clean. Earlier live probe of the same request returned `200` with `requested_provider: "not-a-backend"`; after the fix it returns `400`, and a provider-less run still returns `provider_off` with the full envelope.
+
+**Left alone (recorded, not contract-breaking):** `web-research.md` says `mime_type = text/markdown` while the code writes `text/<content_format>`; `docs/demo-runbook.md` has no research act; the source card shows evidence ids only inside the passage picker.

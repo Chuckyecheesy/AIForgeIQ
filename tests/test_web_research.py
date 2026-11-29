@@ -983,3 +983,58 @@ def test_gate_report_counts_uncited_assertions_separately_from_internal_evidence
             f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
         )
         assert published.status_code == 201, published.text
+
+
+def test_off_profile_rejects_a_named_pin_before_any_call():
+    # D-047: the off profile has no selectable backends, so a named pin used to
+    # be accepted and recorded as ``requested_provider`` even though nothing
+    # could serve it. "auto" stays valid — it is the no-pin route, not a backend.
+    app = create_app(Settings(_env_file=None, web_research_profile="off"))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/research", json={"query": "CBAM aluminium", "provider": "nimble"}
+        )
+        assert response.status_code == 400
+        assert "WEB_RESEARCH_PROFILE=off" in response.json()["detail"]
+        assert client.get("/api/research").json()["runs"] == []
+
+        accepted = client.post("/api/research", json={"query": "CBAM aluminium"})
+        assert accepted.status_code == 200
+        assert accepted.json()["result"] == "provider_off"
+
+
+def test_degraded_run_keeps_the_documented_envelope():
+    # D-047: every result carries sources/failures/skipped and both counts, so a
+    # client that trusts the documented envelope never reads ``undefined``.
+    keys = ("sources", "failures", "skipped", "created_documents", "reused_documents")
+    app = create_app(Settings(_env_file=None, web_research_profile="off"))
+    with TestClient(app) as client:
+        off = client.post("/api/research", json={"query": "DPP requirements"}).json()
+        assert off["result"] == "provider_off"
+        assert all(key in off for key in keys), off
+        assert off["failures"] == [] and off["skipped"] == []
+        assert off["created_documents"] == 0 and off["reused_documents"] == 0
+
+    empty = _app_with(FakeProvider(hits=[]))
+    with TestClient(empty) as client:
+        none = client.post("/api/research", json={"query": "nothing matches"}).json()
+        assert none["result"] == "no_results"
+        assert all(key in none for key in keys), none
+
+
+def test_listing_reports_the_active_profile_when_webrouter_degrades(monkeypatch):
+    # D-047: WEB_RESEARCH_PROFILE=webrouter can legitimately resolve to the off
+    # provider (package missing / router unbuildable). The listing must report
+    # what is actually running instead of contradicting the run rows.
+    monkeypatch.setattr(
+        "backend.app.main.get_web_research_provider",
+        lambda settings: OffWebResearchProvider(),
+    )
+    app = create_app(Settings(_env_file=None, web_research_profile="webrouter"))
+    with TestClient(app) as client:
+        listing = client.get("/api/research").json()
+        assert listing["profile"] == "off"
+        body = client.post("/api/research", json={"query": "CBAM"}).json()
+        assert body["profile"] == "off"
+        assert body["result"] == "provider_off"
+        assert client.get("/api/research").json()["runs"][0]["profile"] == "off"
