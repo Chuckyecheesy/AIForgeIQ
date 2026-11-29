@@ -1,0 +1,357 @@
+"""Seed the configured database with the whole operator story (V1 demo data).
+
+What it produces, for the seeded manufacturer and its AMB-230 product:
+
+* the seven-document corpus ingested through the real upload/ingest path, plus
+  the parked noise file, so the Knowledge Workspace has documents, evidence
+  units and claims;
+* the deterministic reconciliation conflicts (net mass, cast origin) and the
+  human approval of one claim per passport block;
+* the purchase line items and the deterministic calculations (carbon per part,
+  material cost, sourcing share);
+* a published passport version with its stable public_id — the buyer surface;
+* a second version of the product spec sheet, which opens a change event for the
+  Change Impact Center;
+* one external research run, so the External Research surface has a run and its
+  evidence (it degrades to ``provider_off`` when no provider answers).
+
+Why TestClient: the data must arrive through the API, so every row keeps the
+provenance a real upload/approval has. The app instance runs in demo tenancy (no
+provider) because this is local seeding, not a tenant request; the rows still
+carry the seeded manufacturer, so a signed-in operator of that tenant sees them.
+
+Re-runnable: an upload whose bytes are already stored answers
+``already_ingested`` and is skipped, approvals and the conflict resolution are
+guarded by their current state, and the change-event upload is skipped once its
+bytes exist. Publishing again creates a new passport version, which is a
+legitimate repeat.
+
+    uv run --project backend python scripts/seed_demo_data.py
+
+``SEED_LLM_PROFILE`` overrides the extraction profile; the default is ``mock``
+so seeding costs nothing and is deterministic.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+CORPUS = REPO_ROOT / "Avonbrook"
+TERMINAL = {"complete", "failed", "unparseable", "parked"}
+
+DOCUMENTS = [
+    "04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf",
+    "04_Engineering/Drawings/AMB-230-D01_RevA.pdf",
+    "04_Engineering/BOMs/AMB_Series_Engineering_BOMs_2026.xlsx",
+    "03_Purchasing/Alumarel_FR/Fiche_technique_6061-T6_rev2025.pdf",
+    "03_Purchasing/Alumarel_FR/Certificat_usine_CU-25-0187.pdf",
+    "05_Trade/EU_DPP/DPP_Data_Draft_AMB-230_Paul.xlsx",
+    "04_Engineering/Specs/AMB_Series_Product_Overview.pdf",
+]
+NOISE = "99_Misc/Fantasy_Hockey_Pool_2025-26.xlsx"
+REVISION = "04_Engineering/Specs/AMB-230_Product_Spec_Sheet.pdf"
+
+
+def text(value) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def wait_for_ingestion(client, version_ids: list[int], timeout: float = 240.0) -> dict:
+    deadline = time.monotonic() + timeout
+    pending = set(version_ids)
+    statuses: dict[int, str] = {}
+    while pending and time.monotonic() < deadline:
+        documents = client.get("/api/documents").json()["documents"]
+        statuses = {
+            version["id"]: version["ingest_status"]
+            for document in documents
+            for version in document["versions"]
+        }
+        pending = {vid for vid in pending if statuses.get(vid) not in TERMINAL}
+        if pending:
+            time.sleep(0.1)
+    return statuses
+
+
+def upload(client, relative: str, product_id: int, payload: bytes | None = None, filename: str | None = None):
+    path = CORPUS / relative
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": (filename or path.name, payload if payload is not None else path.read_bytes())},
+        data={"product_id": str(product_id)},
+    )
+    return response
+
+
+def claims(client, product_id: int) -> list[dict]:
+    return client.get(f"/api/products/{product_id}/claims").json()["claims"]
+
+
+def pick(claim_list, field_key: str, needle: str | None = None) -> dict | None:
+    for claim in claim_list:
+        if claim["field_key"] != field_key:
+            continue
+        if needle is not None and needle.lower() not in text(claim["value"]).lower():
+            continue
+        return claim
+    return None
+
+
+def approve(client, claim: dict | None) -> bool:
+    if claim is None or claim["status"] == "verified":
+        return False
+    response = client.post(f"/api/claims/{claim['id']}/approve", json={"actor": "operator"})
+    if response.status_code != 200:
+        raise RuntimeError(f"approve #{claim['id']} failed: {response.status_code} {response.text}")
+    return True
+
+
+def open_conflict(session_factory, product_id: int, field_key: str):
+    from sqlalchemy import select
+
+    from backend.app.models import ClaimConflict
+
+    with session_factory() as session:
+        return session.scalars(
+            select(ClaimConflict)
+            .where(
+                ClaimConflict.product_id == product_id,
+                ClaimConflict.field_key == field_key,
+                ClaimConflict.resolved_at.is_(None),
+            )
+            .order_by(ClaimConflict.id)
+        ).first()
+
+
+def seed_documents(client, product_id: int) -> None:
+    print("== documents and evidence ==")
+    version_ids: list[int] = []
+    for relative in DOCUMENTS:
+        response = upload(client, relative, product_id)
+        if response.status_code == 201:
+            version_ids.append(response.json()["version_id"])
+            print(f"   uploaded {Path(relative).name} -> version {version_ids[-1]}")
+        elif response.status_code == 200 and response.json().get("result") == "already_ingested":
+            print(f"   already ingested: {Path(relative).name}")
+        else:
+            raise RuntimeError(f"upload {relative}: {response.status_code} {response.text}")
+
+    noise = upload(client, NOISE, product_id)
+    if noise.status_code == 201:
+        version_ids.append(noise.json()["version_id"])
+
+    client.post(f"/api/products/{product_id}/process")
+    statuses = wait_for_ingestion(client, version_ids)
+    done = sum(1 for value in statuses.values() if value == "complete")
+    print(f"   ingestion finished: {done} complete, statuses={statuses}")
+
+
+def seed_review(client, product_id: int) -> None:
+    print("== review: approvals, conflict, calculations ==")
+    listing = claims(client, product_id)
+    print(f"   claims extracted: {len(listing)}")
+
+    approved = 0
+    for field in ("product_name", "country_of_manufacture", "recycled_content"):
+        approved += approve(client, pick(listing, field))
+    materials = pick(listing, "main_materials", "6061-T6") or pick(listing, "main_materials")
+    carbon = pick(listing, "carbon_footprint_per_kg", "2.1")
+    approved += approve(client, materials)
+    approved += approve(client, carbon)
+    print(f"   claims approved this run: {approved}")
+
+    session_factory = client.app.state.session_factory
+    conflict = open_conflict(session_factory, product_id, "net_mass_kg")
+    if conflict is not None and conflict.claim_ids:
+        heavy = pick(listing, "net_mass_kg", "1.42")
+        light = pick(listing, "net_mass_kg", "1.24")
+        if heavy and light:
+            resolved = client.post(
+                f"/api/claim-conflicts/{conflict.id}/resolve",
+                json={
+                    "approved_claim_id": heavy["id"],
+                    "rejected_claim_ids": [light["id"]],
+                    "operator_reason": "spec sheet p.1 states 1.42 kg; the draft is superseded",
+                    "actor": "operator",
+                },
+            )
+            print(f"   mass conflict resolved: {resolved.status_code}")
+    else:
+        print("   mass conflict already resolved")
+
+    if pick(listing, "material_name") is None:
+        for field, value in [
+            ("material_name", "6061-T6 angle"),
+            ("material_quantity", 120),
+            ("material_unit_price", 10),
+            ("material_currency", "USD"),
+            ("material_country", "Canada"),
+        ]:
+            response = client.post(
+                "/api/claims",
+                json={
+                    "product_id": product_id,
+                    "field_key": field,
+                    "value": value,
+                    "evidence_scope": "product_level",
+                },
+            )
+            if response.status_code != 201:
+                raise RuntimeError(f"manual {field}: {response.status_code} {response.text}")
+        print("   purchase line items entered")
+
+    recalculated = client.post(f"/api/products/{product_id}/recalculate")
+    rows = client.get(f"/api/calculations?product_id={product_id}").json()["calculations"]
+    approved_calcs = [row for row in rows if row["status"] == "approved"]
+    print(f"   recalculate: {recalculated.status_code}, approved calculations: {len(approved_calcs)}")
+
+
+def seed_passport(client, product_id: int) -> dict | None:
+    print("== passport ==")
+    response = client.post(
+        f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
+    )
+    if response.status_code != 201:
+        print(f"   publish refused: {response.status_code} {response.text[:300]}")
+        return None
+    payload = response.json()["payload"]
+    public_id = payload["public_id"]
+    public = client.get(f"/api/passport/{public_id}")
+    print(
+        f"   published v{response.json()['version_no']} · public_id {public_id} · "
+        f"buyer projection {public.status_code} · /passport/{public_id}"
+    )
+    return payload
+
+
+def seed_change_event(client, product_id: int) -> None:
+    print("== change impact ==")
+    documents = client.get("/api/documents").json()["documents"]
+    target = next(
+        (doc for doc in documents if doc["title"] == "AMB-230_Product_Spec_Sheet"), None
+    )
+    if target is None:
+        print("   spec sheet not ingested, skipping")
+        return
+    if len(target["versions"]) > 1:
+        print("   a revised version already exists")
+        return
+    path = CORPUS / REVISION
+    # Same logical document, different bytes: one appended PDF comment line is
+    # enough to make a new immutable version without changing the content.
+    revised = path.read_bytes() + b"\n% revised for change-impact seeding\n"
+    response = upload(client, REVISION, product_id, payload=revised)
+    if response.status_code == 200 and response.json().get("result") == "already_ingested":
+        print("   revision already ingested")
+        return
+    if response.status_code == 200 and response.json().get("result") == "needs_confirmation":
+        matched = next(
+            (
+                entry
+                for entry in response.json()["matched_documents"]
+                if entry["document_id"] == target["id"]
+            ),
+            None,
+        )
+        if matched is None:
+            print("   no matching document for the revision, skipping")
+            return
+        confirmed = client.post(
+            "/api/documents/upload",
+            files={"file": (path.name, revised)},
+            data={
+                "product_id": str(product_id),
+                "same_logical_document_id": str(matched["document_id"]),
+                "confirm_as_new_version": "true",
+            },
+        )
+        if confirmed.status_code != 201:
+            print(f"   revision refused: {confirmed.status_code} {confirmed.text[:200]}")
+            return
+        version_id = confirmed.json()["version_id"]
+        # An upload only queues a version; the drain endpoint is what ingests
+        # it (the same contract the operator surface uses).
+        client.post(f"/api/products/{product_id}/process")
+        wait_for_ingestion(client, [version_id])
+        events = client.get(f"/api/change-events?product_id={product_id}").json()["change_events"]
+        latest = events[0] if events else None
+        print(
+            f"   version {version_id} stored · change event "
+            f"#{latest['id'] if latest else '?'} ({latest['status'] if latest else 'none'})"
+        )
+    else:
+        print(f"   revision upload answered {response.status_code}: {response.text[:200]}")
+
+
+def seed_research(client, product_id: int) -> None:
+    print("== external research ==")
+    response = client.post(
+        "/api/research",
+        json={
+            "query": "6061-T6 aluminium recycled content declaration origin France",
+            "product_id": product_id,
+            "topic": "origin",
+            "max_results": 3,
+            "provider": "auto",
+        },
+    )
+    if response.status_code != 200:
+        print(f"   research refused: {response.status_code} {response.text[:300]}")
+        return
+    body = response.json()
+    created = body.get("created_documents") or 0
+    reused = body.get("reused_documents") or 0
+    print(
+        f"   run #{body.get('research_run_id')} · result {body.get('result')} · "
+        f"sources {len(body.get('sources') or [])} · new documents {created} · reused {reused}"
+    )
+
+
+def main() -> int:
+    from fastapi.testclient import TestClient
+
+    from backend.app.config import Settings
+    from backend.app.main import create_app
+    from backend.seed import run_seed
+
+    settings = Settings().model_copy(
+        update={
+            # Seeding runs as the demo principal: these rows are data, not a
+            # tenant request, and they still carry the seeded manufacturer.
+            "tenancy_mode": "demo",
+            "supabase_url": None,
+            "llm_profile": os.environ.get("SEED_LLM_PROFILE", "mock"),
+        }
+    )
+    print(f"seeding database: {settings.database_url}")
+    run_seed(settings)
+
+    with TestClient(create_app(settings)) as client:
+        product_id = client.get("/api/products/1").json()["id"]
+        seed_documents(client, product_id)
+        seed_review(client, product_id)
+        payload = seed_passport(client, product_id)
+        seed_change_event(client, product_id)
+        seed_research(client, product_id)
+
+        documents = client.get("/api/documents").json()["documents"]
+        listing = claims(client, product_id)
+        print()
+        print("== seeded state ==")
+        print(f"   documents: {len(documents)}")
+        print(f"   versions:  {sum(len(doc['versions']) for doc in documents)}")
+        print(f"   claims:    {len(listing)}")
+        if payload:
+            print(f"   passport:  /passport/{payload['public_id']}")
+            print(f"   buyer URL: {settings.public_base_url}/passport/{payload['public_id']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

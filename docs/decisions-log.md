@@ -1148,3 +1148,19 @@ Rows written before this decision keep their old keys: `storage_key` is an opaqu
 **Configuration (names only in `frontend/.env.example`):** `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_API_BASE`, `NEXT_PUBLIC_PRODUCT_ID` (demo fallback). Values go in `frontend/.env.local` — gitignored by `.env*.local` — and, because `NEXT_PUBLIC_*` is inlined, in the build environment of any static export. The backend side must be configured too: `SUPABASE_URL` plus `TENANCY_MODE=enforced` (D-077 refuses the combination of a provider and demo tenancy), and each user needs a `memberships` row.
 
 **Evidence:** `npm run lint` clean; `npm run build` compiles (7 routes, `/passport/[public_id]` still dynamic); `npm run e2e` → **10 passed, 1 skipped** with no Supabase configured, which is the demo path staying intact. **Not verified:** an actual sign-in against the live project — there is no publishable key in this workspace and no seeded membership, so the form and the bearer round-trip are compiled and unit-shaped but not exercised end to end. Seeding one manufacturer user and pasting the key is the remaining evidence step.
+
+## D-079 — Demo data is seeded through the API, never written as rows
+
+**Date:** 2026-11-29. Standing up the Postgres project left the tenant with a product and nothing else, so every operator surface was empty. The data that makes the story work — evidence units, claims, conflicts, calculations, a published passport — cannot be hand-written: a fabricated claim or evidence passage would break policy 6 (provenance), and the reconciliation, publish gate and calculation engine only produce their rows by running.
+
+**Design:** `scripts/seed_demo_data.py` drives the app's own HTTP surface through `TestClient`, in one process, against the configured `DATABASE_URL`:
+
+1. `run_seed` creates the manufacturer and product if they are missing (the same seed the demo uses).
+2. The seven-document Avonbrook corpus and the parked noise file are uploaded through `POST /api/documents/upload`, drained with `POST /api/products/{id}/process`, and the versions are waited on.
+3. The review acts are the demo's: approve one claim per passport block, resolve the net-mass conflict to the spec-sheet value, enter the purchase line items, recalculate.
+4. Publish, then store a second version of the spec sheet (same logical document, one appended PDF comment so the bytes differ) — which is what opens the change event the Change Impact Center shows.
+5. Run one external research query so that surface has a run and its evidence, degrading to `provider_off` if nothing answers.
+
+The app instance runs with `tenancy_mode=demo` and no provider: seeding is local data work, not a tenant request, and every row still carries the seeded manufacturer, so a signed-in operator of that tenant sees it. `SEED_LLM_PROFILE` defaults to `mock`, keeping seeding free and deterministic. Re-running is safe: already-stored bytes answer `already_ingested`, approvals and the conflict resolution are guarded by their current state, and the revision is skipped once a second version exists. An upload only queues a version, so both the corpus and the revision are drained explicitly.
+
+**Evidence:** the script ran against the live project and produced 8 documents (7 corpus + the parked noise file), 9 versions, 536 evidence units, 57 claims, the two deterministic conflicts, 3 approved calculations, one change event and one published passport version. The external research step was not completed: the seeding run was stopped at the owner's request while the provider call was in flight.
