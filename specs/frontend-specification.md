@@ -167,6 +167,7 @@ The stable `public_id` in the middle is the point of the story: printed QR codes
 - **Without one**, every operator route renders as it does in V0: no provider, no network, one demo tenant. This is what the E2E suite exercises.
 - The browser holds the Supabase session only. Sign-in is a client-side call; the access token is attached as `Authorization: Bearer …` to every `/api` request from one place (`lib/api.ts`), and the tenant and role are resolved server-side from `memberships`. The UI never picks a tenant, and hiding a control is never the control.
 - **Product:** the active product is a stored choice, seeded from the dashboard's product list (first product of the tenant when nothing valid is stored, cleared on sign-in). A tenant with more than one product gets a selector on the workspace; every other surface follows the selection. `NEXT_PUBLIC_PRODUCT_ID` is a fallback for the demo surface only, never the identity of the tenant's product.
+- **Empty tenant:** a tenant whose product list is empty shows an explicit state ("This manufacturer has no product yet") in place of the product card, upload panel, processing strip and ask box — never an indefinite "Loading the product summary…". The state is about the data being absent, not the request being slow: a dashboard that is still loading keeps the loading copy.
 - An auth-refused request surfaces the API's message; there is no silent fallback to demo data when a provider is configured.
 
 ## API mapping
