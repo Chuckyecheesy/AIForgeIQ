@@ -7,7 +7,7 @@
 - **extracted** — created by the ingestion graph (LLM structured output, scope-tagged, evidence-linked) or by manual entry (origin=`manual`).
 - **needs_review** — automatic entry/return on: insufficient evidence support; conflict with another claim; applicability **mismatch** (supplier-typical justification for a product-level slot; supplier-lot beyond scope of the product's order); weak evidence (informal HS notes vs formal source); operator edit; deterministic change-event flip (from `verified`); draft-[TBD]/gap signals.
 - **verified** — **only** by human action `POST /api/claims/{id}/approve` (against the *specific* document_version a claim was extracted from or entered against). This is the only path; no LLM, agent, or tool call has it (tested — AT-016).
-- **rejected** — only by human action, with a required reason; the claim + reason stay in history.
+- **rejected** — only by human action, with a required reason. A rejected claim **leaves the operator working set**: the claims list hides it (readable with `status=rejected` for the audit trail), and approve/edit/override/request-evidence/defer all return `409` — it can never be revived. It is never published, the claim + reason stay in history, and a replacement is a new claim.
 
 All transitions append to `claim_status_history` (append-only: claim_id, from, to, reason{code, change_event_id?, operator_reason?}, at). Statuses are never overwritten silently; decisions are never destroyed.
 
@@ -18,8 +18,8 @@ Deterministic services own approvals, transitions, versioning, completeness, pub
 ## Operator action semantics
 
 - **Approve** — verify claim against its evidence links (Review UI shows verbatim passage + provenance). Recorder: operator marker + timestamp + source version.
-- **Reject** — reason required (stored, displayed in audit/trace).
-- **Edit** — writes a NEW amended value on the claim with `edited_by_operator=true`; the original extracted value, evidence links, and prior decisions remain; claim returns to `needs_review` and requires one explicit Approve to become `verified` — LLM output is never mistaken for an operator edit.
+- **Reject** — reason required (stored, displayed in audit/trace); the claim leaves the working set and is final for that claim.
+- **Edit** — writes a NEW amended value on the claim with `edited_by_operator=true`; the original extracted value, evidence links, and prior decisions remain; claim returns to `needs_review` and requires one explicit Approve to become `verified` — LLM output is never mistaken for an operator edit. Edit is always available and also amends `evidence_scope` and **adds** evidence links (`evidence_ids`) — the passage the operator found by hand when none was extracted. Links are only added, never removed.
 - **Manual entry** (degraded-mode path, origin=`manual`) — form picks `field_key`, value, scope tag; optional link to an uploaded `document_version` evidence unit via locator picker. Enters as `needs_review`.
 - **Conflict resolution** — with competing claims for one `field_key`, the operator approves one and rejects the others (reason required); resolution recorded on `claim_conflicts`. `supplier_lot` claims are never conflict-comparable: a per-lot table describes different batches of one field, so its rows stay separate claims and the applicability question belongs to the change-impact report. A disagreement between **different documents** may additionally open a cross-document change event (D-048); resolving the conflict by hand does not retroactively create one, and opening one does not resolve a conflict by itself; and a `basis="none"` cross-document event is closed by its own acknowledgement route, never by requiring a conflict row (D-048 addendum).
 
@@ -56,7 +56,7 @@ New confirmed version → agent investigates → impact report → deterministic
 Every flagged discrepancy offers five actions, each writing an append-only `approval_records` audit row (activity, actor, human_name, decision, previous/proposed/final value, reason, evidence_ids, calculation_ids, claim_id):
 
 - **accept** — approve the proposed claim (existing approve path) and accept a provisional calculation.
-- **override** — replace with a manually entered value and verify in one act (previous/proposed/final recorded). It is **not** how another document's value is adopted (D-048 addendum): it edits the value in place and keeps the claim's `source_document_version_id`, so the new number would carry the old document's provenance. Adopting a source's value is `accept` on that source's claim.
+- **override** — replace with a manually entered value and verify in one act (previous/proposed/final recorded). **Only offered when a document conflict exists** — an open `claim_conflicts` group containing the claim, or an unresolved `cross_document` change event for the same product and field — otherwise `409`; an ordinary correction is an **Edit**. It is **not** how another document's value is adopted (D-048 addendum): it edits the value in place and keeps the claim's `source_document_version_id`, so the new number would carry the old document's provenance. Adopting a source's value is `accept` on that source's claim.
 - **reject** — reject with a required reason; retained in history.
 - **request_evidence** — claim stays `needs_review` with a `needs_evidence` flag; never verified.
 - **defer** — claim stays `needs_review`; decision deferred with an audit row.
@@ -70,6 +70,8 @@ Each public field carries a `disclosure_classes` value ∈ `verified | supplier-
 ## Calculation approval (D-026)
 
 A calculation whose inputs are all verified and whose validation passes is auto-approved (`approved_by=system:deterministic`); otherwise it is `provisional`/`conflict` and needs a human `accept` via `POST /api/calculations/{id}/approve`. The passport reads only `approved` calculations, so the latest calculation is never confused with the latest approved one.
+
+Every human decision that can un-verify an input recalculates: approve, reject, **edit of a verified claim**, and **withdrawing an evidence support**. When a calculation can no longer be derived (an input is no longer `verified`), its `approved` row is stamped `superseded` and nothing is approved in its place — a derived number never outlives the evidence it rests on.
 
 ## Public projection (allow-list)
 

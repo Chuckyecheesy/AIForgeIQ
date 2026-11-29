@@ -36,6 +36,8 @@ export type Claim = {
     to_status: string;
     at: string | null;
   } | null;
+  /** Override is offered only for a real document conflict (D-053). */
+  override_allowed?: boolean;
   edited_by_operator: boolean;
   extraction_meta: Record<string, unknown>;
   source_document_version_id: number | null;

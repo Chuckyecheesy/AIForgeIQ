@@ -168,7 +168,9 @@ def assess_new_claim(
         .where(
             Claim.product_id == new_claim.product_id,
             Claim.field_key == new_claim.field_key,
-            Claim.status.in_(_ACTIVE_STATUSES + ("verified", "rejected")),
+            # A rejected claim has left the working set: it is never the
+            # comparison baseline for a new value.
+            Claim.status.in_(_ACTIVE_STATUSES + ("verified",)),
             Claim.id != new_claim.id,
         )
         .order_by(Claim.id)

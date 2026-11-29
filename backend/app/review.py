@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.models import (
     ApprovalRecord,
+    ChangeEvent,
     Claim,
     ClaimConflict,
     ClaimEvidence,
@@ -183,6 +184,55 @@ def get_claim(session: Session, claim_id: int) -> Claim:
     return claim
 
 
+_REJECTED_CLAIM = "claim no longer exists: it was rejected; enter a new claim"
+
+
+def _live_claim(session: Session, claim_id: int) -> Claim:
+    """A rejected claim has left the working set; no action may revive it.
+
+    Its history and audit rows stay readable, but a rejection is final for that
+    claim: a replacement is a new claim (``specs/claim-lifecycle.md``).
+    """
+    claim = get_claim(session, claim_id)
+    if claim.status == "rejected":
+        raise ReviewError(409, _REJECTED_CLAIM)
+    return claim
+
+
+def has_document_conflict(session: Session, claim: Claim) -> bool:
+    """Whether another source disagrees about this claim's field.
+
+    ``override`` replaces a value and verifies it in one act, so it stays tied to
+    a real disagreement between documents: an open ``claim_conflicts`` group
+    containing the claim, or an unresolved ``cross_document`` change event for
+    the same product and field. An ordinary correction is an edit, which never
+    verifies by itself.
+    """
+    if claim.product_id is None:
+        return False
+    open_conflicts = session.scalars(
+        select(ClaimConflict).where(
+            ClaimConflict.product_id == claim.product_id,
+            ClaimConflict.resolved_at.is_(None),
+        )
+    ).all()
+    for conflict in open_conflicts:
+        if int(claim.id) in {int(item) for item in (conflict.claim_ids or [])}:
+            return True
+    event = session.execute(
+        select(ChangeEvent.id)
+        .join(Document, Document.id == ChangeEvent.document_id)
+        .where(
+            Document.product_id == claim.product_id,
+            ChangeEvent.kind == "cross_document",
+            ChangeEvent.field_key == claim.field_key,
+            ChangeEvent.status != "resolved",
+        )
+        .limit(1)
+    ).first()
+    return event is not None
+
+
 def serialize_claim(session: Session, claim: Claim) -> dict:
     evidence_ids = session.scalars(
         select(ClaimEvidence.evidence_id)
@@ -285,9 +335,7 @@ def approve_claim(
     human_name: str | None = None,
 ) -> Claim:
     operator = ensure_human_actor(actor)
-    claim = get_claim(session, claim_id)
-    if claim.status == "rejected":
-        raise ReviewError(409, "a rejected claim cannot be approved; enter a new claim")
+    claim = _live_claim(session, claim_id)
     previous = claim.value
     if claim.status != "verified":
         _append_history(
@@ -340,7 +388,7 @@ def assess_claim_evidence(
     operator = ensure_human_actor(actor)
     if assessment not in EVIDENCE_ASSESSMENTS:
         raise ReviewError(422, f"unknown assessment: {assessment!r}")
-    claim = get_claim(session, claim_id)
+    claim = _live_claim(session, claim_id)
     link = session.scalars(
         select(ClaimEvidence).where(
             ClaimEvidence.claim_id == claim_id,
@@ -363,7 +411,8 @@ def assess_claim_evidence(
         "operator": operator,
         "operator_reason": note or None,
     }
-    if assessment != "supports" and claim.status == "verified":
+    withdrawn = assessment != "supports" and claim.status == "verified"
+    if withdrawn:
         _append_history(
             session,
             claim,
@@ -394,6 +443,11 @@ def assess_claim_evidence(
         claim_id=claim.id,
     )
     session.commit()
+    if withdrawn:
+        # The claim stopped being verified, so a value derived from it can no
+        # longer be approved: recalculate exactly as approve/reject do.
+        _recalculate(session, claim.product_id)
+        session.commit()
     return link, claim
 
 
@@ -408,7 +462,7 @@ def reject_claim(
     operator = ensure_human_actor(actor)
     if not (reason or "").strip():
         raise ReviewError(400, "rejection requires a reason")
-    claim = get_claim(session, claim_id)
+    claim = _live_claim(session, claim_id)
     _append_history(
         session,
         claim,
@@ -449,21 +503,50 @@ def edit_claim(
     *,
     actor: str | None = None,
     human_name: str | None = None,
+    evidence_ids: list[int] | None = None,
+    evidence_scope: str | None = None,
 ) -> Claim:
+    """Amend a claim a person can still decide: value, scope and citations.
+
+    Edit is always available (a manual claim, a corrected number, a passage the
+    operator found by hand). It only *adds* evidence links — history is
+    append-only — and returns the claim to ``needs_review``; it never verifies
+    by itself. A rejected claim is gone and cannot be edited.
+    """
     operator = ensure_human_actor(actor)
-    claim = get_claim(session, claim_id)
+    claim = _live_claim(session, claim_id)
+    if evidence_scope is not None and evidence_scope not in SCOPES:
+        raise ReviewError(422, f"unknown evidence_scope: {evidence_scope!r}")
+
+    new_links: list[int] = []
+    for evidence_id in sorted({int(item) for item in (evidence_ids or [])}):
+        if session.get(Evidence, evidence_id) is None:
+            raise ReviewError(404, f"evidence unit not found: {evidence_id}")
+        linked = session.scalars(
+            select(ClaimEvidence).where(
+                ClaimEvidence.claim_id == claim.id,
+                ClaimEvidence.evidence_id == evidence_id,
+            )
+        ).first()
+        if linked is None:
+            new_links.append(evidence_id)
+
     previous = claim.value
-    _append_history(
-        session,
-        claim,
-        "needs_review",
-        {
-            "code": "operator_edit",
-            "operator": operator,
-            "previous_value": previous,
-        },
-    )
+    previous_status = claim.status
+    reason: dict = {
+        "code": "operator_edit",
+        "operator": operator,
+        "previous_value": previous,
+    }
+    if evidence_scope is not None:
+        reason["previous_evidence_scope"] = claim.evidence_scope
+    if new_links:
+        reason["added_evidence_ids"] = new_links
+
+    _append_history(session, claim, "needs_review", reason)
     claim.value = value
+    if evidence_scope is not None:
+        claim.evidence_scope = evidence_scope
     claim.edited_by_operator = True
     claim.status = "needs_review"
     claim.verification_status = "needs_review"
@@ -472,6 +555,16 @@ def edit_claim(
     meta.setdefault("original_value", previous)
     meta["edited_by_operator"] = True
     claim.extraction_meta = meta
+    for evidence_id in new_links:
+        session.add(
+            ClaimEvidence(
+                claim_id=claim.id,
+                evidence_id=evidence_id,
+                assessment="supports",
+                assessed_by=operator,
+                assessment_meta={"source": "operator_edit", "operator": operator},
+            )
+        )
     _add_approval_record(
         session,
         product_id=claim.product_id,
@@ -482,9 +575,14 @@ def edit_claim(
         previous_value=previous,
         proposed_value=value,
         final_value=None,
+        evidence_ids=new_links or None,
         claim_id=claim.id,
     )
     session.commit()
+    if previous_status == "verified":
+        # An edit un-verifies the claim, so dependent calculations recompute.
+        _recalculate(session, claim.product_id)
+        session.commit()
     return claim
 
 
@@ -497,9 +595,18 @@ def override_claim(
     human_name: str | None = None,
     reason: str | None = None,
 ) -> Claim:
-    """Override with a manually entered value and verify it in one act."""
+    """Override with a manually entered value and verify it in one act.
+
+    Only offered for a real conflict between documents: replacing the value and
+    verifying it in one act is the discrepancy action, not a general edit.
+    """
     operator = ensure_human_actor(actor)
-    claim = get_claim(session, claim_id)
+    claim = _live_claim(session, claim_id)
+    if not has_document_conflict(session, claim):
+        raise ReviewError(
+            409,
+            "override applies only to a conflict between documents; edit the claim instead",
+        )
     previous = claim.value
     _append_history(
         session,
@@ -555,7 +662,7 @@ def request_evidence(
 ) -> Claim:
     """Request additional evidence: the claim stays needs_review (never verified)."""
     operator = ensure_human_actor(actor)
-    claim = get_claim(session, claim_id)
+    claim = _live_claim(session, claim_id)
     _append_history(
         session,
         claim,
@@ -599,7 +706,7 @@ def defer_claim(
 ) -> Claim:
     """Defer the decision: the claim stays needs_review with an audit record."""
     operator = ensure_human_actor(actor)
-    claim = get_claim(session, claim_id)
+    claim = _live_claim(session, claim_id)
     _append_history(
         session,
         claim,
@@ -652,7 +759,7 @@ def resolve_conflict(
     if int(approved_claim_id) in rejected:
         raise ReviewError(400, "the approved claim cannot also be rejected")
 
-    approved = get_claim(session, int(approved_claim_id))
+    approved = _live_claim(session, int(approved_claim_id))
     _append_history(
         session,
         approved,
@@ -669,6 +776,10 @@ def resolve_conflict(
 
     for rejected_id in rejected:
         claim = get_claim(session, rejected_id)
+        if claim.status == "rejected":
+            # Already gone from the working set; keep the resolution auditable
+            # without reopening a decided claim.
+            continue
         _append_history(
             session,
             claim,

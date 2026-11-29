@@ -202,7 +202,23 @@ def test_at030_all_five_actions_write_full_audit_record(isolated_env):
         client.post(f"/api/claims/{cid}/approve", json={"actor": "operator", "human_name": "Wen"})
         client.post(f"/api/claims/{cid}/request-evidence", json={"reason": "need lot cert"})
         client.post(f"/api/claims/{cid}/defer", json={"reason": "waiting on supplier"})
-        client.post(f"/api/claims/{cid}/override", json={"value": "1.43", "human_name": "Wen"})
+
+        # Override is the discrepancy action: it requires an open document
+        # conflict (D-053), so open one before overriding.
+        from backend.app.models import ClaimConflict
+
+        session = db_session()
+        session.add(
+            ClaimConflict(product_id=product_id, field_key="net_mass_kg", claim_ids=[cid])
+        )
+        session.commit()
+        session.close()
+
+        override = client.post(
+            f"/api/claims/{cid}/override",
+            json={"value": "1.43", "human_name": "Wen"},
+        )
+        assert override.status_code == 200, override.text
         client.post(f"/api/claims/{cid}/reject", json={"reason": "wrong source"})
 
         records = client.get("/api/approval-records").json()["approval_records"]

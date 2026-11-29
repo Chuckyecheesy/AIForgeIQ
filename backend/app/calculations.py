@@ -324,6 +324,13 @@ def recalculate_product(session: Session, product_id: int) -> list[Calculation]:
     for formula_key, version in FORMULA_VERSIONS.items():
         result = _compute(session, product_id, formula_key)
         if result is None:
+            # The value can no longer be derived (an input was un-approved, a
+            # support withdrawn or a claim rejected). Retire the approved row so
+            # the passport cannot keep publishing a number its inputs no longer
+            # support; nothing new is approved.
+            stale = _latest_approved(session, product_id, formula_key)
+            if stale is not None:
+                stale.status = "superseded"
             continue
         previous = _latest_approved(session, product_id, formula_key)
         if previous is not None and previous.output_value == result["value"]:

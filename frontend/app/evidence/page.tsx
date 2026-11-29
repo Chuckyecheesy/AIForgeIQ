@@ -15,6 +15,7 @@ import {
   type PublishResult,
   type ReconciliationAssessment,
 } from "@/lib/api";
+import { Navigation } from "@/components/Navigation";
 
 const CLASSIFICATION_STYLES: Record<string, string> = {
   new: "border-slate-600 text-slate-300",
@@ -121,6 +122,9 @@ function AssessmentCard({
 
   const style =
     CLASSIFICATION_STYLES[assessment.classification] ?? "border-slate-600 text-slate-300";
+  // Override verifies in one act, so it is offered only for a real conflict
+  // between documents. Any other correction goes through Edit on the claim.
+  const overrideAllowed = proposed?.override_allowed === true;
 
   return (
     <article className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
@@ -202,9 +206,14 @@ function AssessmentCard({
         </button>
         <button
           type="button"
-          disabled={busy || !overrideValue}
+          disabled={busy || !overrideValue || !overrideAllowed}
           onClick={() => act("override", { value: overrideValue })}
           className="rounded border border-sky-600/60 px-2 py-1 text-sky-300 disabled:opacity-40"
+          title={
+            overrideAllowed
+              ? "Replace the value and verify it in one act — only for a conflict between documents"
+              : "Only available when documents conflict about this field; edit the claim instead"
+          }
         >
           Override
         </button>
@@ -275,7 +284,7 @@ const CLAIM_STATUS_MEANINGS: Record<string, string> = {
   verified:
     "Human-approved — an operator approved this value against its cited passage. Only approved claims can be published.",
   rejected:
-    "Rejected — an operator refused this value with a reason. Kept in the audit history, never published.",
+    "Rejected — an operator refused this value with a reason. The claim leaves the working set, can never be approved and is never published; the decision stays in the audit history.",
 };
 
 function claimStatusLabel(status: string): string {
@@ -485,9 +494,13 @@ function EvidenceUnitCard({ unit, value }: { unit: ClaimEvidenceUnit; value: str
 /** One claim and the passages it cites: the whole point of "verified". */
 function ClaimDetail({
   claim,
+  focusEvidenceId,
+  scopes,
   onChanged,
 }: {
   claim: Claim;
+  focusEvidenceId?: number | null;
+  scopes: string[];
   onChanged: () => Promise<void>;
 }) {
   const [units, setUnits] = useState<ClaimEvidenceUnit[] | null>(null);
@@ -495,6 +508,14 @@ function ClaimDetail({
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const [editScope, setEditScope] = useState("unknown");
+  const [pendingEvidence, setPendingEvidence] = useState<number[]>([]);
+  const [evidenceQuery, setEvidenceQuery] = useState("");
+  const [evidenceOptions, setEvidenceOptions] = useState<EvidenceOption[] | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editNote, setEditNote] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const loadUnits = useCallback(async () => {
     setError(null);
@@ -510,8 +531,71 @@ function ClaimDetail({
     void loadUnits();
   }, [loadUnits]);
 
+  // A deep-linked unit is marked and brought into view once its passage loads.
+  useEffect(() => {
+    if (focusEvidenceId === null || focusEvidenceId === undefined || units === null) return;
+    document
+      .getElementById(`evidence-${focusEvidenceId}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [focusEvidenceId, units]);
+
   const value = claimText(claim.value);
   const statusStyle = EVIDENCE_STATUS_STYLES[claim.status] ?? "border-slate-600 text-slate-300";
+
+  // A different claim selected: start the editor from that claim's own state.
+  useEffect(() => {
+    setEditValue(claimText(claim.value));
+    setEditScope(claim.evidence_scope ?? "unknown");
+    setPendingEvidence([]);
+    setEvidenceOptions(null);
+    setEvidenceQuery("");
+    setEditNote(null);
+    setEditError(null);
+  }, [claim.id, claim.value, claim.evidence_scope]);
+
+  const searchEvidence = async () => {
+    setEditError(null);
+    try {
+      setEvidenceOptions(
+        (await api.evidence({ q: evidenceQuery.trim(), productId: claim.product_id }))
+          .evidence_units,
+      );
+    } catch (exc) {
+      setEditError(exc instanceof Error ? exc.message : "evidence could not be loaded");
+    }
+  };
+
+  // Edit is always available: fix the value or scope, or cite a passage found by
+  // hand. It never verifies by itself.
+  const saveEdit = async () => {
+    setEditBusy(true);
+    setEditError(null);
+    setEditNote(null);
+    try {
+      const updated = await api.claimAction(claim.id, "edit", {
+        actor: "operator",
+        human_name: "operator",
+        value: editValue.trim() ? editValue.trim() : null,
+        evidence_scope: editScope,
+        evidence_ids: pendingEvidence,
+      });
+      setEditNote(
+        `Claim #${claim.id} saved as ${claimStatusLabel(updated.status)}${
+          pendingEvidence.length
+            ? ` with evidence ${pendingEvidence.map((id) => `#${id}`).join(", ")} linked`
+            : ""
+        }. Approve it again if it should publish.`,
+      );
+      setPendingEvidence([]);
+      setEvidenceOptions(null);
+      setEvidenceQuery("");
+      await onChanged();
+    } catch (exc) {
+      setEditError(exc instanceof Error ? exc.message : "the edit failed");
+    } finally {
+      setEditBusy(false);
+    }
+  };
 
   const decide = async (action: "approve" | "reject") => {
     setBusy(action);
@@ -526,7 +610,7 @@ function ClaimDetail({
       setNote(
         action === "approve"
           ? `Claim #${claim.id} is now ${claimStatusLabel(updated.status)}.`
-          : `Claim #${claim.id} was rejected with your reason; it stays in the history and is never published.`,
+          : `Claim #${claim.id} was rejected with your reason; it has left the working set and is never published. The decision stays in the audit history.`,
       );
       setReason("");
       await onChanged();
@@ -597,8 +681,9 @@ function ClaimDetail({
       <div className="mt-3 rounded border border-slate-800 bg-slate-950/60 p-3">
         <p className="text-xs text-slate-500">
           Human decision. Approving makes this claim verified; rejecting needs a reason and is final
-          for this claim — a replacement must be entered as a new claim. The passages below are
-          judged separately: refusing one returns a verified claim to review.
+          for this claim — it leaves the working set and cannot be edited or approved again, so a
+          replacement must be entered as a new claim. The passages below are judged separately:
+          refusing one returns a verified claim to review.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <input
@@ -627,6 +712,106 @@ function ClaimDetail({
         {note ? <p className="mt-2 text-xs text-emerald-300">{note}</p> : null}
       </div>
 
+      <div className="mt-3 rounded border border-slate-800 bg-slate-950/60 p-3">
+        <p className="text-xs text-slate-500">
+          Edit this claim — correct the value or its scope, and link the passage you read by hand
+          when no unit was extracted for it. Editing records the previous value and returns the
+          claim to review; it never verifies by itself, and citations are only ever added.
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            className="min-w-[12rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-600"
+            onChange={(event) => setEditValue(event.target.value)}
+            placeholder="Corrected value (empty = gap)"
+            value={editValue}
+          />
+          <select
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100"
+            onChange={(event) => setEditScope(event.target.value)}
+            value={editScope}
+          >
+            {(scopes.length ? scopes : [claim.evidence_scope ?? "unknown"]).map((entry) => (
+              <option key={entry} value={entry}>
+                {scopeLabel(entry)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            className="min-w-[12rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-600"
+            onChange={(event) => setEvidenceQuery(event.target.value)}
+            placeholder="search the passage text to cite"
+            value={evidenceQuery}
+          />
+          <button
+            className="rounded border border-slate-600 px-2 py-1 text-xs text-slate-300 disabled:opacity-40"
+            disabled={editBusy}
+            onClick={() => void searchEvidence()}
+            type="button"
+          >
+            Search evidence
+          </button>
+        </div>
+        {evidenceOptions === null ? null : evidenceOptions.length === 0 ? (
+          <p className="mt-2 text-xs text-slate-500">No evidence unit matches that text.</p>
+        ) : (
+          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+            {evidenceOptions.map((option) => {
+              const picked = pendingEvidence.includes(option.evidence_id);
+              return (
+                <li key={option.evidence_id}>
+                  <button
+                    className={`w-full rounded border px-2 py-1 text-left text-xs ${
+                      picked
+                        ? "border-emerald-600/60 bg-emerald-500/10 text-emerald-200"
+                        : "border-slate-800 bg-slate-900/60 text-slate-300"
+                    }`}
+                    onClick={() =>
+                      setPendingEvidence(
+                        picked
+                          ? pendingEvidence.filter((id) => id !== option.evidence_id)
+                          : [...pendingEvidence, option.evidence_id],
+                      )
+                    }
+                    type="button"
+                  >
+                    <span className="block">
+                      #{option.evidence_id} · {option.document_title}
+                      {option.external_research ? " · external research" : ""}
+                    </span>
+                    <span className="mt-0.5 block text-slate-500">{option.snippet}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mt-2 text-xs text-slate-500">
+          Already cited:{" "}
+          {claim.evidence_ids.length
+            ? claim.evidence_ids.map((id) => `#${id}`).join(", ")
+            : "none — an operator assertion"}
+          {pendingEvidence.length
+            ? ` · adding ${pendingEvidence.map((id) => `#${id}`).join(", ")}`
+            : ""}
+        </p>
+        <button
+          className="mt-2 rounded border border-sky-600/60 px-3 py-1 text-sm text-sky-300 disabled:opacity-40"
+          disabled={editBusy}
+          onClick={() => void saveEdit()}
+          type="button"
+        >
+          {editBusy ? "Saving…" : "Save edit"}
+        </button>
+        {editNote ? <p className="mt-2 text-xs text-emerald-300">{editNote}</p> : null}
+        {editError ? (
+          <div className="mt-2">
+            <ErrorBanner message={editError} />
+          </div>
+        ) : null}
+      </div>
+
       {units === null && !error ? (
         <p className="mt-3 text-sm text-slate-400">Loading the cited passage…</p>
       ) : null}
@@ -642,7 +827,13 @@ function ClaimDetail({
         </p>
       ) : null}
       {units?.map((unit) => (
-        <div key={unit.evidence_id}>
+        <div
+          className={
+            unit.evidence_id === focusEvidenceId ? "rounded ring-2 ring-sky-500/60" : undefined
+          }
+          id={`evidence-${unit.evidence_id}`}
+          key={unit.evidence_id}
+        >
           <EvidenceUnitCard unit={unit} value={value} />
           <div className="ml-3 flex flex-wrap items-center gap-2 pb-2 text-xs">
             <span className="text-slate-500">Judge this passage:</span>
@@ -676,11 +867,15 @@ function ClaimsExplorer({
   claims,
   loading,
   initialClaimId,
+  focusEvidenceId,
+  scopes,
   onChanged,
 }: {
   claims: Claim[];
   loading: boolean;
   initialClaimId?: number | null;
+  focusEvidenceId?: number | null;
+  scopes: string[];
   onChanged: () => Promise<void>;
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -764,7 +959,12 @@ function ClaimsExplorer({
       </div>
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
         {selected ? (
-          <ClaimDetail claim={selected} onChanged={onChanged} />
+          <ClaimDetail
+            claim={selected}
+            focusEvidenceId={focusEvidenceId}
+            scopes={scopes}
+            onChanged={onChanged}
+          />
         ) : (
           <p className="text-sm text-slate-400">No claims yet — upload a document or enter one.</p>
         )}
@@ -1185,6 +1385,7 @@ function ManualClaimForm({
 export default function EvidencePage() {
   const [claims, setClaims] = useState<Claim[]>([]);
   const [initialClaimId, setInitialClaimId] = useState<number | null>(null);
+  const [wantedEvidenceId, setWantedEvidenceId] = useState<number | null>(null);
   const [conflicts, setConflicts] = useState<ClaimConflictRow[]>([]);
   const [manualField, setManualField] = useState("");
   const [assessments, setAssessments] = useState<ReconciliationAssessment[]>([]);
@@ -1235,10 +1436,25 @@ export default function EvidencePage() {
     if (Number.isFinite(parsed)) setInitialClaimId(parsed);
   }, []);
 
+  // Deep link from a citation or evidence chip: ?evidence=412 opens the claim
+  // that cites that unit (and the detail highlights it).
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("evidence");
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) setWantedEvidenceId(parsed);
+  }, []);
+
+  useEffect(() => {
+    if (wantedEvidenceId === null) return;
+    const citing = claims.find((claim) => claim.evidence_ids.includes(wantedEvidenceId));
+    if (citing) setInitialClaimId(citing.id);
+  }, [wantedEvidenceId, claims]);
+
   const claimsById = useMemo(
     () => new Map(claims.map((claim) => [claim.id, claim])),
     [claims],
   );
+
 
   const researchClaims = useMemo(
     () => claims.filter((claim) => claim.extraction_meta?.source_class === "external_research"),
@@ -1309,6 +1525,9 @@ export default function EvidencePage() {
           numbers. Nothing here publishes: every action is a human decision and writes an audit
           record.
         </p>
+        <div className="mt-4">
+          <Navigation current="evidence" publicId={product?.public_id ?? null} />
+        </div>
       </header>
 
       {error ? (
@@ -1463,10 +1682,20 @@ export default function EvidencePage() {
           <em>Supplier-declared</em>, depending on whether it speaks for the product or only for the
           supplier&apos;s material — a machine-extracted claim appears nowhere on it.
         </p>
+        {wantedEvidenceId !== null && !loading ? (
+          claims.some((claim) => claim.evidence_ids.includes(wantedEvidenceId)) ? null : (
+            <p className="mt-2 rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+              Evidence #{wantedEvidenceId} is not cited by any claim yet, so there is no claim
+              detail to open. It becomes traceable once a claim cites it.
+            </p>
+          )
+        ) : null}
         <ClaimsExplorer
           claims={claims}
+          focusEvidenceId={wantedEvidenceId}
           initialClaimId={initialClaimId}
           loading={loading}
+          scopes={product?.scopes ?? []}
           onChanged={load}
         />
       </section>
