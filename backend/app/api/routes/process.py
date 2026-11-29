@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from backend.app import tenancy
+from backend.app.dispatch import dispatch_ingest
 from backend.app.jobs import enqueue_ingest
 from backend.app.models import Document, DocumentVersion
 from backend.app.review import ReviewError
@@ -57,4 +58,10 @@ def process_product(request: Request, product_id: int = PathParam(...)):
     finally:
         session.close()
 
-    return JSONResponse({"queued_versions": queued}, status_code=200)
+    # The rows are committed: on Lambda the API holds no consumer, so nudge the
+    # ingest function. ``in_app`` means a consumer in this process owns them, and
+    # ``failed`` means they will sit queued until the next nudge (D-087).
+    dispatch = dispatch_ingest(settings)
+    return JSONResponse(
+        {"queued_versions": queued, "dispatch": dispatch}, status_code=200
+    )

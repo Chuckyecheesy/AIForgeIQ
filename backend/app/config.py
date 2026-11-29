@@ -90,6 +90,15 @@ class Settings(BaseSettings):
     s3_bucket: str | None = None
     # Optional: the S3 client's region. Unset uses the function's own region.
     s3_region: str | None = None
+    # V1.0 presigned uploads (D-087): the largest file a request may declare, and
+    # how long the browser's PUT URL lives. 25 MB is the planning-workload ceiling
+    # and stays under nothing: the bytes never traverse the API.
+    max_upload_bytes: int = 25 * 1024 * 1024
+    presign_expires_seconds: int = 900
+    # The ingest Lambda that a manual POST /process invokes asynchronously. Unset
+    # keeps V1.2's local behaviour: the in-process consumer or backend.worker
+    # drains the queue (D-087).
+    ingest_function_name: str | None = None
 
     @model_validator(mode="after")
     def _explicit_path_wins(self):

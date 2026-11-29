@@ -25,6 +25,12 @@ OPERATOR_REQUESTS = [
         {"files": {"file": ("spec.pdf", b"%PDF-1.4 test")}},
         "/api/documents/upload",
     ),
+    (
+        "POST",
+        "/api/documents/presign",
+        {"json": {"filename": "spec.pdf", "sha256": "0" * 64, "size_bytes": 16}},
+        "/api/documents/presign",
+    ),
     ("POST", "/api/products/1/process", {}, "/api/products/{product_id}/process"),
     ("GET", "/api/search", {}, "/api/search"),
     ("POST", "/api/ask", {"json": {"product_id": 1, "question": "recycled?"}}, "/api/ask"),

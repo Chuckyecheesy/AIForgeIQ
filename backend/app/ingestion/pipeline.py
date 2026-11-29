@@ -10,6 +10,7 @@ Terminal alternatives: ``parked`` (noise / privacy deny-list), ``unparseable``,
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -81,6 +82,24 @@ def ingest_version(
         version.ingest_error = f"storage read error: {exc}"
         session.commit()
         return 0, "failed"
+
+    # Provenance is the product's promise: the bytes parsed must be the bytes the
+    # version row names. A presigned upload declares sha256 in the browser, so
+    # this is the server recomputing it rather than trusting the client (D-087).
+    # A mismatch is not a retryable accident — the bytes are discarded and the
+    # version fails, because evidence from the wrong file is worse than none.
+    actual = hashlib.sha256(content).hexdigest()
+    if version.sha256 and actual != version.sha256:
+        _discard_stored_bytes(storage, version.storage_key or "")
+        version.ingest_status = "failed"
+        version.ingest_error = (
+            "uploaded bytes do not match the declared sha256 "
+            f"(declared {version.sha256[:12]}…, received {actual[:12]}…)"
+        )
+        session.commit()
+        return 0, "failed"
+    if not version.sha256:
+        version.sha256 = actual
 
     version.ingest_status = "parsing"
     session.commit()

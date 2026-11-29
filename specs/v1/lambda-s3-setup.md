@@ -264,7 +264,7 @@ If the zip does not fit, the fallback is a container image (10 GB limit), which 
 
 ## 10. The upload flow this implies
 
-1. `POST /api/documents/presign` (not written yet) — resolves the principal, checks the product is theirs, allocates the `document_versions` row, returns a presigned `PUT` and the tenant-prefixed key.
+1. `POST /api/documents/presign` — resolves the principal, checks the product is theirs, allocates the `document_versions` row, returns a presigned `PUT` and the tenant-prefixed key. Implemented (D-087); it answers `503` when `S3_BUCKET` is unset, which is how local development keeps using multipart.
 2. Browser `PUT`s the bytes to S3 with `Content-Type` only. The ETag is not the sha256.
 3. `ObjectCreated` → `aiforgeiq-ingest` → downloads the object, **recomputes sha256 server-side** (a client-declared hash is never evidence), compares it with the row, claims the job.
 4. Parsing, extraction, indexing and the review queue are unchanged from V0.
@@ -282,9 +282,9 @@ Provided on 2026-11-29 (D-085):
 
 Missing before this deployment can serve the V0 slice:
 
-1. **`POST /api/documents/presign`** and the dashboard's upload call — `POST /api/documents/upload` still takes multipart bytes, which API Gateway and a 6 MB buffered Lambda both cap below the 25 MB file size.
+1. ~~`POST /api/documents/presign` and the dashboard's upload call~~ — **done (D-087).** The dashboard computes sha256 in the browser, asks for the PUT, sends the bytes straight to the bucket, and falls back to multipart on the `503` that a bucket-less deployment returns.
 2. **The static-export conversion** (D-070): `output: "export"` in `next.config.ts`; move `app/passport/[public_id]/page.tsx` → `app/passport/page.tsx` reading `useSearchParams` inside Suspense; update three internal links and the Playwright passport spec to the query form.
-3. **`POST /api/products/{id}/process` dispatch.** The route enqueues and returns; on Lambda nothing drains unless the ingest function is invoked. The upload path is covered by the S3 event; a manual `/process` needs an asynchronous `lambda:InvokeFunction` from the API role (already scoped in §7) — the call itself is not written.
+3. ~~`POST /api/products/{id}/process` dispatch~~ — **done (D-087).** `backend/app/dispatch.py` invokes `INGEST_FUNCTION_NAME` asynchronously from the API role (already scoped in §7) and reports `dispatch: in_app | invoked | failed`; a dispatch failure leaves the durable rows queued rather than failing the request.
 4. **The migration runner.** Alembic runs in CI against the session pooler (D-071), never in a Lambda: `_require_schema` fails fast on a cold start that has not been migrated, by design.
 5. **Tenant scoping of reads is unchanged** — `storage.read(key)` trusts the key, and the key comes from an already-scoped row. If a future route ever accepts a client-supplied key, it must resolve it through the row, never straight into storage.
 

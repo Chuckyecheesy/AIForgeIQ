@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,6 +15,8 @@ from backend.app.models import ChangeEvent, Document, DocumentVersion, Product
 from backend.app.review import ReviewError
 
 router = APIRouter()
+
+HEX_DIGITS = frozenset("0123456789abcdef")
 
 
 def get_db(request: Request):
@@ -81,16 +85,32 @@ def _document_summary(document: Document) -> dict:
     }
 
 
-def _store_version(
-    request: Request,
+def _require_product_for_upload(db: Session, principal, product_id: int | None) -> None:
+    """Uploads land in one tenant's corpus, so the product must be theirs.
+
+    A scoped caller must name one: an unowned document could belong to nobody,
+    and no client-supplied value decides which tenant it lands in.
+    """
+    if product_id is not None:
+        tenancy.owned_product(db, principal, product_id)
+    elif principal.scoped:
+        raise ReviewError(400, "product_id is required: uploads belong to a product")
+
+
+def _allocate_version(
     db: Session,
     document: Document,
-    payload: bytes,
     filename: str,
     mime_type: str | None,
     version_no: int,
     sha256: str,
 ) -> DocumentVersion:
+    """Create the immutable version row and its object key. Writes no bytes.
+
+    Split from the write so a presigned upload can decide the key before the
+    browser has sent anything (D-087): the row is the record, and bytes that
+    arrive later cannot change which tenant the key belongs to.
+    """
     # The tenant is denormalized onto the version because the uniqueness rule is
     # per tenant and a constraint can only see its own row (D-075).
     manufacturer_id = None
@@ -116,12 +136,102 @@ def _store_version(
     # caller's own prefix, and a bucket listing groups by manufacturer. Unowned
     # (V0 demo) uploads land under "unowned/".
     object_prefix = manufacturer_id if manufacturer_id is not None else "unowned"
-    storage_key = f"{object_prefix}/{version.id}_{filename}"
-    version.storage_key = storage_key
-    # The key, not a filesystem path: local UPLOAD_DIR or the private bucket,
-    # chosen by configuration (D-085).
-    request.app.state.storage.write(storage_key, payload)
+    version.storage_key = f"{object_prefix}/{version.id}_{filename}"
     return version
+
+
+@dataclass
+class _Plan:
+    """What a set of already-hashed bytes resolves to, before any write.
+
+    ``already_ingested`` and ``needs_confirmation`` require a human decision or
+    are a no-op; only ``created`` has a version row to keep.
+    """
+
+    kind: str  # "created" | "already_ingested" | "needs_confirmation"
+    document: Document | None = None
+    version: DocumentVersion | None = None
+    event: ChangeEvent | None = None
+    matches: list[Document] = field(default_factory=list)
+
+
+def _plan_upload(
+    db: Session,
+    principal,
+    *,
+    product_id: int | None,
+    filename: str,
+    sha256: str,
+    mime_type: str | None,
+    same_logical_document_id: int | None,
+    confirm_as_new_version: bool,
+) -> _Plan:
+    """Decide what the bytes become, in the one order both upload paths use.
+
+    Shared by the multipart upload and the presigned one so the three answers —
+    already ingested, needs confirmation, created — cannot drift apart. It writes
+    no bytes and commits nothing; the route owns both.
+    """
+    duplicate = select(DocumentVersion).where(DocumentVersion.sha256 == sha256)
+    if principal.scoped:
+        # Never answer "already ingested" for another tenant's file: that would
+        # confirm their corpus exists.
+        duplicate = duplicate.join(
+            Document, Document.id == DocumentVersion.document_id
+        ).where(Document.product_id.in_(tenancy.product_ids_for(principal)))
+    if db.scalars(duplicate).first() is not None:
+        return _Plan("already_ingested")
+
+    title = Path(filename).stem or filename
+
+    # A human confirms the version pairing; nothing is merged silently (R2).
+    if confirm_as_new_version and same_logical_document_id is not None:
+        document = tenancy.owned_document(db, principal, int(same_logical_document_id))
+        latest = db.scalars(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == document.id)
+            .order_by(DocumentVersion.version_no.desc(), DocumentVersion.id.desc())
+        ).first()
+        version = _allocate_version(
+            db,
+            document,
+            filename,
+            mime_type,
+            (latest.version_no if latest is not None else 0) + 1,
+            sha256,
+        )
+        event = ChangeEvent(
+            document_id=document.id,
+            old_version_id=latest.id if latest is not None else None,
+            new_version_id=version.id,
+            status="pending_confirmation",
+        )
+        db.add(event)
+        db.flush()
+        return _Plan("created", document=document, version=version, event=event)
+
+    matches = _matching_documents(db, title, product_id)
+    if matches:
+        return _Plan("needs_confirmation", matches=matches)
+
+    document = Document(product_id=product_id, title=title)
+    db.add(document)
+    db.flush()
+    version = _allocate_version(db, document, filename, mime_type, 1, sha256)
+    return _Plan("created", document=document, version=version)
+
+
+def _plan_response(plan: _Plan) -> JSONResponse:
+    """The two answers that store nothing, in the shape the dashboard already reads."""
+    if plan.kind == "already_ingested":
+        return JSONResponse({"result": "already_ingested"}, status_code=200)
+    return JSONResponse(
+        {
+            "result": "needs_confirmation",
+            "matched_documents": [_document_summary(d) for d in plan.matches],
+        },
+        status_code=200,
+    )
 
 
 @router.post("/api/documents/upload")
@@ -141,95 +251,143 @@ async def upload_document(
     except ReviewError as exc:
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
-    # Uploads land in one tenant's corpus: the product must be theirs, and a
-    # scoped caller must name one (an unowned document could belong to nobody).
-    if product_id is not None:
-        try:
-            tenancy.owned_product(db, principal, product_id)
-        except ReviewError as exc:
-            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-    elif principal.scoped:
-        return JSONResponse(
-            {"detail": "product_id is required: uploads belong to a product"},
-            status_code=400,
-        )
-
-    duplicate = select(DocumentVersion).where(DocumentVersion.sha256 == sha256)
-    if principal.scoped:
-        # Never answer "already ingested" for another tenant's file: that would
-        # confirm their corpus exists.
-        duplicate = duplicate.join(
-            Document, Document.id == DocumentVersion.document_id
-        ).where(Document.product_id.in_(tenancy.product_ids_for(principal)))
-    existing = db.scalars(duplicate).first()
-    if existing is not None:
-        return JSONResponse({"result": "already_ingested"}, status_code=200)
-
     filename = Path(file.filename or "upload.bin").name
-    title = Path(filename).stem or filename
-
-    # A human confirms the version pairing; nothing is merged silently (R2).
-    if confirm_as_new_version and same_logical_document_id is not None:
-        try:
-            document = tenancy.owned_document(
-                db, principal, int(same_logical_document_id)
-            )
-        except ReviewError as exc:
-            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-        latest = db.scalars(
-            select(DocumentVersion)
-            .where(DocumentVersion.document_id == document.id)
-            .order_by(DocumentVersion.version_no.desc(), DocumentVersion.id.desc())
-        ).first()
-        version = _store_version(
-            request,
+    try:
+        _require_product_for_upload(db, principal, product_id)
+        plan = _plan_upload(
             db,
-            document,
-            payload,
-            filename,
-            file.content_type,
-            (latest.version_no if latest is not None else 0) + 1,
-            sha256,
+            principal,
+            product_id=product_id,
+            filename=filename,
+            sha256=sha256,
+            mime_type=file.content_type,
+            same_logical_document_id=same_logical_document_id,
+            confirm_as_new_version=confirm_as_new_version,
         )
-        event = ChangeEvent(
-            document_id=document.id,
-            old_version_id=latest.id if latest is not None else None,
-            new_version_id=version.id,
-            status="pending_confirmation",
-        )
-        db.add(event)
-        db.commit()
-        return JSONResponse(
-            {
-                "document_id": document.id,
-                "version_id": version.id,
-                "version_no": version.version_no,
-                "change_event_id": event.id,
-            },
-            status_code=201,
-        )
+    except ReviewError as exc:
+        db.rollback()
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
-    matches = _matching_documents(db, title, product_id)
-    if matches:
-        return JSONResponse(
-            {
-                "result": "needs_confirmation",
-                "matched_documents": [_document_summary(document) for document in matches],
-            },
-            status_code=200,
-        )
+    if plan.kind != "created":
+        db.rollback()
+        return _plan_response(plan)
 
-    document = Document(product_id=product_id, title=title)
-    db.add(document)
-    db.flush()
-
-    version = _store_version(
-        request, db, document, payload, filename, file.content_type, 1, sha256
-    )
+    # The bytes arrived with this request, so the write follows the key and the
+    # row: a failed write leaves nothing committed.
+    request.app.state.storage.write(plan.version.storage_key, payload)
     db.commit()
-    return JSONResponse(
-        {"document_id": document.id, "version_id": version.id}, status_code=201
-    )
+    body = {"document_id": plan.document.id, "version_id": plan.version.id}
+    if plan.event is not None:
+        body["version_no"] = plan.version.version_no
+        body["change_event_id"] = plan.event.id
+    return JSONResponse(body, status_code=201)
+
+
+class PresignRequest(BaseModel):
+    """A direct-to-storage upload, hashed by the dashboard before it asks.
+
+    ``sha256`` is what the browser computed; the server does not take its word
+    for it — ingest recomputes the digest over the stored bytes and refuses a
+    mismatch (D-087).
+    """
+
+    filename: str
+    sha256: str
+    size_bytes: int
+    product_id: int | None = None
+    mime_type: str | None = None
+    same_logical_document_id: int | None = None
+    confirm_as_new_version: bool = False
+
+
+@router.post("/api/documents/presign")
+def presign_upload(
+    request: Request, body: PresignRequest, db: Session = Depends(get_db)
+):
+    """Allocate the version and hand back a time-limited PUT URL for its key.
+
+    The row is created before the bytes exist, so the object key is decided by
+    the server and not by the browser. Nothing is parsed here; the S3
+    ``ObjectCreated`` notification runs the ingest function, which recomputes
+    sha256 before anything becomes evidence.
+    """
+    # Auth first: whether a bucket is configured is not something an
+    # unauthenticated caller should be able to probe.
+    principal = tenancy.get_principal(request, db)
+    try:
+        tenancy.require_write(principal)
+    except ReviewError as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+    settings = request.app.state.settings
+    storage = request.app.state.storage
+    presign = getattr(storage, "presign_put", None)
+    if not callable(presign):
+        # V0's local tree (and the whole test suite) has no URL to hand out.
+        # The dashboard falls back to the multipart route rather than guessing.
+        return JSONResponse(
+            {
+                "detail": "presigned uploads need object storage "
+                "(S3_BUCKET is not configured)"
+            },
+            status_code=503,
+        )
+
+    digest = (body.sha256 or "").strip().lower()
+    if len(digest) != 64 or any(char not in HEX_DIGITS for char in digest):
+        return JSONResponse(
+            {"detail": "sha256 must be 64 hexadecimal characters"}, status_code=400
+        )
+    if body.size_bytes <= 0:
+        return JSONResponse({"detail": "size_bytes must be positive"}, status_code=400)
+    if body.size_bytes > settings.max_upload_bytes:
+        return JSONResponse(
+            {
+                "detail": f"file exceeds the {settings.max_upload_bytes} byte "
+                "upload limit"
+            },
+            status_code=413,
+        )
+
+    filename = Path(body.filename or "upload.bin").name
+    try:
+        _require_product_for_upload(db, principal, body.product_id)
+        plan = _plan_upload(
+            db,
+            principal,
+            product_id=body.product_id,
+            filename=filename,
+            sha256=digest,
+            mime_type=body.mime_type,
+            same_logical_document_id=body.same_logical_document_id,
+            confirm_as_new_version=body.confirm_as_new_version,
+        )
+    except ReviewError as exc:
+        db.rollback()
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+    if plan.kind != "created":
+        db.rollback()
+        return _plan_response(plan)
+
+    url = presign(plan.version.storage_key, expires_in=settings.presign_expires_seconds)
+    db.commit()
+    payload = {
+        "document_id": plan.document.id,
+        "version_id": plan.version.id,
+        "version_no": plan.version.version_no,
+        "storage_key": plan.version.storage_key,
+        "sha256": digest,
+        "upload": {
+            "method": "PUT",
+            "url": url,
+            "headers": {},
+            "expires_in": settings.presign_expires_seconds,
+        },
+    }
+    if plan.event is not None:
+        payload["change_event_id"] = plan.event.id
+    return JSONResponse(payload, status_code=201)
 
 
 @router.get("/api/documents")

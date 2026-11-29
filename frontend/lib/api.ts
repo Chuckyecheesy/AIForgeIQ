@@ -315,6 +315,25 @@ export type UploadResult =
       change_event_id?: number;
     };
 
+/**
+ * A presigned direct-to-bucket upload (`POST /api/documents/presign`): the API
+ * allocates the version and signs one PUT, so the bytes never traverse the API.
+ */
+export type PresignResult = {
+  document_id: number;
+  version_id: number;
+  version_no: number;
+  change_event_id?: number;
+  storage_key: string;
+  sha256: string;
+  upload: {
+    method: "PUT";
+    url: string;
+    headers: Record<string, string>;
+    expires_in: number;
+  };
+};
+
 /** One evidence unit a manual claim may cite (`GET /api/evidence`). */
 export type EvidenceOption = {
   evidence_id: number;
@@ -570,6 +589,40 @@ async function callMultipart<T>(path: string, body: FormData): Promise<T> {
   return parsed as T;
 }
 
+/** SHA-256 of the file, hex — the digest the API records and ingest recomputes. */
+async function sha256Hex(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Ask for a presigned PUT. `null` means the API has no bucket configured (503),
+ * which is the documented local-development answer rather than a failure.
+ */
+async function presignUpload(
+  body: Record<string, unknown>,
+): Promise<PresignResult | UploadResult | null> {
+  const response = await fetch(`${API_BASE}/api/documents/presign`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...authorization() },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (response.status === 503) return null;
+  const text = await response.text();
+  const parsed = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const detail =
+      parsed && typeof parsed.detail === "string"
+        ? parsed.detail
+        : `request failed (${response.status})`;
+    throw new Error(detail);
+  }
+  return parsed as PresignResult | UploadResult;
+}
+
 /** A published immutable snapshot: the same public_id, a new version_no (D-046). */
 export type PublishResult = {
   version_no: number;
@@ -604,14 +657,47 @@ export const api = {
     }),
   dashboard: () => call<DashboardSummary>("/api/dashboard"),
   documents: () => call<{ documents: DocumentRow[] }>("/api/documents"),
-  uploadDocument: (
+  /**
+   * Upload a document. With object storage configured the API allocates the
+   * version and signs a PUT, so the bytes go browser → bucket; without it (local
+   * development, the suite) the 503 falls back to the multipart route.
+   */
+  uploadDocument: async (
     file: File,
     options?: {
       productId?: number;
       sameLogicalDocumentId?: number;
       confirmAsNewVersion?: boolean;
     },
-  ) => {
+  ): Promise<UploadResult> => {
+    const presigned = await presignUpload({
+      filename: file.name,
+      size_bytes: file.size,
+      sha256: await sha256Hex(file),
+      mime_type: file.type || null,
+      product_id: options?.productId ?? null,
+      same_logical_document_id: options?.sameLogicalDocumentId ?? null,
+      confirm_as_new_version: Boolean(options?.confirmAsNewVersion),
+    });
+    if (presigned !== null) {
+      if ("result" in presigned) return presigned;
+      if (!("upload" in presigned)) {
+        throw new Error("the upload was accepted but no PUT URL came back");
+      }
+      const put = await fetch(presigned.upload.url, {
+        method: presigned.upload.method,
+        body: file,
+        headers: presigned.upload.headers,
+      });
+      if (!put.ok) throw new Error(`the upload to storage failed (${put.status})`);
+      return {
+        document_id: presigned.document_id,
+        version_id: presigned.version_id,
+        version_no: presigned.version_no,
+        change_event_id: presigned.change_event_id,
+      };
+    }
+
     const body = new FormData();
     body.append("file", file);
     if (options?.productId !== undefined) body.append("product_id", String(options.productId));

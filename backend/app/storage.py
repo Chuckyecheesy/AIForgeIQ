@@ -127,6 +127,25 @@ class S3Storage:
     def prepare(self) -> None:
         """Nothing to create: the bucket is provisioned by the deployment."""
 
+    def presign_put(self, key: str, *, expires_in: int = 900) -> str:
+        """A time-limited PUT URL for one object key (the browser uploads here).
+
+        Signing no content type keeps the client's header out of the signature,
+        which is the usual source of a ``SignatureDoesNotMatch`` 403. Encryption
+        still applies: the bucket's default SSE-S3 encrypts an object written by
+        a presigned PUT as well.
+        """
+        from botocore.exceptions import ClientError
+
+        try:
+            return self.client.generate_presigned_url(
+                "put_object",
+                Params={"Bucket": self.bucket, "Key": _checked_key(key)},
+                ExpiresIn=int(expires_in),
+            )
+        except ClientError as exc:  # pragma: no cover - signing is local
+            raise StorageError(f"s3 presign failed for {key}: {exc}") from exc
+
     def read(self, key: str) -> bytes:
         key = _checked_key(key)
         from botocore.exceptions import ClientError

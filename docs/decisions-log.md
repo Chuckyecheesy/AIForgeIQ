@@ -1267,3 +1267,21 @@ with close()    boots=12 cached_chroma_systems=0
 ```
 
 Three consecutive full runs after the change: `uv run pytest -q` → 353 passed, 1 skipped (74.1 s, 77.2 s, 70.8 s), and `uv run ruff check .` clean. No retrieval behaviour changed, and no acceptance test was edited, skipped or weakened: the fix is a resource release in the teardown.
+
+## D-087 — Uploads go browser → bucket on a presigned PUT, and sha256 is still recomputed on ingest
+
+**Date:** 2026-11-29. **Implements** V1.0's upload half and the `/process` dispatch named as open in D-084/D-085. **Supersedes:** nothing.
+
+**Why.** API Gateway caps a request at 10 MB and a buffered Lambda at 6 MB, while the planning workload allows 25 MB files. Multipart-through-the-API therefore cannot carry the real corpus, and the V0 acceptance path would have had to shrink its files or bypass the deployed API. The bytes have to go straight to the private bucket.
+
+**Decision:**
+
+1. **`POST /api/documents/presign`** allocates the `document_versions` row and its tenant-prefixed key *before* any bytes exist, then returns a time-limited `PUT` URL. The key is the server's, never the browser's, so a client cannot choose where its bytes land. Refusals commit nothing: `already_ingested` and `needs_confirmation` come back before a row is kept, and `db.rollback()` runs on every non-`created` path.
+2. **The decision order is shared.** `_plan_upload` is now the single implementation of "already ingested / needs confirmation / created", used by both the multipart route and the presigned one, so the two cannot drift into different answers for the same bytes. `_allocate_version` is split out of the old `_store_version` so a key can exist before the write.
+3. **Auth is checked before configuration.** Presign answers `401` to an unauthenticated caller in `enforced` mode; whether a bucket exists is not probeable from outside. With no `S3_BUCKET` (local development, the whole suite) it answers `503` and the dashboard falls back to multipart — the documented local answer, not a failure.
+4. **Server-side integrity.** The browser computes sha256 and declares it (60 s of `crypto.subtle`); `ingest_version` recomputes the digest over the stored bytes and, on a mismatch, discards the object, marks the version `failed` with both prefixes and never parses it. Evidence from the wrong file is worse than no evidence. A row whose sha256 is empty adopts the computed digest (the multipart path already stated it).
+5. **`/process` nudges the ingest function.** `backend/app/dispatch.py` invokes `INGEST_FUNCTION_NAME` with `InvocationType="Event"`; unset means `in_app` (V1.2's consumer, unchanged locally). It never raises — the job rows are already committed, so a failed nudge reports `failed` and the operator can press the button again.
+
+**Limits accepted.** A presigned `PUT` cannot pin `Content-Length`, so the size check is advisory at presign time and binding at ingest (sha256 mismatch or a parse failure). The signature omits `ContentType` and `ServerSideEncryption` to avoid `SignatureDoesNotMatch` 403s from a header the client must echo; the bucket's default SSE-S3 still encrypts presigned writes. A row whose browser never completes the `PUT` stays `queued` and visible in the dashboard — the honest state, not a phantom success. URL lifetime is `PRESIGN_EXPIRES_SECONDS` (900 s).
+
+**Evidence:** `tests/test_v10_presign.py` — 8 tests: the `503` without a bucket creates no row; a presigned allocation returns a PUT URL, a tenant-prefixed key that matches the row, `queued` status and **no bytes on disk**; identical bytes dedupe; a known title asks for confirmation and stores nothing; a file over `MAX_UPLOAD_BYTES` is refused `413`; a malformed digest is refused `400`; tampered bytes fail ingestion, are deleted, and record a sha256 error; and dispatch is a no-op without a function name. `test_v11_enforced_mode.py`'s route table now includes the new route, so it is covered by the 401 sweep. Full suite: `uv run pytest -q` → 362 passed, 1 skipped; `uv run ruff check .` clean; `npm run lint` and `npm run build` clean (the dashboard's `uploadDocument` is now async with the multipart fallback).

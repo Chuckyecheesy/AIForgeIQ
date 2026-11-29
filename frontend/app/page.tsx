@@ -388,7 +388,7 @@ function UploadPanel({
     <section className="rounded-lg border border-slate-800 p-5">
       <h2 className="text-lg font-semibold">Upload a document</h2>
       <p className="mt-1 max-w-2xl text-xs text-slate-500">
-        Every file becomes an immutable version (SHA-256 recorded, bytes kept under the upload dir).
+        Every file becomes an immutable version (SHA-256 recomputed on ingest, bytes stored privately).
         A filename that matches an existing document asks you to confirm the pairing first — nothing
         is merged silently. A privacy deny-listed file is parked before parsing and stays visible
         with its reason.
