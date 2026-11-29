@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import Document, DocumentVersion, Evidence, ResearchRun
+from backend.app.models import Document, DocumentVersion, Evidence, Product, ResearchRun
 from backend.app.research.providers import (
     ResearchProviderError,
     WebResearchProvider,
@@ -341,8 +341,16 @@ class WebResearchService:
         db.add(document)
         db.flush()
 
+        manufacturer_id = None
+        if product_id is not None:
+            owner = db.scalar(
+                select(Product.manufacturer_id).where(Product.id == int(product_id))
+            )
+            manufacturer_id = int(owner) if owner is not None else None
+
         version = DocumentVersion(
             document_id=document.id,
+            manufacturer_id=manufacturer_id,
             version_no=1,
             sha256=sha256,
             storage_key="",

@@ -119,13 +119,31 @@ class Document(Base):
 
 class DocumentVersion(Base):
     __tablename__ = "document_versions"
+    # Uniqueness is per tenant, not global: two manufacturers may legitimately
+    # hold identical bytes (the same supplier certificate, say), while one
+    # manufacturer may not hold the same bytes twice (AT-017, D-075). The tenant
+    # is denormalized onto the version because a unique constraint can only see
+    # its own row — documents -> products -> manufacturers is two joins away.
+    __table_args__ = (
+        UniqueConstraint(
+            "manufacturer_id", "sha256", name="uq_document_versions_tenant_sha256"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     document_id: Mapped[int] = mapped_column(Integer, ForeignKey("documents.id"), nullable=False)
+    # Nullable: an unowned document (V0 demo noise) belongs to no tenant, so its
+    # versions sit outside the constraint. A scoped upload always names a
+    # product, and the upload path sets this from that product.
+    manufacturer_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("manufacturers.id", name="fk_document_versions_manufacturer_id"),
+        nullable=True,
+    )
     version_no: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
     )
-    sha256: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    sha256: Mapped[str] = mapped_column(String, nullable=False)
     storage_key: Mapped[str] = mapped_column(String, nullable=False)
     mime_type: Mapped[str | None] = mapped_column(String, nullable=True)
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
