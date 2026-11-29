@@ -504,9 +504,8 @@ def main() -> int:
             "web_research_max_results": 2,
         }
     )
-    # Never print the URL itself: it embeds the database password.
-    target = "Postgres" if settings.database_url else f"SQLite {settings.database_path}"
-    print(f"seeding database: {target}")
+    # Masked by Settings: the URL embeds the database password (D-080).
+    print(f"seeding database: {settings.database_target}")
     run_seed(settings)
 
     with TestClient(create_app(settings)) as client:
