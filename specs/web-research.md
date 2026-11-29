@@ -124,7 +124,18 @@ Each acquired page becomes an ordinary corpus record, so every existing mechanis
 | `WEB_RESEARCH_MAX_RESULTS` | `5` | Default result count (clamped 1–20) |
 | `WEB_RESEARCH_TIMEOUT_SECONDS` | `20` | Per-call timeout passed to WebRouter |
 | `WEB_RESEARCH_CHUNK_CHARS` | `4000` | Evidence unit size for acquired pages |
-| `NIMBLE_API_KEY` | unset | Read **by the `webrouter` package itself**, never by this app or its settings. Optional: WebRouter's base install searches and extracts on its keyless tiers. Never logged, never committed. |
+| `NIMBLE_API_KEY` | unset | Read **by the `webrouter` package itself**, never by this app or its settings, and **from the process environment only** (the package never reads `.env`). Optional: WebRouter's base install searches and extracts on its keyless tiers; pinning `nimble` requires it. Never logged, never committed. |
+
+**Provider keys come from the process environment, not `.env`.** `Settings` reads `.env` for the `WEB_RESEARCH_*` switches, but the `webrouter` package reads only `os.environ` — its own `ConfigurationError` says so, and `constants_dotenv.py` only *warns* that an unread `.env` holds the key. A `NIMBLE_API_KEY` line in `.env` therefore reaches the router only when the process was started with that file loaded:
+
+```bash
+set -a; . ./.env; set +a; scripts/dev.sh          # or:
+uv run --project backend --env-file .env uvicorn backend.app.main:app --app-dir . --port 8000
+```
+
+`auto` needs no key at all; the key exists to make the pin reproducible.
+
+**Live verification (2026-11-29, `WEB_RESEARCH_PROFILE=webrouter`, `NIMBLE_API_KEY` exported):** `GET /api/research` reported `profile="webrouter"`, `backends=['auto','nimble']`; `POST /api/research` for *"CBAM embedded emissions aluminium importer obligations"* (`topic="environmental"`, `max_results=3`, provider omitted → `auto`) returned `result="ok"`, answered by **`nimble`**, `created_documents=3`, 0 failures, 0 skipped — `www.cbamjournal.com` (21 units), `akivastratiq.com` (4), `www.envify.ai` (3), all via `content_source="extract"`, every page stored under `research/` with `sha256` of the fetched bytes, 28 evidence units, and `claims = passport_versions = 0`. The first attempt against the stale `data/db.sqlite` failed with `no such column: document_versions.original_filename` — a pre-existing schema drift in that dev database (`create_all` does not migrate), unrelated to the research layer; the verification therefore ran on a fresh scratch database.
 
 ## Operator UI — `/research` (D-028)
 
