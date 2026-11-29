@@ -134,6 +134,9 @@ Add to GitHub → Settings → Secrets and variables → Actions:
   var     DISTRIBUTION_ID     $DISTRIBUTION_ID
   var     API_FUNCTION        $API_FUNCTION
   var     INGEST_FUNCTION     $INGEST_FUNCTION
+  var     DISTRIBUTION_DOMAIN dxxxxxxxxxxxxx.cloudfront.net  (no scheme; the smoke test's host)
+  var     NEXT_PUBLIC_SUPABASE_URL                 https://<ref>.supabase.co
+  var     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY     <publishable key>  (inlined into the bundle)
 
 Then run the "Deploy" workflow from main (Actions → Deploy → Run workflow).
 No access key is created by this script, and none is needed.
