@@ -10,21 +10,14 @@ the event's product.
 """
 
 import hashlib
-import json
-import os
-import sqlite3
 
 import pytest
 
 from backend.app.agent.tools import ChangeImpactTools
 from backend.app.tenancy import Principal
+from tests.dbtest import connect as _connect
+from tests.dbtest import json_param
 from tests.extraction_helpers import make_client
-
-
-def _connect():
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
-    return connection
 
 
 def _seed_tenant(name: str, part_number: str, token: str) -> dict:
@@ -67,7 +60,7 @@ def _seed_tenant(name: str, part_number: str, token: str) -> dict:
             "VALUES (?, 'page', ?, 0, 40, ?)",
             (
                 version_id,
-                json.dumps({"page": 1}),
+                json_param({"page": 1}),
                 f"{token} passage from the {name} specification",
             ),
         )
@@ -80,7 +73,7 @@ def _seed_tenant(name: str, part_number: str, token: str) -> dict:
             "verification_status, source_document_version_id) "
             "VALUES (?, 'recycled_content', ?, 'product_level', 'verified', "
             "'verified', ?)",
-            (product_id, json.dumps(35.0), version_id),
+            (product_id, json_param(35.0), version_id),
         )
         claim_id = con.execute(
             "SELECT id FROM claims WHERE product_id = ?", (product_id,)

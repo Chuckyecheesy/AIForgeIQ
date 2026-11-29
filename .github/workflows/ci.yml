@@ -102,24 +102,15 @@ jobs:
           DATABASE_URL: ${{ env.TEST_POSTGRES_URL }}
         run: uv run --project backend alembic -c backend/alembic.ini upgrade head
 
-      # Postgres-capable subset, and the exclusions are deliberate. Eleven test
-      # modules seed or assert through `sqlite3.connect(os.environ["DATABASE_PATH"])`;
-      # the opt-in Postgres run has to delete DATABASE_PATH, because an exported
-      # SQLite path outranks DATABASE_URL (D-074). Those modules still run in the
-      # SQLite job above — this is not a skip, it is a boundary. Porting their
-      # fixtures to the database under test is a separate change and must not be
-      # faked by marking tests skipped.
+      # The whole suite runs here, including tenancy and the durable-job queue.
+      # Raw-SQL helpers open the database under test through `tests/dbtest.py`,
+      # so a seeding assertion and the app observe the same rows on either
+      # database. One module is still excluded and it is not a boundary:
+      # `test_web_research.py` is being rewritten in an in-flight change that
+      # adds object storage to it; it returns to this job in that change.
       - name: Tests (Postgres)
         working-directory: backend
-        run: >-
-          uv run pytest -q
-          --ignore=../tests/test_evidence_ingest.py
-          --ignore=../tests/test_search_api.py
-          --ignore=../tests/test_v11_retrieval_change_scope.py
-          --ignore=../tests/test_v11_remaining_scope.py
-          --ignore=../tests/test_v11_tenancy.py
-          --ignore=../tests/test_v12_durable_jobs.py
-          --ignore=../tests/test_web_research.py
+        run: uv run pytest -q --ignore=../tests/test_web_research.py
 
   frontend:
     name: frontend

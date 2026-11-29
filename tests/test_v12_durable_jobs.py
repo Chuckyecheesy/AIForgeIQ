@@ -6,17 +6,14 @@ only one owner can win, a lease that a restart can reclaim, retries bounded by
 200 with ``queued_versions`` while the work runs from a job row.
 """
 
-import os
-import sqlite3
-
 from backend.app.ingestion.consumer import JobConsumer
+from tests.dbtest import connect, make_engine
 
 TERMINAL = {"complete", "failed", "unparseable", "parked"}
 
 
 def _job_rows():
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
+    connection = connect()
     try:
         return [
             dict(row)
@@ -27,7 +24,7 @@ def _job_rows():
 
 
 def _version_status(version_id):
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
+    connection = connect()
     try:
         row = connection.execute(
             "SELECT ingest_status FROM document_versions WHERE id = ?", (version_id,)
@@ -35,14 +32,14 @@ def _version_status(version_id):
     finally:
         connection.close()
     assert row is not None
-    return row[0]
+    return row["ingest_status"]
 
 
 def _session():
-    from backend.app.db import make_engine, make_session_factory
+    from backend.app.db import make_session_factory
     from backend.app.models import Base
 
-    engine = make_engine(os.environ["DATABASE_PATH"])
+    engine = make_engine()
     Base.metadata.create_all(engine)
     return make_session_factory(engine)()
 

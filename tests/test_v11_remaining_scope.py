@@ -9,18 +9,11 @@ V0 did.
 """
 
 import hashlib
-import json
-import os
-import sqlite3
 
 from backend.app.tenancy import Principal
+from tests.dbtest import connect as _connect
+from tests.dbtest import json_param
 from tests.extraction_helpers import make_client
-
-
-def _connect():
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
-    return connection
 
 
 def _seed_tenant(name: str, part_number: str, token: str) -> dict:
@@ -62,7 +55,7 @@ def _seed_tenant(name: str, part_number: str, token: str) -> dict:
             "INSERT INTO evidence "
             "(document_version_id, locator_type, locator, char_start, char_end, text) "
             "VALUES (?, 'page', ?, 0, 40, ?)",
-            (version_id, json.dumps({"page": 1}), f"{token} specification passage"),
+            (version_id, json_param({"page": 1}), f"{token} specification passage"),
         )
         evidence_id = con.execute(
             "SELECT id FROM evidence WHERE document_version_id = ?", (version_id,)
@@ -96,7 +89,7 @@ def _seed_tenant(name: str, part_number: str, token: str) -> dict:
             "VALUES (?, 'web', ?, 0, 40, ?)",
             (
                 web_version_id,
-                json.dumps({"url": f"https://example.test/{part_number}", "chunk": 0}),
+                json_param({"url": f"https://example.test/{part_number}", "chunk": 0}),
                 f"{token} regulation passage",
             ),
         )
@@ -110,7 +103,7 @@ def _seed_tenant(name: str, part_number: str, token: str) -> dict:
             "verification_status, source_document_version_id) "
             "VALUES (?, 'recycled_content', ?, 'product_level', 'verified', "
             "'verified', ?)",
-            (product_id, json.dumps(35.0), version_id),
+            (product_id, json_param(35.0), version_id),
         )
         claim_id = con.execute(
             "SELECT id FROM claims WHERE product_id = ?", (product_id,)
@@ -119,7 +112,7 @@ def _seed_tenant(name: str, part_number: str, token: str) -> dict:
             "INSERT INTO calculations "
             "(product_id, formula_key, formula_version, output_value, status) "
             "VALUES (?, 'recycled_content_share', '1', ?, 'provisional')",
-            (product_id, json.dumps(35.0)),
+            (product_id, json_param(35.0)),
         )
         calculation_id = con.execute(
             "SELECT id FROM calculations WHERE product_id = ?", (product_id,)

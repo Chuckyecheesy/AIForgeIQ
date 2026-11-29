@@ -8,20 +8,14 @@ document versions a test uploads, never the seeded placeholder documents.
 from __future__ import annotations
 
 import json
-import os
-import sqlite3
 import time
+
+from tests.dbtest import connect
 
 MANUFACTURER_NAME = "Avonbrook Precision Works (Example) Inc."
 MANUFACTURER_ADDRESS = "77 Millrace Industrial Road, Stratford, ON N5A 9Z9, Canada"
 
 TERMINAL = {"complete", "failed", "unparseable", "parked"}
-
-
-def connect():
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
-    return connection
 
 
 def make_client():

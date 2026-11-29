@@ -1,18 +1,11 @@
-import sqlite3
 import time
 from pathlib import Path
 
 import pytest
 
+from tests.dbtest import connect as _connect
+
 TERMINAL = {"complete", "failed", "unparseable", "parked"}
-
-
-def _connect():
-    import os
-
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
-    return connection
 
 
 def _product_id(part="AMB-230"):
@@ -123,8 +116,8 @@ def test_search_filters_by_product(tmp_path):
     from fastapi.testclient import TestClient
     from backend.app.main import create_app
     import os
-    import sqlite3
 
+    from tests.dbtest import connect
     from tests.extraction_helpers import create_product
 
     os.environ["LLM_PROFILE"] = "off"
@@ -133,8 +126,8 @@ def test_search_filters_by_product(tmp_path):
     settings = Settings(_env_file=None)
     with TestClient(create_app(settings)) as client:
         product_a = create_product()
-        con = sqlite3.connect(os.environ["DATABASE_PATH"])
-        manufacturer_id = con.execute("SELECT id FROM manufacturers LIMIT 1").fetchone()[0]
+        con = connect()
+        manufacturer_id = con.execute("SELECT id FROM manufacturers LIMIT 1").fetchone()["id"]
         con.execute(
             "INSERT INTO products (manufacturer_id, part_number, customer_part_number, name, public_id) "
             "VALUES (?, 'AMB-999', 'LH-999', 'bracket jig demo', 'tok999')",

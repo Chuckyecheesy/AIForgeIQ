@@ -1,19 +1,12 @@
-import json
-import sqlite3
 import time
 from pathlib import Path
 
 import pytest
 
+from tests.dbtest import as_json
+from tests.dbtest import connect as _connect
+
 TERMINAL = {"complete", "failed", "unparseable", "parked"}
-
-
-def _connect():
-    import os
-
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
-    return connection
 
 
 def _product_id():
@@ -89,7 +82,7 @@ def test_process_parses_documents_into_evidence_units(tmp_path):
             assert row["locator_type"] in {"page", "sheet", "row", "cell", "url", "line"}
             locator = row["locator"]
             if isinstance(locator, str):
-                locator = json.loads(locator)
+                locator = as_json(locator)
             assert isinstance(locator, dict)
             assert row["char_end"] > row["char_start"] >= 0
             assert row["text"]
@@ -131,7 +124,7 @@ def test_at003_partial_provenance_units_exist(tmp_path):
         for row in rows:
             loc = row["locator"]
             if isinstance(loc, str):
-                loc = json.loads(loc)
+                loc = as_json(loc)
             if row["locator_type"] == "page" and "page" in loc:
                 pages.add(loc["page"])
         assert 1 in pages and 2 in pages
@@ -168,7 +161,7 @@ def test_xlsx_evidence_carry_per_sheet_provenance(tmp_path):
         for row in con.execute("SELECT locator FROM evidence").fetchall():
             loc = row["locator"]
             if isinstance(loc, str):
-                loc = json.loads(loc)
+                loc = as_json(loc)
             if isinstance(loc, dict) and "sheet" in loc:
                 sheets.add(loc["sheet"])
         assert sheets == {"AMB-230", "AMB-210"}
@@ -207,8 +200,8 @@ def test_unparseable_scan_is_parked_not_indexed(tmp_path):
         ).fetchone()["ingest_status"]
         assert status == "unparseable"
         count = con.execute(
-            "SELECT COUNT(*) FROM evidence WHERE document_version_id = ?", (version_id,)
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS n FROM evidence WHERE document_version_id = ?", (version_id,)
+        ).fetchone()["n"]
         assert count == 0
         docs = client.get("/api/documents").json()["documents"]
         statuses = [v["ingest_status"] for d in docs for v in d["versions"]]
@@ -242,7 +235,7 @@ def test_same_bytes_reupload_after_processing_is_rejected(tmp_path):
         version_ids = _process(client, product_id)
         _wait_for_versions(client, version_ids)
         con = _connect()
-        before = con.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        before = con.execute("SELECT COUNT(*) AS n FROM evidence").fetchone()["n"]
         con.close()
         second = client.post(
             "/api/documents/upload",
@@ -252,6 +245,6 @@ def test_same_bytes_reupload_after_processing_is_rejected(tmp_path):
         assert second.status_code == 200
         assert second.json().get("result") == "already_ingested"
         con = _connect()
-        after = con.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        after = con.execute("SELECT COUNT(*) AS n FROM evidence").fetchone()["n"]
         assert after == before
         con.close()

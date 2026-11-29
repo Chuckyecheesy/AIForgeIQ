@@ -8,18 +8,11 @@ the caller owns, and the role checks are server-side. What it does not prove yet
 """
 
 import hashlib
-import json
-import os
-import sqlite3
 
 from backend.app.tenancy import Principal
+from tests.dbtest import connect as _connect
+from tests.dbtest import json_param
 from tests.extraction_helpers import make_client
-
-
-def _connect():
-    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
-    connection.row_factory = sqlite3.Row
-    return connection
 
 
 def _seed_tenant(name: str, part_number: str, field_key: str, value: float) -> dict:
@@ -60,7 +53,7 @@ def _seed_tenant(name: str, part_number: str, field_key: str, value: float) -> d
             "INSERT INTO evidence "
             "(document_version_id, locator_type, locator, char_start, char_end, text) "
             "VALUES (?, 'page', ?, 0, 12, ?)",
-            (version_id, json.dumps({"page": 1}), f"{name} passage"),
+            (version_id, json_param({"page": 1}), f"{name} passage"),
         )
         evidence_id = con.execute(
             "SELECT id FROM evidence WHERE document_version_id = ?", (version_id,)
@@ -69,7 +62,7 @@ def _seed_tenant(name: str, part_number: str, field_key: str, value: float) -> d
             "INSERT INTO claims "
             "(product_id, field_key, value, evidence_scope, status, verification_status) "
             "VALUES (?, ?, ?, 'product_level', 'needs_review', 'needs_review')",
-            (product_id, field_key, json.dumps(value)),
+            (product_id, field_key, json_param(value)),
         )
         claim_id = con.execute(
             "SELECT id FROM claims WHERE product_id = ?", (product_id,)
