@@ -51,6 +51,30 @@ def test_vector_index_upsert_search_and_metadata_filter(tmp_path):
     assert "e2" not in filtered
 
 
+def test_vector_index_tenant_views_are_separate_collections(tmp_path):
+    """A tenant view never reads another tenant's collection (D-077)."""
+    from backend.app.retrieval.indexing import VectorIndex
+
+    shared = VectorIndex(
+        persist_dir=str(tmp_path / "chroma"), embedder=_hash_embed
+    )
+    shared.for_tenant(1).add(
+        [{"id": "e1", "text": "net mass 1.42 kg", "metadata": {"product_id": 1}}]
+    )
+    shared.for_tenant(2).add(
+        [{"id": "e2", "text": "bracket adjustment jig", "metadata": {"product_id": 2}}]
+    )
+
+    # Chroma answers with the nearest rows in *its* collection, so the test is
+    # about membership, not relevance: neither tenant can ever see the other's id.
+    tenant_one = shared.for_tenant(1).search("net mass", top_k=5)
+    tenant_two = shared.for_tenant(2).search("net mass", top_k=5)
+    assert tenant_one == ["e1"]
+    assert "e1" not in tenant_two and "e2" in tenant_two
+    # The unscoped demo collection is untouched by tenant writes.
+    assert shared.search("net mass", top_k=5) == []
+
+
 def test_vector_index_persists_across_instances(tmp_path):
     from backend.app.retrieval.indexing import VectorIndex
 

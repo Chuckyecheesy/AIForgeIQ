@@ -362,7 +362,8 @@ class WebResearchService:
         db.add(version)
         db.flush()
 
-        storage_key = f"research/{version.id}_{_safe_filename(url)}"
+        object_prefix = manufacturer_id if manufacturer_id is not None else "unowned"
+        storage_key = f"research/{object_prefix}/{version.id}_{_safe_filename(url)}"
         version.storage_key = storage_key
         storage_path = Path(self.upload_dir) / storage_key
         storage_path.parent.mkdir(parents=True, exist_ok=True)

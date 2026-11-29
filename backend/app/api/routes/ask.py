@@ -46,6 +46,7 @@ def ask(request: Request, body: AskRequest):
             doc_type=body.doc_type,
             top_k=body.top_k,
             allowed_evidence_ids=tenancy.evidence_ids_for(session, principal),
+            tenant_id=principal.tenant_id if principal.scoped else None,
         )
         return JSONResponse(payload)
     except AskError as exc:

@@ -11,6 +11,8 @@ same tenant while accepting it for another.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
@@ -96,6 +98,19 @@ def test_two_tenants_may_store_the_same_bytes(client):
     assert first.status_code == 201, first.text
     assert second.status_code == 201, second.text
     assert first.json()["document_id"] != second.json()["document_id"]
+
+    # Bytes are tenant-prefixed on disk (D-076): each corpus owns its prefix and
+    # the same file lands in two distinct objects.
+    keys = {}
+    for ledger, token in ((owners["a"][0], "token-a"), (owners["b"][0], "token-b")):
+        documents = client.get("/api/documents", headers=_auth(token)).json()["documents"]
+        storage_key = documents[0]["versions"][0]["storage_key"]
+        assert storage_key.startswith(f"{ledger}/"), storage_key
+        keys[ledger] = storage_key
+    assert len(set(keys.values())) == 2
+    upload_dir = Path(client.app.state.upload_dir)
+    assert (upload_dir / keys[owners["a"][0]]).is_file()
+    assert (upload_dir / keys[owners["b"][0]]).is_file()
 
 
 def test_one_tenant_cannot_store_the_same_bytes_twice(client):

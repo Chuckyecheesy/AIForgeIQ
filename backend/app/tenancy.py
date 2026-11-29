@@ -298,15 +298,8 @@ def _index_units(session: Session, tenant_id: int) -> list[dict]:
     ]
 
 
-def rebuild_tenant_indexes(session: Session) -> dict[int, BM25Index]:
-    """One BM25 index per manufacturer, built at startup.
-
-    A shared index would rank another tenant's passages against this tenant's
-    query before the results are filtered — slow leakage of *ranking*, and a
-    recall hole when a foreign corpus dominates the candidate list. The vector
-    collection is still physically shared (V1.3 gives it per-tenant namespaces);
-    its results are filtered by the same authoritative evidence-id set.
-    """
+def units_by_tenant(session: Session) -> dict[int, list[dict]]:
+    """Every evidence unit that belongs to a tenant, grouped by manufacturer."""
     rows = session.execute(
         select(
             Product.manufacturer_id,
@@ -328,12 +321,39 @@ def rebuild_tenant_indexes(session: Session) -> dict[int, BM25Index]:
                 "metadata": {"document_version_id": version_id},
             }
         )
+    return grouped
+
+
+def rebuild_tenant_indexes(
+    session: Session, units: dict[int, list[dict]] | None = None
+) -> dict[int, BM25Index]:
+    """One BM25 index per manufacturer, built at startup.
+
+    A shared index would rank another tenant's passages against this tenant's
+    query before the results are filtered — slow leakage of *ranking*, and a
+    recall hole when a foreign corpus dominates the candidate list. The vector
+    leg is separated physically instead: one Chroma collection per tenant
+    (D-077).
+    """
     indexes: dict[int, BM25Index] = {}
-    for tenant_id, units in grouped.items():
+    for tenant_id, tenant_units in (units or units_by_tenant(session)).items():
         index = BM25Index()
-        index.add(units)
+        index.add(tenant_units)
         indexes[tenant_id] = index
     return indexes
+
+
+def prime_tenant_vectors(vector_index, units: dict[int, list[dict]]) -> None:
+    """Fill a cold tenant vector collection from the database at startup.
+
+    The vector store is a derived index, so a fresh process must not serve a
+    scoped query against an empty collection. ``add`` is an upsert and the count
+    check keeps a warm collection from being re-embedded on every start.
+    """
+    for tenant_id, tenant_units in units.items():
+        view = vector_index.for_tenant(int(tenant_id))
+        if view.count() < len(tenant_units):
+            view.add(tenant_units)
 
 
 def tenant_index_for_units(

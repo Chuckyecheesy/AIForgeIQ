@@ -27,10 +27,12 @@ TERMINAL_STATUSES = {"complete", "failed", "unparseable", "parked"}
 
 
 def _filename_for_version(storage_key: str, version_id: int) -> str:
+    # Object keys are tenant-prefixed (D-076), so the filename is the basename.
+    name = Path(storage_key).name
     prefix = f"{version_id}_"
-    if storage_key.startswith(prefix):
-        return storage_key[len(prefix):]
-    return storage_key
+    if name.startswith(prefix):
+        return name[len(prefix):]
+    return name
 
 
 def _discard_stored_bytes(upload_dir: str, storage_key: str) -> None:

@@ -89,6 +89,8 @@ def _index_new_evidence(
         request.app.state.bm25_index.add(units)
         request.app.state.vector_index.add(units)
         if manufacturer_id is not None:
+            # The tenant's own collection, not the shared one (D-077).
+            request.app.state.vector_index.for_tenant(int(manufacturer_id)).add(units)
             tenancy.tenant_index_for_units(
                 request.app, int(manufacturer_id), units
             )

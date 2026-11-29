@@ -24,7 +24,7 @@ One row per authenticated user: the **source of truth for tenant and role**. The
 Version matching key: normalized(`title`) + `doc_type` + `counterparty` — see `specs/document-ingestion.md`.
 
 ### document_versions (immutable)
-`id` PK · `document_id` FK · `manufacturer_id` FK (nullable; denormalized tenant) · `version_no` (starts 1) · `sha256` · `storage_key` (relative path under UPLOAD_DIR) · `mime_type` · `page_count` · `uploaded_at` · `ingest_status` ∈ `queued|parsing|extracting|linking|complete|failed|unparseable|parked` · `ingest_error` · `process_run_id`.
+`id` PK · `document_id` FK · `manufacturer_id` FK (nullable; denormalized tenant) · `version_no` (starts 1) · `sha256` · `storage_key` (relative path under UPLOAD_DIR, tenant-prefixed `{manufacturer_id}/…` since D-076) · `mime_type` · `page_count` · `uploaded_at` · `ingest_status` ∈ `queued|parsing|extracting|linking|complete|failed|unparseable|parked` · `ingest_error` · `process_run_id`.
 **Uniqueness is per tenant (D-075):** `UNIQUE (manufacturer_id, sha256)`, not `sha256` alone. Two manufacturers may hold identical bytes (the same supplier certificate), while one may not hold the same bytes twice. The tenant is copied onto the row because a unique constraint sees only its own row; the upload and research paths set it from the owning product. An unowned document (V0 demo noise) has a NULL tenant and sits outside the constraint, which only the unscoped demo principal can create.
 **Immutability:** rows are insert-only. Re-parse overwrites nothing; new version inserts a new row. No UPDATE/DELETE on this table (enforced by service code + tested).
 

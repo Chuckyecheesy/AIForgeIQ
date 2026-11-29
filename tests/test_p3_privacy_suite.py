@@ -80,7 +80,8 @@ def test_privacy_trap_is_blocked_before_indexing(isolated_env, filename):
             con.close()
         assert evidence_count == 0, "privacy traps must not be indexed"
 
-        stored = list(Path(os.environ["UPLOAD_DIR"]).glob("*" + filename))
+        # Object keys are tenant-prefixed (D-076): search the whole tree.
+        stored = list(Path(os.environ["UPLOAD_DIR"]).rglob("*" + filename))
         assert not stored, "privacy traps must not retain their bytes: %r" % (stored,)
         if storage_key:
             assert not (Path(os.environ["UPLOAD_DIR"]) / storage_key).exists()

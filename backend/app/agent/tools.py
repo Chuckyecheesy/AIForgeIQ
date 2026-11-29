@@ -136,6 +136,14 @@ class ChangeImpactTools:
         if self.product_id is not None:
             # The agent cannot widen its scope through a tool_input filter.
             filters["product_id"] = self.product_id
+        tenant_id = None
+        if self.product_id is not None:
+            from backend.app.models import Product
+
+            owner = self.session.scalar(
+                select(Product.manufacturer_id).where(Product.id == self.product_id)
+            )
+            tenant_id = int(owner) if owner is not None else None
         results = rag_search(
             query,
             bm25_index=self._bm25(),
@@ -145,6 +153,7 @@ class ChangeImpactTools:
             doc_type=filters.get("doc_type"),
             top_k=int(filters.get("top_k", 10)),
             reranker=StandardReranker(),
+            tenant_id=tenant_id,
         )
         if not results:
             return []

@@ -42,6 +42,7 @@ def search_endpoint(
             top_k=top_k,
             reranker=_reranker,
             allowed_evidence_ids=tenancy.evidence_ids_for(db, principal),
+            tenant_id=principal.tenant_id if principal.scoped else None,
         )
     finally:
         db.close()
