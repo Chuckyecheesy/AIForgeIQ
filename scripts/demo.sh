@@ -144,6 +144,25 @@ def open_conflict_id(product_id: int, field_key: str) -> int:
     return int(row[0])
 
 
+def open_conflict_claim_ids(product_id: int, field_key: str) -> list[int]:
+    """The claims the open conflict names, read from the stored row."""
+    import json
+    import sqlite3
+
+    connection = sqlite3.connect(os.environ["DATABASE_PATH"])
+    try:
+        row = connection.execute(
+            "SELECT claim_ids FROM claim_conflicts "
+            "WHERE product_id = ? AND field_key = ? AND resolved_at IS NULL "
+            "ORDER BY id LIMIT 1",
+            (product_id, field_key),
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row is not None, field_key
+    return [int(item) for item in json.loads(row[0])]
+
+
 def manual(client, product_id: int, field_key: str, value) -> dict:
     response = client.post(
         "/api/claims",
@@ -325,17 +344,31 @@ def run_full_story(client, product_id: int) -> None:
 
     print()
     print("-- Act 5: five-action audit --")
-    audited = manual(client, product_id, "net_mass_kg", "1.40")
+    # The five actions are the response to a flagged discrepancy, so they run on
+    # a claim the still-open cast-origin conflict names: Override verifies in one
+    # act only where documents disagree (D-053). A quiet claim can only be edited.
+    cast_conflict_ids = set(open_conflict_claim_ids(product_id, "country_of_metal_cast"))
+    audited = next(
+        (claim for claim in listing if claim["id"] in cast_conflict_ids),
+        None,
+    )
+    assert audited is not None, "a claim from the cast-origin conflict"
     actions = [
         ("approve", {"actor": "operator", "human_name": "operator"}),
-        ("request-evidence", {"reason": "need the lot certificate"}),
+        ("request-evidence", {"reason": "need the mill certificate for the cast country"}),
         ("defer", {"reason": "waiting on the supplier"}),
-        ("override", {"value": "1.42", "human_name": "operator"}),
-        ("reject", {"reason": "superseded by the spec sheet"}),
+        ("override", {"value": "Canada", "human_name": "operator"}),
+        ("reject", {"reason": "superseded by the mill certificate"}),
     ]
     for action, body in actions:
         response = client.post(f"/api/claims/{audited['id']}/{action}", json=body)
         check(response.status_code == 200, f"{action} accepted (#{audited['id']})")
+
+    remaining = {claim["id"] for claim in claims(client, product_id)}
+    check(
+        audited["id"] not in remaining,
+        f"the rejected claim left the working set (#{audited['id']})",
+    )
 
     records = client.get("/api/approval-records").json()["approval_records"]
     decisions = {record["decision"] for record in records}
