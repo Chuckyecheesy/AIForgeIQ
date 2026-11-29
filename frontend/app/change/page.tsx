@@ -284,6 +284,21 @@ export default function ChangeImpactCenter() {
     void load();
   }, [load]);
 
+  // An open event can change without an action on this page: a deterministic
+  // apply, or an auto-resolve after the operator re-decides the affected claims
+  // in Evidence Intelligence. Poll while anything is open, stop when all are
+  // resolved; the Refresh button covers the rest.
+  const anyOpen = useMemo(
+    () => events.some((event) => event.status !== "resolved"),
+    [events],
+  );
+
+  useEffect(() => {
+    if (!anyOpen) return;
+    const timer = setInterval(() => void load(), 2000);
+    return () => clearInterval(timer);
+  }, [anyOpen, load]);
+
   // Deep link from /evidence: ?event=3 selects the event a claim was flagged by (D-045).
   useEffect(() => {
     const raw = new URLSearchParams(window.location.search).get("event");
@@ -415,7 +430,21 @@ export default function ChangeImpactCenter() {
         {error ? <ErrorBanner message={error} /> : null}
 
         <section className="rounded-lg border border-slate-800 p-5">
-          <h2 className="text-lg font-semibold">Change events</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">Change events</h2>
+            <span className="flex items-center gap-3">
+              <span className="text-xs text-slate-500">
+                {anyOpen ? "polling every 2s — an event is open" : "idle · every event is resolved"}
+              </span>
+              <button
+                className="rounded border border-slate-700 px-3 py-1 text-sm text-slate-300"
+                onClick={() => void load()}
+                type="button"
+              >
+                Refresh
+              </button>
+            </span>
+          </div>
           {loading ? (
             <p className="mt-2 text-sm text-slate-400">Loading…</p>
           ) : events.length === 0 ? (
@@ -449,8 +478,11 @@ export default function ChangeImpactCenter() {
                         {KIND_LABELS[event.kind] ?? event.kind}
                       </span>
                       <span className="text-xs text-slate-500">
-                        v{event.old_version_no ?? "—"} → v{event.new_version_no ?? "—"} · detected{" "}
-                        {formatTime(event.detected_at)}
+                        {event.kind === "cross_document"
+                          ? `two documents · detected ${formatTime(event.detected_at)}`
+                          : `v${event.old_version_no ?? "—"} → v${
+                              event.new_version_no ?? "—"
+                            } · detected ${formatTime(event.detected_at)}`}
                       </span>
                     </span>
                     {event.kind === "cross_document" ? (

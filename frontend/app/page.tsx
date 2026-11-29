@@ -612,6 +612,7 @@ export default function Home() {
   const [claimsError, setClaimsError] = useState<string | null>(null);
   const [openVersionId, setOpenVersionId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const wasPending = useRef(false);
 
   const product: ProductSummary | null =
     dashboard?.products.find((entry) => entry.id === PRODUCT_ID) ??
@@ -668,11 +669,26 @@ export default function Home() {
     [documents],
   );
 
+  // The strip and the numbers above it must move together: the dashboard carries
+  // completeness, the publish-gate chip and the provider line, so it is read on
+  // the same cadence — and once more when the queue drains, because the tick that
+  // observes the last terminal status fetched the dashboard before it flipped.
   useEffect(() => {
-    if (!pending) return;
-    const timer = setInterval(() => void refreshDocuments(), POLL_MS);
+    if (!pending) {
+      if (wasPending.current) {
+        wasPending.current = false;
+        void refreshDocuments();
+        void refreshDashboard();
+      }
+      return;
+    }
+    wasPending.current = true;
+    const timer = setInterval(() => {
+      void refreshDocuments();
+      void refreshDashboard();
+    }, POLL_MS);
     return () => clearInterval(timer);
-  }, [pending, refreshDocuments]);
+  }, [pending, refreshDocuments, refreshDashboard]);
 
   return (
     <main className="min-h-screen bg-slate-950 px-8 py-10 text-slate-100">
