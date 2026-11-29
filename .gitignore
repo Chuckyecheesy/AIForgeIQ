@@ -14,6 +14,7 @@ playwright-report/
 
 # Local data (SQLite DB, uploads, Chroma index)
 data/
+/chroma/
 
 # Secrets
 .env

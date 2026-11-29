@@ -79,6 +79,28 @@ def wait_for_ingestion(client, version_ids: list[int], timeout: float = 240.0) -
     return statuses
 
 
+def wait_for_all(client, timeout: float = 240.0) -> dict:
+    """Wait until every stored version is terminal, not only the new uploads.
+
+    A re-run finds the corpus already ingested and may still have to finish a
+    version an earlier run left queued, so the drain is drained again and the
+    whole corpus is watched rather than just this run's ids.
+    """
+    deadline = time.monotonic() + timeout
+    statuses: dict[int, str] = {}
+    while time.monotonic() < deadline:
+        documents = client.get("/api/documents").json()["documents"]
+        statuses = {
+            version["id"]: version["ingest_status"]
+            for document in documents
+            for version in document["versions"]
+        }
+        if all(status in TERMINAL for status in statuses.values()):
+            return statuses
+        time.sleep(0.2)
+    return statuses
+
+
 def upload(client, relative: str, product_id: int, payload: bytes | None = None, filename: str | None = None):
     path = CORPUS / relative
     response = client.post(
@@ -147,7 +169,7 @@ def seed_documents(client, product_id: int) -> None:
         version_ids.append(noise.json()["version_id"])
 
     client.post(f"/api/products/{product_id}/process")
-    statuses = wait_for_ingestion(client, version_ids)
+    statuses = wait_for_all(client)
     done = sum(1 for value in statuses.values() if value == "complete")
     print(f"   ingestion finished: {done} complete, statuses={statuses}")
 
@@ -214,6 +236,17 @@ def seed_review(client, product_id: int) -> None:
 
 def seed_passport(client, product_id: int) -> dict | None:
     print("== passport ==")
+    product = client.get(f"/api/products/{product_id}").json()
+    public_id = product.get("public_id")
+    if public_id:
+        existing = client.get(f"/api/passport/{public_id}")
+        if existing.status_code == 200:
+            body = existing.json()
+            print(
+                f"   already published v{body.get('version')} · public_id {public_id} · "
+                f"/passport/{public_id}"
+            )
+            return body
     response = client.post(
         f"/api/products/{product_id}/passport/publish", json={"actor": "operator"}
     )
@@ -289,18 +322,41 @@ def seed_change_event(client, product_id: int) -> None:
         print(f"   revision upload answered {response.status_code}: {response.text[:200]}")
 
 
-def seed_research(client, product_id: int) -> None:
+def seed_research(client, product_id: int, timeout_seconds: float = 120.0) -> None:
+    """Run one provider query with a hard wall-clock bound.
+
+    The provider is a third party: its own per-fetch timeout bounds one page, not
+    a run that rotates backends or retries, and a seeding script must not wait on
+    it forever. SIGALRM interrupts the wait in the main thread — the request
+    keeps running in the app's worker, which is fine here because the process
+    exits when seeding ends.
+    """
+    import signal
+
     print("== external research ==")
-    response = client.post(
-        "/api/research",
-        json={
-            "query": "6061-T6 aluminium recycled content declaration origin France",
-            "product_id": product_id,
-            "topic": "origin",
-            "max_results": 3,
-            "provider": "auto",
-        },
-    )
+
+    def _expire(signum, frame):  # signal handler signature
+        raise TimeoutError(f"research did not answer within {timeout_seconds:.0f}s")
+
+    previous = signal.signal(signal.SIGALRM, _expire)
+    signal.setitimer(signal.ITIMER_REAL, timeout_seconds)
+    try:
+        response = client.post(
+            "/api/research",
+            json={
+                "query": "6061-T6 aluminium recycled content declaration origin France",
+                "product_id": product_id,
+                "topic": "origin",
+                "max_results": 2,
+                "provider": "auto",
+            },
+        )
+    except TimeoutError as exc:
+        print(f"   {exc}; continuing without a research run")
+        return
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
     if response.status_code != 200:
         print(f"   research refused: {response.status_code} {response.text[:300]}")
         return
@@ -311,6 +367,122 @@ def seed_research(client, product_id: int) -> None:
         f"   run #{body.get('research_run_id')} · result {body.get('result')} · "
         f"sources {len(body.get('sources') or [])} · new documents {created} · reused {reused}"
     )
+
+
+def verify(client, product_id: int, passport: dict | None) -> list[str]:
+    """Read every surface the frontend calls, from the seeded rows."""
+    print("== surface checks ==")
+    failures: list[str] = []
+
+    def check(label: str, condition: bool, detail: str = "") -> None:
+        print(("   PASS  " if condition else "   FAIL  ") + label + (f" — {detail}" if detail else ""))
+        if not condition:
+            failures.append(label)
+
+    def body_of(path: str):
+        response = client.get(path)
+        try:
+            return response, response.json()
+        except ValueError:
+            return response, {}
+
+    response, body = body_of("/api/dashboard")
+    products = body.get("products") or []
+    check(
+        "workspace · /api/dashboard",
+        response.status_code == 200 and bool(products),
+        f"products={len(products)}",
+    )
+
+    response, body = body_of(f"/api/products/{product_id}")
+    check(
+        "workspace · product summary",
+        response.status_code == 200 and bool(body.get("total_fields")),
+        f"verified {body.get('verified_fields')}/{body.get('total_fields')} fields, "
+        f"{body.get('completeness_pct')}% complete, conflicts={body.get('open_conflicts')}",
+    )
+
+    response, body = body_of("/api/documents")
+    documents = body.get("documents") or []
+    versions = [version for document in documents for version in document["versions"]]
+    check(
+        "workspace · documents",
+        response.status_code == 200 and len(documents) >= 8,
+        f"documents={len(documents)} versions={len(versions)}",
+    )
+
+    response, body = body_of(f"/api/products/{product_id}/claims")
+    listing = body.get("claims") or []
+    check("evidence · claims", response.status_code == 200 and len(listing) >= 30, f"claims={len(listing)}")
+
+    response, body = body_of(f"/api/claim-conflicts?product_id={product_id}")
+    conflicts = body.get("claim_conflicts") or []
+    check(
+        "evidence · conflicts",
+        response.status_code == 200 and bool(conflicts),
+        f"conflicts={len(conflicts)}",
+    )
+
+    response, body = body_of(f"/api/reconciliation-assessments?product_id={product_id}")
+    assessments = body.get("reconciliation_assessments") or []
+    check(
+        "evidence · reconciliation assessments",
+        response.status_code == 200 and bool(assessments),
+        f"assessments={len(assessments)}",
+    )
+
+    response, body = body_of(f"/api/calculations?product_id={product_id}")
+    calculations = body.get("calculations") or []
+    approved = [row for row in calculations if row.get("status") == "approved"]
+    check(
+        "evidence · calculations",
+        response.status_code == 200 and bool(approved),
+        f"approved={len(approved)} of {len(calculations)}",
+    )
+
+    response, body = body_of(f"/api/evidence?product_id={product_id}&limit=5")
+    units = body.get("evidence_units") or []
+    check(
+        "evidence · evidence picker",
+        response.status_code == 200 and bool(units),
+        f"units={len(units)}",
+    )
+
+    response, body = body_of(f"/api/search?q=aluminium&product_id={product_id}")
+    results = body.get("results") or []
+    check("evidence · hybrid search", response.status_code == 200 and bool(results), f"results={len(results)}")
+
+    response, body = body_of(f"/api/change-events?product_id={product_id}")
+    events = body.get("change_events") or []
+    check(
+        "change · change events",
+        response.status_code == 200 and bool(events),
+        f"events={len(events)}" + (f" (latest {events[0].get('status')})" if events else ""),
+    )
+
+    response, body = body_of("/api/research")
+    runs = body.get("runs") or []
+    check("research · listing", response.status_code == 200 and bool(runs), f"runs={len(runs)}")
+
+    public_id = (passport or {}).get("public_id")
+    if public_id:
+        response, body = body_of(f"/api/passport/{public_id}")
+        blocks = body.get("blocks") or {}
+        check(
+            "buyer · public passport",
+            response.status_code == 200 and bool(blocks),
+            f"public_id={public_id} blocks={len(blocks)}",
+        )
+        qr = client.get(f"/api/passport/{public_id}/qr.png")
+        check(
+            "buyer · passport QR",
+            qr.status_code == 200 and qr.headers.get("content-type", "").startswith("image/png"),
+            f"{qr.headers.get('content-type')} {len(qr.content)} bytes",
+        )
+    else:
+        check("buyer · public passport", False, "no published passport")
+
+    return failures
 
 
 def main() -> int:
@@ -327,9 +499,14 @@ def main() -> int:
             "tenancy_mode": "demo",
             "supabase_url": None,
             "llm_profile": os.environ.get("SEED_LLM_PROFILE", "mock"),
+            # A third-party provider must not hold the seed run open.
+            "web_research_timeout_seconds": 10,
+            "web_research_max_results": 2,
         }
     )
-    print(f"seeding database: {settings.database_url}")
+    # Never print the URL itself: it embeds the database password.
+    target = "Postgres" if settings.database_url else f"SQLite {settings.database_path}"
+    print(f"seeding database: {target}")
     run_seed(settings)
 
     with TestClient(create_app(settings)) as client:
@@ -350,6 +527,16 @@ def main() -> int:
         if payload:
             print(f"   passport:  /passport/{payload['public_id']}")
             print(f"   buyer URL: {settings.public_base_url}/passport/{payload['public_id']}")
+
+        failures = verify(client, product_id, payload)
+
+    print()
+    if failures:
+        print(f"SEED: FAIL ({len(failures)} surface check(s))")
+        for label in failures:
+            print(f"  - {label}")
+        return 1
+    print("SEED: PASS — every operator surface and the buyer passport answer from the seeded rows")
     return 0
 
 
