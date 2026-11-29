@@ -98,7 +98,8 @@ https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
 ```
 
 So the API verifies locally with the public keys and caches them, rather than carrying the legacy
-HS256 JWT secret in GitHub Actions as D-068 originally assumed:
+HS256 JWT secret in GitHub Actions as D-068 originally assumed. **Verified on the project created
+2026-11-29:** the JWKS endpoint returned one `ES256`/`EC` key, so no JWT secret exists to manage.
 
 ```python
 from jwt import PyJWKClient

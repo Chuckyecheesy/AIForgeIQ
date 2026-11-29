@@ -58,6 +58,11 @@ def database_url() -> str:
     settings = Settings()
     if explicit_url:
         return str(explicit_url)
+    # The session pooler is the migration target when it is configured: the
+    # application URL is the transaction pooler, which does not preserve the
+    # session behaviour migrations rely on (D-071).
+    if settings.migration_database_url:
+        return settings.migration_database_url
     if settings.database_url:
         return settings.database_url
     return _sqlite_url(settings.database_path)

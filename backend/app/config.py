@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # V1.1b: a Postgres URL (Supabase transaction pooler) supersedes the path
     # when set. Leaving it unset keeps V0's local-first SQLite default.
     database_url: str | None = None
+    # Migrations use the session pooler (D-071); set this in CI and locally when
+    # DATABASE_URL points at the transaction pooler.
+    migration_database_url: str | None = None
     # V1.1b: the project URL whose JWKS verifies bearer tokens. Unset means no
     # provider is configured, so TENANCY_MODE=demo stays the local behaviour.
     supabase_url: str | None = None
