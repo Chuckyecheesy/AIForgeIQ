@@ -30,7 +30,9 @@ the JWKS URL are the parts that matter and they are stable.
 
 **Disable the Data API.** It exposes the `public` schema over HTTP with the *publishable* key, which is public by design; with RLS not yet applied to our tables (D-070 defers RLS), every table in that schema would be readable and writable by anyone holding the key. We never call it, so switch it off in **Settings → API** (the Data API / PostgREST toggle). Storage and Realtime need nothing done — we do not use them, and they are inert without their own setup.
 
-**Grant API access to new tables automatically: off.** It is the second half of the same exposure — it hands new `public` tables to the Data API's roles by default. Off is also what the dashboard recommends.
+**Grant API access to new tables automatically: off.** It is the second half of the same exposure — it hands new `public` tables to the Data API's roles by default. Off is also what the dashboard recommends. With the Data API off, the form hides this toggle entirely; that is expected, not a setting we lost.
+
+The form's warning that "client libraries like supabase-js need the Data API to query your database" is true for **database queries through the library** and does not apply to Auth: `supabase.auth.signInWithPassword` and friends talk to the Auth server, not PostgREST. Our frontend uses supabase-js for sign-in only, and the API uses SQLAlchemy for data.
 
 **Enable RLS on new tables automatically: on.** It costs nothing for us (our own `postgres` role owns the tables and is not restricted by RLS) and it is a safety net: if the Data API is ever switched back on, or a table is created through the dashboard by mistake, the default answer is "no rows" rather than "all rows". Our Alembic-created tables still need the explicit RLS work deferred to D-070; this toggle only governs tables created through the dashboard.
 
